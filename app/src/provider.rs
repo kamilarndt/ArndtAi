@@ -908,6 +908,9 @@ fn request_timeout_secs() -> u64 {
 /// jako `--config <sciezka>`; w argv zostaje tylko nazwa pliku.
 fn curl_argv(url: &str, config_path: &str, timeout_secs: u64) -> Vec<String> {
     vec![
+        // `-q` musi byc pierwszy: bez niego curl czyta ~/.curlrc mimo --config
+        // i pozwala wstrzyknac --proxy/--cacert/--insecure.
+        "-q".to_string(),
         "-sS".to_string(),
         "--max-time".to_string(),
         timeout_secs.to_string(),
@@ -1492,6 +1495,17 @@ mod tests {
         assert!(!joined.contains("x-api-key"), "naglowki ida poza argv");
         assert!(joined.contains("--config"), "curl musi czytac naglowki z pliku");
         assert!(!joined.contains("-H"), "zadnego -H w argv");
+    }
+
+    #[test]
+    fn curl_ignores_user_curlrc_so_home_config_cannot_inject_options() {
+        let argv = curl_argv("https://api.example/v1/messages", "/tmp/c.conf", 300);
+        assert_eq!(
+            argv.first().map(String::as_str),
+            Some("-q"),
+            "curl bez -q czyta ~/.curlrc i pozwala wstrzyknac opcje (proxy, cacert, insecure): {}",
+            argv.join(" ")
+        );
     }
 
     #[test]

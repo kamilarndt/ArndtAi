@@ -1597,6 +1597,60 @@ fn screenshot_option_writes_a_non_blank_png() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// T4: probe stosuje Landlock na cwd i probuje otworzyc podana sciezke.
+/// Kod 0 = dozwolone, 3 = odmowa jadra, 77 = brak Landlock w jadrze.
+/// Testy akceptacyjne przechodza na maszynie z ABI >= 1; na jadrze bez
+/// Landlock kazdy z nich konczy sie czytelnym SKIP-em, nie falszywym PASS.
+const NO_LANDLOCK: i32 = 77;
+
+fn skip_without_landlock(out: &Out, name: &str) -> bool {
+    if out.code == NO_LANDLOCK {
+        eprintln!("SKIP {name}: jadro bez Landlock (probe zwrocil 77)");
+        return true;
+    }
+    false
+}
+
+#[test]
+fn sandbox_probe_allows_a_file_in_the_workspace() {
+    let dir = temp_dir("sandbox-allow");
+    std::fs::write(dir.join("w.txt"), "ok").unwrap();
+    let out = run(&dir, &["sandbox-probe", "w.txt"]);
+    if skip_without_landlock(&out, "sandbox_probe_allows_a_file_in_the_workspace") {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sandbox_probe_denies_etc_hostname() {
+    let dir = temp_dir("sandbox-etc");
+    let out = run(&dir, &["sandbox-probe", "/etc/hostname"]);
+    if skip_without_landlock(&out, "sandbox_probe_denies_etc_hostname") {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert_eq!(out.code, 3, "stderr: {} stdout: {}", out.stderr, out.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sandbox_probe_denies_a_symlink_pointing_outside_the_workspace() {
+    let dir = temp_dir("sandbox-symlink");
+    let link = dir.join("link");
+    std::os::unix::fs::symlink("/etc/hostname", &link).unwrap();
+    let out = run(&dir, &["sandbox-probe", "link"]);
+    if skip_without_landlock(&out, "sandbox_probe_denies_a_symlink_pointing_outside_the_workspace")
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert_eq!(out.code, 3, "stderr: {} stdout: {}", out.stderr, out.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Rozmiar kadru z argumentu (`83x38`) i blad bez sciezki — oba wchodza przez
 /// to samo wejscie CLI, wiec testuja `size_arg` oraz kod wyjscia 2.
 #[test]

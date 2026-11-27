@@ -16,6 +16,7 @@ mod mcp;
 mod models;
 mod proactive;
 mod provider;
+mod sandbox;
 mod schema;
 mod sessions;
 mod settings;
@@ -124,6 +125,10 @@ fn run_cli() -> i32 {
             Err(code) => code,
         },
         "mcp" => serve_mcp(&args[1..]),
+        // Ukryta sonda bramki G34 (nie w `usage`): nakłada Landlock na cwd
+        // i probuje otworzyc sciezke. 0 = dozwolone, 3 = odmowa, 77 = brak
+        // Landlocka w jadrze. Tylko ta komenda i `mcp` dostaja sandbox.
+        "sandbox-probe" => sandbox_probe(&args[1..]),
         "tools" => {
             list_tools();
             0
@@ -486,7 +491,68 @@ fn serve_mcp(args: &[String]) -> i32 {
             }
         }
     }
+    // T4 (#6): perimetr zyje w granicy jadra, nie tylko w walidacji sciezek
+    // w `tools.rs`. Landlock nalozony tutaj obejmuje caly proces `mcp` i jego
+    // przyszle dzieci; workspace jest jedynym drzewem rw. Brak Landlocka to
+    // glosna odmowa startu (77), a nie cichy powrot do samego path jaila.
+    let restriction = match sandbox::restrict(&workspace) {
+        Ok(restriction) => restriction,
+        Err(sandbox::Error::Unsupported(why)) => {
+            eprintln!("mcp: brak Landlocka, perimetr nie wystartuje: {}", why);
+            return sandbox::EXIT_UNSUPPORTED;
+        }
+        Err(error) => {
+            eprintln!("mcp: {}", error);
+            return 1;
+        }
+    };
+    eprintln!(
+        "mcp: Landlock ABI {} — rw tylko w {}",
+        restriction.abi,
+        restriction.workspace.display()
+    );
     mcp::serve(workspace)
+}
+
+/// Sonda bramki G34. Nakłada Landlock na katalog biezacy i probuje otworzyc
+/// podana sciezke; rozstrzyga jadro, nie walidacja aplikacji.
+fn sandbox_probe(args: &[String]) -> i32 {
+    let Some(target) = args.first() else {
+        eprintln!("sandbox-probe wymaga sciezki");
+        return 2;
+    };
+    let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let restriction = match sandbox::restrict(&workspace) {
+        Ok(restriction) => restriction,
+        Err(sandbox::Error::Unsupported(why)) => {
+            eprintln!("sandbox-probe: brak Landlocka: {}", why);
+            return sandbox::EXIT_UNSUPPORTED;
+        }
+        Err(error) => {
+            eprintln!("sandbox-probe: {}", error);
+            return 1;
+        }
+    };
+    match std::fs::File::open(target) {
+        Ok(_) => {
+            println!(
+                "sandbox-probe: allowed target={} workspace={} abi={}",
+                target,
+                restriction.workspace.display(),
+                restriction.abi
+            );
+            sandbox::EXIT_ALLOWED
+        }
+        Err(error) => {
+            eprintln!(
+                "sandbox-probe: denied target={} workspace={} ({})",
+                target,
+                restriction.workspace.display(),
+                error
+            );
+            sandbox::EXIT_DENIED
+        }
+    }
 }
 
 /// Wskaznik ostatniej sesji w `.agent/resume` — jedyny sposob, by po restarcie

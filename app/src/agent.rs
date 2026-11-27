@@ -585,6 +585,9 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                 let args_json = args.to_string();
                 let mut replay: Option<String> = None;
                 let mut abandoned = false;
+                // T0: blad stanu przed efektem zatrzymuje krok. Bez wiersza
+                // `proposed` nie ma dowodu, ze efekt wolno wykonac.
+                let mut store_failure: Option<String> = None;
                 // Przy transporcie MCP kroki zapisuje serwer perimetru (ten sam
                 // `state.db`); rdzen nie dubluje wlasnego `proposed`, bo to
                 // wygladaloby jak crash i krok zostalby pominiety.
@@ -612,28 +615,42 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                                     }
                                 }
                                 abandoned = true;
+                            } else if !same {
+                                store_failure = Some(format!(
+                                    "step_id {} jest juz uzyty z innymi argumentami (tool={})",
+                                    step_id, row.tool
+                                ));
                             } else if let Err(e) =
                                 store.proposed(&session.id, step_id, &name, &args_json)
                             {
-                                session.event(
-                                    "store_error",
-                                    json!({ "stage": "proposed", "message": e }),
-                                );
+                                store_failure = Some(e);
                             }
                         }
                         Ok(None) => {
                             if let Err(e) = store.proposed(&session.id, step_id, &name, &args_json)
                             {
-                                session.event(
-                                    "store_error",
-                                    json!({ "stage": "proposed", "message": e }),
-                                );
+                                store_failure = Some(e);
                             }
                         }
-                        Err(e) => {
-                            session.event("store_error", json!({ "stage": "fetch", "message": e }))
-                        }
+                        Err(e) => store_failure = Some(e),
                     }
+                }
+
+                if let Some(failure) = store_failure {
+                    emit(cfg, "FAILED_STORE", &failure);
+                    session.event(
+                        "store_error",
+                        json!({ "stage": "proposed", "message": failure.clone() }),
+                    );
+                    break 'steps Outcome {
+                        task: task.to_string(),
+                        status: "FAILED_STORE",
+                        reason: format!("stan niedostepny: {}", failure),
+                        steps,
+                        tool_calls,
+                        denied,
+                        drift,
+                    };
                 }
 
                 if let Some(cached) = replay {
@@ -829,7 +846,7 @@ fn record_episode(cfg: &Config, outcome: &Outcome) {
     }
 }
 
-fn finish(cfg: &Config, session: &Session, transport: &str, outcome: Outcome) -> Report {
+fn finish(cfg: &Config, session: &Session, transport: &str, mut outcome: Outcome) -> Report {
     session.event(
         "summary",
         json!({
@@ -841,6 +858,11 @@ fn finish(cfg: &Config, session: &Session, transport: &str, outcome: Outcome) ->
             "reason": outcome.reason,
         }),
     );
+    // T0: jesli zapis transkryptu sie nie powiodl, raport musi to powiedziec.
+    if session.transcript_failed() {
+        outcome.reason = format!("{} (transcript_write_failed)", outcome.reason);
+        eprintln!("ostrzezenie: zapis transkryptu nie powiodl sie — raport nie jest kompletny");
+    }
     // Runda 11 (M1): zadanie dostaje status koncowy razem z podsumowaniem.
     // Brak wiersza (np. przebieg bez store) nie jest bledem przebiegu.
     let store = Store::for_workspace(&cfg.workspace);
@@ -941,6 +963,31 @@ mod tests {
         events_of(session_file)
             .iter()
             .any(|e| e["kind"] == json!(kind))
+    }
+
+    #[test]
+    fn a_store_failure_before_the_effect_aborts_the_step() {
+        let ws = temp_ws("store-proposed-fail");
+        let store = Store::for_workspace(&ws);
+        store.init().unwrap();
+        store
+            .create_session("sesja-store-fail", "write out.txt :: alfa")
+            .unwrap();
+        fs::create_dir_all(ws.join(".agent")).unwrap();
+        fs::write(ws.join(".agent/resume"), "sesja-store-fail").unwrap();
+        crate::store::test_faults::fail_next_proposed_for("sesja-store-fail");
+
+        let report = run("write out.txt :: alfa", &config(&ws, true));
+        assert_eq!(report.status, "FAILED_STORE", "{}", report.reason);
+        assert!(
+            !ws.join("out.txt").exists(),
+            "bez wiersza `proposed` nie wolno wykonac efektu"
+        );
+        assert!(
+            transcript_has(&report.session, "store_error"),
+            "awaria stanu musi byc widoczna w transkrypcie"
+        );
+        let _ = fs::remove_dir_all(&ws);
     }
 
     #[test]

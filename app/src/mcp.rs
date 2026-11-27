@@ -190,23 +190,40 @@ fn call_tool(params: &Value, workspace: &Path) -> Value {
                     "krok przerwany przed wynikiem — nie powtarzam (at-most-once)",
                 )
             }
+            Err(e) => tools::ToolResult::error(
+                "IO_ERROR",
+                format!("stan niedostepny, efekt nie wykonany: {}", e),
+            ),
             _ => {
-                let _ = store.proposed(session_id, step, name, &args_json);
-                let r = tools::call(name, &args, workspace);
-                let result_json = json!({
-                    "ok": r.ok,
-                    "code": r.code,
-                    "bytes": r.bytes,
-                    "output": r.output,
-                })
-                .to_string();
-                let persisted = if name == "notify.send" && r.ok {
-                    store.complete_with_outbox(session_id, step, &result_json, &args_json)
+                // T0: bez wiersza `proposed` nie ma dowodu, ze efekt wolno
+                // wykonac — blad zapisu zatrzymuje krok.
+                if let Err(e) = store.proposed(session_id, step, name, &args_json) {
+                    tools::ToolResult::error(
+                        "IO_ERROR",
+                        format!("nie zapisano kroku proposed, efekt nie wykonany: {}", e),
+                    )
                 } else {
-                    store.complete(session_id, step, &result_json)
-                };
-                let _ = persisted;
-                r
+                    let r = tools::call(name, &args, workspace);
+                    let result_json = json!({
+                        "ok": r.ok,
+                        "code": r.code,
+                        "bytes": r.bytes,
+                        "output": r.output,
+                    })
+                    .to_string();
+                    let persisted = if name == "notify.send" && r.ok {
+                        store.complete_with_outbox(session_id, step, &result_json, &args_json)
+                    } else {
+                        store.complete(session_id, step, &result_json)
+                    };
+                    match persisted {
+                        Ok(()) => r,
+                        Err(e) => tools::ToolResult::error(
+                            "IO_ERROR",
+                            format!("efekt wykonany, ale wynik niezapisany (unknown): {}", e),
+                        ),
+                    }
+                }
             }
         }
     };
@@ -601,6 +618,29 @@ mod tests {
             "session_id": "s1",
             "step_id": 1
         })
+    }
+
+    #[test]
+    fn a_broken_state_database_blocks_the_effect_before_it_runs() {
+        let ws = temp_ws("broken-store");
+        // Katalog zamiast pliku bazy: `Store::init` nie moze otworzyc stanu.
+        fs::create_dir_all(ws.join(".agent").join("state.db")).unwrap();
+
+        let result = call_tool(&params("nie-powinno-powstac"), &ws);
+        assert_eq!(result["isError"], json!(true), "{}", result);
+        assert!(
+            !ws.join("x.txt").exists(),
+            "bez stanu nie wolno wykonac efektu"
+        );
+        assert!(
+            result["structuredContent"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("stan niedostepny"),
+            "blad stanu musi byc widoczny dla modelu: {}",
+            result
+        );
+        let _ = fs::remove_dir_all(&ws);
     }
 
     #[test]

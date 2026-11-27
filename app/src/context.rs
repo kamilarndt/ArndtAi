@@ -182,6 +182,8 @@ pub struct Session {
     /// Runda 11 (M1): ta sama linia, ktora idzie do JSONL, trafia tez do
     /// `transcripts` w SQLite (JSONL zostaje eksportem i kontraktem).
     store: Option<crate::store::Store>,
+    /// Ustawiane, gdy zapis transkryptu (JSONL albo SQLite) sie nie powiodl.
+    transcript_failed: std::sync::atomic::AtomicBool,
 }
 
 /// Strumien eventow dla konsumenta w tym samym procesie (TUI). Kontrakt i plik
@@ -245,6 +247,7 @@ impl Session {
             id,
             file,
             store: Some(crate::store::Store::for_workspace(workspace)),
+            transcript_failed: std::sync::atomic::AtomicBool::new(false),
         };
         session.event("task", json!({ "text": task }));
         session
@@ -260,7 +263,14 @@ impl Session {
             id: id.to_string(),
             file: dir.join(format!("{}.jsonl", id)),
             store: Some(crate::store::Store::for_workspace(workspace)),
+            transcript_failed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Czy choc jeden zapis transkryptu sie nie powiodl (JSONL albo SQLite).
+    pub fn transcript_failed(&self) -> bool {
+        self.transcript_failed
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn event(&self, kind: &str, data: Value) {
@@ -270,21 +280,64 @@ impl Session {
             .and_then(|v| v.as_u64())
             .map(|s| s.min(u32::MAX as u64) as u32);
         let line = json!({ "at": now_ts(), "kind": kind, "data": data }).to_string();
-        if let Ok(mut f) = fs::OpenOptions::new()
+        match fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.file)
         {
-            use std::io::Write;
-            let _ = f.write_all(format!("{}\n", line).as_bytes());
+            Ok(mut f) => {
+                use std::io::Write;
+                if f.write_all(format!("{}\n", line).as_bytes()).is_err() {
+                    self.transcript_failed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Err(_) => {
+                self.transcript_failed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
-        // Ta sama tresc w SQLite; blad zapisu nie zatrzymuje petli (JSONL jest
-        // zapisem pierwszym, baza jest indeksem).
+        // Ta sama tresc w SQLite; blad zapisu nie zatrzymuje petli, ale jest
+        // widoczny przez `transcript_failed` (raport nie moze klamac o DONE).
         if let Some(store) = &self.store {
-            let _ = store.append_transcript(&self.id, step, kind, &line);
+            if store
+                .append_transcript(&self.id, step, kind, &line)
+                .is_err()
+            {
+                self.transcript_failed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         // Ta sama linia, bez zmiany formatu, trafia do TUI (jesli podpiety).
         publish(&line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_transcript_write_is_visible_on_the_session() {
+        let dir = std::env::temp_dir().join(format!(
+            "arndtai-context-{}-{}",
+            std::process::id(),
+            now_ts()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let session = Session::start(&dir, "zadanie");
+        assert!(
+            !session.transcript_failed(),
+            "swieza sesja nie ma bledu zapisu"
+        );
+        // Usuniecie katalogu powoduje, ze kolejny `event` nie otworzy pliku.
+        fs::remove_dir_all(dir.join(".agent").join("sessions")).unwrap();
+        session.event("probe", json!({ "ok": true }));
+        assert!(
+            session.transcript_failed(),
+            "blad zapisu JSONL musi byc widoczny dla raportu"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

@@ -10,6 +10,32 @@ use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Wymuszanie awarii w testach: `proposed` pada raz dla wskazanej sesji.
+/// W buildzie produkcyjnym modul i wywolanie nie istnieja.
+#[cfg(test)]
+pub mod test_faults {
+    use std::sync::Mutex;
+
+    static FAIL_PROPOSED_FOR: Mutex<Option<String>> = Mutex::new(None);
+
+    pub fn fail_next_proposed_for(session_id: &str) {
+        if let Ok(mut slot) = FAIL_PROPOSED_FOR.lock() {
+            *slot = Some(session_id.to_string());
+        }
+    }
+
+    pub fn take_failure(session_id: &str) -> bool {
+        let Ok(mut slot) = FAIL_PROPOSED_FOR.lock() else {
+            return false;
+        };
+        if slot.as_deref() == Some(session_id) {
+            *slot = None;
+            return true;
+        }
+        false
+    }
+}
+
 fn now_ts() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -341,6 +367,10 @@ impl Store {
         tool: &str,
         args_json: &str,
     ) -> Result<(), String> {
+        #[cfg(test)]
+        if test_faults::take_failure(session_id) {
+            return Err("test: wymuszony blad zapisu proposed".to_string());
+        }
         let c = self.conn()?;
         c.execute(
             "INSERT OR IGNORE INTO steps(session_id, step_id, tool, args_json, status, created_at)

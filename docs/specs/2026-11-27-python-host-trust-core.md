@@ -84,6 +84,7 @@ weryfikowalny sam i mieści się w jednej sesji. „Blokuje" = krawędź zależn
 
 | id | ticket | blokuje | dowód | szacunek |
 |---|---|---|---|---|
+| T0 | Domknięcie cichych błędów w starym rdzeniu: `proposed`/`complete`, transkrypt, status zadania | — | testy „zepsuta baza": efekt nie wykonuje się bez wiersza `proposed`; raport widzi błąd zapisu | 1–2 dni |
 | T1 | Trust core jako serwer MCP: schematy z `tools/list`, `is_error`, tryb legacy | — | test klient↔serwer, schema mismatch, błąd widoczny w modelu | 2 dni |
 | T2 | Host skeleton: pętla + bramki + stan + CLI, jedno zadanie przez MCP | T1 | SIGKILL bez duplikatu; p99 < 20 ms; start < 300 ms | 3–5 dni |
 | T3 | Semantyka `done`/`failed`/`unknown` + `effect_class` + events v3 | T2 | test każdej klasy efektu; `unknown` nie jest `failed` | 2 dni |
@@ -94,8 +95,9 @@ weryfikowalny sam i mieści się w jednej sesji. „Blokuje" = krawędź zależn
 | T8 | TUI jako klient hosta (eventy + komendy) | T2, T3 | TUI pokazuje przebieg z hosta; brak regresji starego trybu | 3–4 dni |
 | T9 | Prawda dokumentów + `fmt`/`clippy` w bramce | — | liczby = kod; CI czerwony na formacie | 1–2 dni |
 
-Kolejność: T1 → T2 → (T3, T5, T7 równolegle) → T6; T4 i T9 równolegle od startu;
-T8 po T3.
+Kolejność: T0 → T1 → T2 → (T3, T5, T7 równolegle) → T6; T4 i T9 równolegle od startu;
+T8 po T3. T0 idzie pierwszy, bo stary rdzeń zostaje domyślny do parytetu — nie
+można zostawić w nim cichych błędów, które podważają flagową gwarancję.
 
 ## Bramki akceptacji (do wpisania w `GATES.md` po implementacji)
 

@@ -1,4 +1,9 @@
-# Dokończenie agenta ArndtAi — Implementation Plan
+# Dokończenie agenta ArndtAi — Implementation Plan (plan historyczny 2026-11-20, sesja wcześniejsza)
+
+> **STATUS 2026-11-20 (budy):** zadania 1–4 wykonane (bramki G27–G30, pliki `consolidate.rs`,
+> `vault.rs`, `tick --run`, `improve.rs` istnieją), zadania 5–6 częściowo (ADR-004/005, README/STATUS
+> zaktualizowane w następnych rundach). Aktualny program dokończenia wg specu 00–09:
+> `2026-11-20-program-dokonczenia-agenta.md` — ten plik zostaje jako zapis historyczny.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

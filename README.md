@@ -58,13 +58,12 @@ Stan szczegółowy: `docs/STATUS.md`; bramki i dowody: `GATES.md`.
 ```
 app/                     kod (Cargo.toml, src/, tests/)
 docs/contracts/          mcp.md, events.md — formaty zamrożone
-docs/architecture/adr/   ADR-001..004
+docs/architecture/adr/   ADR-001..005
 docs/re/                 notatki decyzyjne, odstępstwa
 docs/specs/              specyfikacje funkcji (Faza C)
 docs/ARCHITECTURE.md     jak zbudowane (moduły, pętla, magazyn)
 docs/STATUS.md           co zrobione, co otwarte, dług
 docs/README.md           mapa dokumentacji
-craft-anything-input/    materiał wejściowy (spec 00-09), nie kod
 audyty/                  audyt 2026-11-13 + paczka zip do audytu
 scripts/verify.py        dowody do checks/craft.json (wymaga craft.json; patrz docs/STATUS.md)
 GATES.md                 bramki akceptacji i komendy
@@ -72,7 +71,7 @@ AGENTS.md                zasady pracy w repo
 ```
 
 Kod jest w `app/`, bo projekt jest prowadzony przez Craft Anything w trybie
-„start-from": korzeń trzyma materiał, aplikacja żyje w `app/`.
+„start-from": korzeń trzyma dokumenty, aplikacja żyje w `app/`.
 
 ## Uruchomienie
 

@@ -23,7 +23,6 @@ Poza `docs/`:
 |---|---|
 | `audyty/arndtai-2026-11-13.md` | audyt wejściowy (32 znaleziska) |
 | `audyty/ardntai-agent-2026-11-13.zip` | paczka agenta do audytu (kod + binarka + hashe) |
-| `craft-anything-input/00-09*.md` | wymagania wejściowe (spec), nie dokumentacja produktu |
 | `scripts/verify.py` | generuje dowody do `checks/` i `craft.json` |
 
 Zasada: **formaty zamrożone** zmienia się przez nową wersję pliku i wpis

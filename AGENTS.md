@@ -24,13 +24,12 @@ docs/                 # dokumenty zamrożone i opisowe
   re/                 # notatki decyzyjne, odstępstwa, dług
   ARCHITECTURE.md, STATUS.md, README.md, TUI.md
 scripts/verify.py     # dowody do checks (exit code, hash wyjścia, hash drzewa)
-craft-anything-input/ # materiał wejściowy (spec 00-09) — NIE kod
 audyty/               # raport audytu 2026-11-13 + paczka zip
 GATES.md              # bramki G1-G11 z dowodami
 ```
 
 Kod jest w `app/`, bo projekt prowadzi Craft Anything w trybie „start-from":
-korzeń trzyma materiał i dokumenty, aplikacja żyje w `app/`.
+korzeń trzyma dokumenty, aplikacja żyje w `app/`.
 
 ## Komendy
 
@@ -75,7 +74,7 @@ wyniku, nie commitowania zmiennych znaczników czasu.
    powtórzenia efektu. Nie „naprawiaj" tego przez retry.
 5. **Sekret nigdy w `argv`.** Nagłówki idą do pliku `0600` przez `curl --config`.
 6. **Sprzątanie: `mv` do `~/archive/`, nie `rm -rf`.** Cache builda usuwaj
-   `cargo clean`. Nie usuwaj `audyty/` ani `craft-anything-input/`.
+   `cargo clean`. Nie usuwaj `audyty/`.
 7. **Dowód przed twierdzeniem.** Zmiana jest gotowa, gdy `cargo test` przechodzi,
    a dla bramek z `GATES.md` istnieje wpis z exit code i hashem.
 8. **Nie otwieraj `.env`, kluczy ani `~/.ssh`.** Do testów providera używaj
@@ -109,4 +108,4 @@ Zobacz `docs/agents/domain.md`.
 | dlaczego tak, a nie inaczej | `docs/architecture/adr/`, `docs/re/README.md` |
 | tryb terminalowy (ekran, klawisze) | `docs/TUI.md` |
 | co było zepsute w audycie | `audyty/arndtai-2026-11-13.md` |
-| wymagania wejściowe | `craft-anything-input/00-09*.md` |
+| historia wymagań wejściowych (usunięte 2026-11-27) | `git log -- craft-anything-input` |

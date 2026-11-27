@@ -81,6 +81,22 @@ wyniku, nie commitowania zmiennych znaczników czasu.
 8. **Nie otwieraj `.env`, kluczy ani `~/.ssh`.** Do testów providera używaj
    `--provider mock`.
 
+## Agent skills
+
+### Issue tracker
+
+Issue żyją w GitHub Issues repo `kamilarndt/ArndtAi` (przez `gh`). Zobacz
+`docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Domyślne nazwy pięciu ról triage. Zobacz `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Układ single-context: `CONTEXT.md` w korzeniu, ADR-y w `docs/architecture/adr/`.
+Zobacz `docs/agents/domain.md`.
+
 ## Gdzie szukać
 
 | pytanie | plik |

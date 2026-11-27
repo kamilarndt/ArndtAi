@@ -4,7 +4,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
-- **`GLOSSARY.md`** at the repo root. **It does not exist yet**; it is created lazily by `/domain-modeling` (reached via `/grill-with-docs` and `/improve-codebase-architecture`) when terms actually get resolved. Do not scaffold it upfront.
+- **`GLOSSARY.md`** at the repo root. Created 2026-11-27, when the terms behind ADR-006 were resolved. Extend it when a new domain term is settled; do not scaffold terms before they are decided.
 - **`docs/architecture/adr/`**: read ADRs that touch the area you're about to work in. **This is not `docs/adr/`** — that path does not exist in this repo.
 - **`docs/contracts/`**: frozen wire formats (`mcp.md`, `events.md`). Changing one requires a new version, not an in-place edit (rule 1 in `AGENTS.md`).
 - **`docs/re/`**: decision notes, deviations and debt. Supporting context, not ADRs.
@@ -19,7 +19,7 @@ Single-context repo (this one):
 /
 ├── GLOSSARY.md                 ← created lazily
 ├── docs/
-│   ├── architecture/adr/       ← ADR-001 … ADR-005
+│   ├── architecture/adr/       ← ADR-001 … ADR-006
 │   ├── contracts/              ← frozen formats
 │   └── agents/                 ← this configuration
 └── app/src/
@@ -41,6 +41,7 @@ If your output contradicts an existing ADR, surface it explicitly rather than si
 
 ## Numeracja ADR-ów
 
-Najwyższy numer to `ADR-005`. Numery 004 są **zdublowane**
+Najwyższy numer to `ADR-006`. Numery 004 są **zdublowane**
 (`ADR-004-language-split.md`, `ADR-004-plugins.md`), a starych plików nie
-przenumerowujemy bez osobnej decyzji: nowy ADR bierze `ADR-006`.
+przenumerowujemy bez osobnej decyzji: nowy ADR bierze `ADR-007`.
+`ADR-004-language-split.md` jest oznaczony jako zastąpiony przez `ADR-006`.

@@ -1,6 +1,6 @@
 # ADR-004: Rdzen Rust w M0, Python core od M1
 
-**Status:** Accepted (2026-11-19) — rdzeń zostaje w Rust; migracja do Python core odłożona bezterminowo
+**Status:** Superseded przez `ADR-006-python-host-rust-trust-core.md` (2026-11-27) — rdzeń: Python host + Rust trust core. Poniższy tekst zostaje jako zapis historyczny.
 **Data:** 2026-11-13  
 **Powiazane:** F17, ADR-001, ADR-002, ADR-003
 

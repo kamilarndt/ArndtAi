@@ -1,26 +1,17 @@
-# Triage labels
+# Triage Labels
 
-| Rola | Etykieta | Znaczenie |
-|---|---|---|
-| needs-triage | `needs-triage` | Maintainer musi ocenić |
-| needs-info | `needs-info` | Czeka na reportera |
-| ready-for-agent | `ready-for-agent` | W pełni wyspecyfikowane, AFK-ready |
-| ready-for-human | `ready-for-human` | Wymaga człowieka |
-| wontfix | `wontfix` | Nie robimy |
+The skills speak in terms of five canonical triage roles. This file maps those roles to the actual label strings used in this repo's issue tracker.
 
-Stan: `wontfix` już istnieje (domyślna GitHuba). Do utworzenia: `needs-triage`,
-`needs-info`, `ready-for-agent`, `ready-for-human`:
+| Rola (kanoniczna) | Etykieta w trackerze | Znaczenie |
+| ----------------- | -------------------- | --------- |
+| `needs-triage`    | `needs-triage`       | Maintainer musi ocenić to issue |
+| `needs-info`      | `needs-info`         | Czeka na reportera o więcej informacji |
+| `ready-for-agent` | `ready-for-agent`    | W pełni wyspecyfikowane, gotowe dla agenta AFK |
+| `ready-for-human` | `ready-for-human`    | Wymaga implementacji przez człowieka |
+| `wontfix`         | `wontfix`            | Nie będzie zrobione |
 
-```sh
-gh label create needs-triage    --repo kamilarndt/ArndtAi --color FBCA04 --description "Do oceny przez maintainera"
-gh label create needs-info      --repo kamilarndt/ArndtAi --color D876E3 --description "Czeka na informacje od reportera"
-gh label create ready-for-agent --repo kamilarndt/ArndtAi --color 0E8A16 --description "Wyspecyfikowane, gotowe dla agenta AFK"
-gh label create ready-for-human --repo kamilarndt/ArndtAi --color 1D76DB --description "Gotowe, wymaga człowieka"
-```
+When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
-## Reguły
-
-1. Jedna etykieta stanu na issue — przy przejściu zdejmij poprzednią.
-2. `ready-for-agent` tylko gdy issue ma cel, seam testu, kryterium akceptacji
-   i zero otwartych pytań. Inaczej `ready-for-human`.
-3. Nie twórz wariantów typu `agent:ready` — ten plik jest słownikiem.
+Stan na 2026-11-27: wszystkie pięć istnieje na GitHubie (`wontfix` jest domyślną
+etykietą GitHuba, pozostałe cztery utworzone przez `setup-matt-pocock-skills`).
+Nowych wariantów typu `agent:ready` nie tworzymy — ten plik jest słownikiem.

@@ -93,8 +93,8 @@ Domyślne nazwy pięciu ról triage. Zobacz `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Układ single-context: `CONTEXT.md` w korzeniu, ADR-y w `docs/architecture/adr/`.
-Zobacz `docs/agents/domain.md`.
+Układ single-context: `GLOSSARY.md` w korzeniu (powstaje leniwie), ADR-y w
+`docs/architecture/adr/`. Zobacz `docs/agents/domain.md`.
 
 ## Gdzie szukać
 

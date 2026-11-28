@@ -422,3 +422,24 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   notify.send/fs.read/memory.ingest). Testy `test_profiles.py` (16): proby
   profili, walidacja, bramka w petli, CLI end-to-end. `make verify` 5/5;
   `make verify-full` zielone.
+
+- [x] G45: pamiec v1 z budzetem i proweniencja (T5, #7)
+  CHECK: cd host && python3 -m unittest discover -s tests -p 'test_memory.py'
+  EXPECT: 21 testow OK; sonda 20 faktow, budzet tnie wg priorytetu,
+          `profile.md` nigdy nie ucinany, supersede bez duplikatu
+  CWD: .
+  EVIDENCE: 2026-11-28 — `host/ardntai_py/memory.py`: poziomy `lite`
+  (profile.md + memory/project.md), `pro` (+ facts/episodes), `ultra`
+  (+ graph); priorytet `profile` > `project` > `facts` > `episodes` > `graph`
+  > `fts`; budzet w tokenach = `ceil(znaki/4)`, przepelnienie usuwa cala
+  sekcje o najnizszym priorytecie, a `profile` zostaje nawet nad budzetem.
+  FTS5 indeksuje `.agent/transcripts/*.jsonl` w pamieci SQLite (brak FTS5 =
+  puste `fts`, nie blad). Fakt ma `source_session`, `date`, `confidence`;
+  ten sam `key` to jeden fakt — nowsza data wygrywa, przy rownej wyzsza
+  pewnosc, identyczny tekst nie tworzy duplikatu. CLI `--show-context`
+  drukuje `CONTEXT level=… budget=… used=… sections=…` i kazda sekcje z
+  licznikiem tokenow, bez stanu i bez wywolan (exit 0 nawet bez binarki).
+  Pomiar: workspace z profile.md + project.md + jednym faktem dał
+  `used=28 sections=3` przy budzecie 1200. Testy `test_memory.py` (21);
+  pelny zestaw hosta 68 (e2e 3, crash 2, gates 16, mcp 10, profiles 16,
+  memory 21). `make verify` 5/5; `make verify-full` zielone.

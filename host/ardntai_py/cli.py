@@ -5,7 +5,7 @@ Kody wyjścia:
 - 0 — `DONE` (wszystkie kroki wykonane i zapisane),
 - 3 — `UNKNOWN` (efekt mógł zajść; host nie powtarza),
 - 4 — `FAILED`, `FAILED_STORE` albo `FAILED_BUDGET` (efekt nie zaszedł lub krok był błędem),
-- 2 — błąd użycia, planu albo profilu (żaden efekt nie powstał).
+- 2 — błąd użycia, planu, profilu albo pamięci (żaden efekt nie powstał).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from . import loop as loop_mod
+from . import memory as memory_mod
 from . import profiles as profiles_mod
 from .mcp import McpClient, McpError
 from .store import StoreError
@@ -52,6 +53,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="jawna sciezka do pliku profilu JSON",
     )
     parser.add_argument(
+        "--show-context",
+        action="store_true",
+        help="drukuj sekcje pamieci i licznik tokenow (bez wywolywania narzedzi)",
+    )
+    parser.add_argument(
+        "--memory-budget",
+        type=int,
+        default=None,
+        help="budzet pamieci w tokenach (domyslnie {})".format(
+            memory_mod.DEFAULT_BUDGET_TOKENS
+        ),
+    )
+    parser.add_argument(
         "--plan-json",
         default=None,
         help="jawny plan: [{\"tool\": \"fs.read\", \"args\": {...}}] (testy, bench)",
@@ -71,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     task = " ".join(args.task).strip()
-    if not task and not args.resume:
+    if not task and not args.resume and not args.show_context:
         parser.error("podaj zadanie albo --resume")
 
     workspace = Path(args.workspace).resolve()
@@ -96,6 +110,37 @@ def main(argv: list[str] | None = None) -> int:
             ),
             flush=True,
         )
+
+    # Dowod pamieci bez zadnego efektu: sekcje + licznik tokenow. Zadna
+    # binarka nie jest potrzebna, bo plan deterministyczny nic nie wola.
+    if args.show_context:
+        level = profile.memory if profile is not None else "lite"
+        budget = (
+            args.memory_budget
+            if args.memory_budget is not None
+            else memory_mod.DEFAULT_BUDGET_TOKENS
+        )
+        try:
+            sections = memory_mod.context_sections(
+                task, workspace, level=level, budget=budget
+            )
+        except memory_mod.MemoryError as exc:
+            print("FAILED memory: {}".format(exc), file=sys.stderr)
+            return 2
+        used = sum(section.tokens for section in sections)
+        print(
+            "CONTEXT level={} budget={} used={} sections={}".format(
+                level, budget, used, len(sections)
+            )
+        )
+        for section in sections:
+            print(
+                "SECTION {} priority={} tokens={}".format(
+                    section.name, section.priority, section.tokens
+                )
+            )
+            print(section.text)
+        return 0
 
     lines: list[str] = []
 

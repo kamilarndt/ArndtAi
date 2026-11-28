@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import loop as loop_mod
 from . import memory as memory_mod
+from . import persona as persona_mod
 from . import profiles as profiles_mod
 from .mcp import McpClient, McpError
 from .store import StoreError
@@ -66,6 +67,27 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--persona",
+        default=None,
+        help="karta persony JSON (domyslnie personality/card.json, gdy istnieje)",
+    )
+    parser.add_argument(
+        "--persona-budget",
+        type=int,
+        default=persona_mod.DEFAULT_BUDGET_TOKENS,
+        help="budzet persony w tokenach (domyslnie {})".format(
+            persona_mod.DEFAULT_BUDGET_TOKENS
+        ),
+    )
+    parser.add_argument(
+        "--anchor-every",
+        type=int,
+        default=persona_mod.DEFAULT_ANCHOR_TURNS,
+        help="co ile tur wraca kotwica persony (0 wylacza; domyslnie {})".format(
+            persona_mod.DEFAULT_ANCHOR_TURNS
+        ),
+    )
+    parser.add_argument(
         "--plan-json",
         default=None,
         help="jawny plan: [{\"tool\": \"fs.read\", \"args\": {...}}] (testy, bench)",
@@ -111,6 +133,22 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
+    # Karta persony (T6). Jawna sciezka jest bledem, gdy plik nie istnieje;
+    # brak karty domyslnej to puste sekcje, nie blad.
+    card = None
+    card_path = None
+    try:
+        if args.persona:
+            card_path = Path(args.persona)
+            card = persona_mod.load_card(card_path)
+        else:
+            card_path = persona_mod.default_card_path(workspace)
+            if card_path is not None:
+                card = persona_mod.load_card(card_path)
+    except persona_mod.CardError as exc:
+        print("FAILED persona: {}".format(exc), file=sys.stderr)
+        return 2
+
     # Dowod pamieci bez zadnego efektu: sekcje + licznik tokenow. Zadna
     # binarka nie jest potrzebna, bo plan deterministyczny nic nie wola.
     if args.show_context:
@@ -140,6 +178,31 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             print(section.text)
+        if card is None:
+            print("PERSONA none")
+        else:
+            try:
+                persona_sections = card.sections(
+                    task,
+                    args.persona_budget,
+                    anchor_every=args.anchor_every,
+                )
+            except persona_mod.CardError as exc:
+                print("FAILED persona: {}".format(exc), file=sys.stderr)
+                return 2
+            persona_used = sum(section.tokens for section in persona_sections)
+            print(
+                "PERSONA card={} budget={} used={} sections={}".format(
+                    card_path, args.persona_budget, persona_used, len(persona_sections)
+                )
+            )
+            for section in persona_sections:
+                print(
+                    "PERSONA_SECTION {} priority={} tokens={}".format(
+                        section.name, section.priority, section.tokens
+                    )
+                )
+                print(section.text)
         return 0
 
     lines: list[str] = []
@@ -148,6 +211,24 @@ def main(argv: list[str] | None = None) -> int:
         lines.append(line)
         if not args.quiet:
             print(line, flush=True)
+
+    if card is not None:
+        try:
+            persona_sections = card.sections(
+                task,
+                args.persona_budget,
+                anchor_every=args.anchor_every,
+            )
+        except persona_mod.CardError as exc:
+            print("FAILED persona: {}".format(exc), file=sys.stderr)
+            return 2
+        emit(
+            "PERSONA card={} sections={} tokens={}".format(
+                card_path,
+                len(persona_sections),
+                sum(section.tokens for section in persona_sections),
+            )
+        )
 
     try:
         plan = loop_mod.parse_plan_json(args.plan_json) if args.plan_json else None

@@ -1,4 +1,4 @@
-# Host w Pythonie — walking skeleton (T2), profile (T7), pamięć (T5)
+# Host w Pythonie — walking skeleton (T2), profile (T7), pamięć (T5), persona (T6)
 
 Minimalny, ale prawdziwy host: **pętla + bramki + stan** w Pythonie (stdlib),
 narzędzia i sandbox w istniejącym trust core (Rust, `ardntai mcp`, stdio
@@ -41,12 +41,13 @@ Binarkę można wskazać inaczej: `--bin <ścieżka>` albo `ARNDTAI_BIN=<ścież
 
 Opcje: `--workspace/-w`, `--max-steps` (budżet, domyślnie 8), `--resume`,
 `--plan-json` (jawny plan, używany przez testy i bench), `--json`, `--quiet`,
-`--profile <nazwa>`, `--profile-file <ścieżka>`, `--show-context`,
+`--profile <nazwa>`, `--profile-file <ścieżka>`, `--persona <ścieżka>`,
+`--persona-budget <tokeny>`, `--anchor-every <N>`, `--show-context`,
 `--memory-budget <tokeny>`.
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
-FAILED_BUDGET, `2` błąd użycia, planu, profilu albo pamięci (żaden efekt nie
-powstał).
+FAILED_BUDGET, `2` błąd użycia, planu, profilu, persony albo pamięci (żaden
+efekt nie powstał).
 
 ## Gramatyka planu (deterministyczna, bez modelu)
 
@@ -144,7 +145,7 @@ priorytet. FTS5 przeszukuje `.agent/transcripts/*.jsonl` na poziomie
 Fakt ma `source_session`, `date` i `confidence`. Ten sam `key` to jeden fakt:
 nowsza data zastępuje starszą, równa data z wyższą pewnością wygrywa,
 identyczny tekst nie tworzy duplikatu. Supersede zostawia **tylko najnowszą
-wersję** faktu; historia wersji dojdzie w T6. Pliki pamięci i transkrypty
+wersję** faktu; historia wersji dojdzie później. Pliki pamięci i transkrypty
 nie-UTF8 są pomijane (puste sekcje), nie wywracają zadania.
 
 ```sh
@@ -153,6 +154,34 @@ python3 host/run.py -w /tmp/ws --show-context "zbierz notatki"
 
 `--show-context` drukuje `CONTEXT level=… budget=… used=… sections=…` oraz
 każdą sekcję z licznikiem tokenów; nie tworzy stanu i nie woła narzędzi.
+
+## Persona i companion (T6)
+
+Karta to **JSON** `personality/card.json` (bez nowych zależności; lista
+`character_book` i priorytety są naturalne w JSON, a Markdown wymagałby
+własnej gramatyki). Pola: `description`, `personality`, `scenario`,
+`first_mes`, `mes_example` oraz `character_book` — lista wpisów
+`{keywords: [...], content, priority, token_budget?}`.
+
+- `description`, `personality`, `scenario` są w każdej turze; `first_mes`
+  i `mes_example` tylko na starcie (tura 0).
+- Wpis `character_book` wchodzi warunkowo: któreś `keywords` musi trafić
+  w zadanie albo w `recent` (ostatnie tury), z granicą słowa (`kot` nie łapie
+  `kategoria`). `token_budget` wpisu ucina jego treść, a wyższy `priority`
+  znaczy ważniejszy.
+- Budżet całości (`--persona-budget`, domyślnie 600) liczy `ceil(znaki/4)`
+  i usuwa najpierw najmniej ważną sekcję; `description` nie jest usuwany
+  nigdy, nawet ponad budżet.
+- Kotwica: od tury `--anchor-every` (domyślnie 8; 0 wyłącza) `anchor`
+  z `description` + `personality` wraca na koniec kontekstu. `turn_sections`
+  pokazuje tylko wkład danej tury — test A/B: bez kotwicy po N turach nie ma
+  persony, z kotwicą jest.
+- Domyślnie ładowana jest `personality/card.json` z workspace, potem
+  przykład z repo. Jawna zła ścieżka/JSON to `FAILED persona` (exit 2),
+  brak karty domyślnej to puste sekcje (bez błędu).
+- `--show-context` dopisuje `PERSONA card=… budget=… used=… sections=…`
+  i `PERSONA_SECTION <nazwa> priority=… tokens=…` z treścią; zwykły przebieg
+  drukuje jedną linię `PERSONA …` bez pełnej treści.
 
 ## Znana dewiacja: `#core` w `session_id`
 
@@ -195,7 +224,11 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   JSON to czytelny błąd, brak profilu = pełna lista, CLI `--profile`;
 - **pamięć**: sonda 20 faktów, supersede, budżet według priorytetu,
   `profile.md` nigdy nie ucinany, brak plików = puste sekcje, FTS5,
-  `--show-context` bez dotykania stanu.
+  `--show-context` bez dotykania stanu;
+- **persona**: każde pole w swojej sekcji, wpis książki tylko po słowie
+  kluczowym (z granicą słowa), przepełnienie nie usuwa `description`,
+  kotwica po N turach i test A/B, zły/nie-UTF8 plik = `CardError`,
+  brak karty = puste sekcje, CLI `--persona` i `--show-context`.
 
 ## Pomiar
 
@@ -211,8 +244,9 @@ round-tripu przez stdio, koszt zapisu stanu).
 
 - **Provider realny** (HTTP/httpx/curl) — plan jest deterministyczny; model
   wchodzi w kolejnym tickecie.
-- **Persona i skille w prompcie** — T6; profil już niesie `persona`/`skills`,
-  ale pętla ich jeszcze nie składa w prompt.
+- **Persona w realnym prompcie modelu** — T6 składa sekcje persony i pokazuje
+  je w `--show-context`; pętla jest deterministyczna, więc nie ma jeszcze
+  providera, do którego te sekcje trafiają. Skille w prompcie zostają później.
 - **TUI i eventy v3** — T8; host pisze tylko transkrypt JSONL.
 - **`done`/`failed`/`unknown` + `effect_class` jako pełna semantyka** — T3;
   tutaj jest zalążek (`EFFECT_CLASS` w `loop.py`, `UNKNOWN` przy crashu).
@@ -235,7 +269,9 @@ host/
     loop.py           # plan, bramki, pętla, odzyskiwanie po crashu
     profiles.py       # profil: walidacja, podzbiór narzędzi, allows()
     memory.py         # sekcje, budżet, fakty/supersede, FTS5
+    persona.py        # karta: pola, character_book, budżet, kotwica
     cli.py            # argumenty, kody wyjścia, raport
   tests/              # unittest (stdlib)
 profiles/             # przykłady: research, writer, ops
+personality/          # karta ArndtAi (card.json) + base.md
 ```

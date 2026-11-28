@@ -1,0 +1,375 @@
+"""Pamiec v1 hosta: sekcje, budzet tokenow, proweniencja, FTS (T5, #7).
+
+Poziomy (zgodnie ze spec 2026-11-27):
+
+- `lite`  — `profile.md` + `memory/project.md`,
+- `pro`   — wyzej + `memory/facts.md` + `memory/episodes.md`,
+- `ultra` — wyzej + `memory/graph.md`.
+
+Sekcje maja priorytet: `profile` (nigdy nie ucinany) > `project` > `facts` >
+`episodes` > `graph` > `fts`. Budzet jest szacowany jako `ceil(chars / 4)`.
+Przepelnienie usuwa najpierw cala sekcje o najnizszym priorytecie; `profile`
+zostaje nawet wowczas, gdy sam przekracza budzet.
+
+Fakt ma `source_session`, `date` i `confidence`. Ten sam `key` to jeden fakt:
+nowszy (data) zastepuje starszy, rowna data z wyzsza pewnoscia wygrywa,
+identyczny tekst nie tworzy duplikatu.
+
+`select(sections, budget)` jest czysta funkcja (bez I/O) — to seam testowy
+budzetu i priorytetu. `context_sections(task, workspace)` dokłada pliki i FTS.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import sqlite3
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+DEFAULT_BUDGET_TOKENS = 1200
+
+LEVELS = ("lite", "pro", "ultra")
+
+#: Plik sekcji wzgledem workspace.
+SECTION_FILES = {
+    "profile": "profile.md",
+    "project": "memory/project.md",
+    "facts": "memory/facts.md",
+    "episodes": "memory/episodes.md",
+    "graph": "memory/graph.md",
+}
+
+#: Im nizszy numer, tym wazniejsza sekcja.
+PRIORITY = {
+    "profile": 0,
+    "project": 1,
+    "facts": 2,
+    "episodes": 3,
+    "graph": 4,
+    "fts": 5,
+}
+
+#: Sekcje obecne na danym poziomie (poza FTS, ktory zalezy od zapytania).
+LEVEL_SECTIONS = {
+    "lite": ("profile", "project"),
+    "pro": ("profile", "project", "facts", "episodes"),
+    "ultra": ("profile", "project", "facts", "episodes", "graph"),
+}
+
+#: Budzet nie uciania zadnej sekcji z tej listy.
+NEVER_CUT = frozenset({"profile"})
+
+FACT_RE = re.compile(
+    r"^- \*\*(?P<key>.+?)\*\* — (?P<text>.*)"
+    r" \((?P<meta>source_session=[^)]*)\)$"
+)
+
+
+class MemoryError(Exception):
+    """Zly poziom pamieci albo nieczytelny plik pamieci."""
+
+
+@dataclass(frozen=True)
+class Section:
+    name: str
+    text: str
+    priority: int
+    tokens: int
+
+    def as_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "priority": self.priority,
+            "tokens": self.tokens,
+            "text": self.text,
+        }
+
+
+@dataclass(frozen=True)
+class Fact:
+    key: str
+    text: str
+    source_session: str = ""
+    date: str = ""
+    confidence: float = 0.0
+
+    def as_dict(self) -> dict:
+        return {
+            "key": self.key,
+            "text": self.text,
+            "source_session": self.source_session,
+            "date": self.date,
+            "confidence": self.confidence,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Budzet
+# ---------------------------------------------------------------------------
+
+
+def estimate_tokens(text: str) -> int:
+    """Szacunek: 4 znaki = 1 token (bez tokenizera, deterministycznie)."""
+    return int(math.ceil(len(text) / 4.0))
+
+
+def make_section(name: str, text: str) -> Section:
+    if name not in PRIORITY:
+        raise MemoryError("nieznana sekcja pamieci {!r}".format(name))
+    return Section(name=name, text=text, priority=PRIORITY[name], tokens=estimate_tokens(text))
+
+
+def _order(section: Section) -> tuple[int, str]:
+    return (section.priority, section.name)
+
+
+def select(sections: list[Section], budget: int) -> list[Section]:
+    """Wybiera sekcje mieszczace sie w budzecie — czysta, deterministyczna.
+
+    1. `profile` zostaje zawsze, nawet gdy sam przekracza budzet.
+    2. przepelnienie usuwa najpierw cala sekcje o najnizszym priorytecie,
+    3. dopiero gdy zostaje sam `profile`, budzet moze byc przekroczony.
+    """
+    if budget < 0:
+        raise MemoryError("budzet tokenow nie moze byc ujemny")
+    kept = sorted(sections, key=_order)
+    used = sum(section.tokens for section in kept)
+    while used > budget:
+        victims = [section for section in kept if section.name not in NEVER_CUT]
+        if not victims:
+            break  # zostal sam profil — jego nigdy nie ucinamy
+        victim = max(victims, key=_order)  # najwyzszy PRIORITY = najmniej wazna
+        kept.remove(victim)
+        used -= victim.tokens
+    return sorted(kept, key=_order)
+
+
+# ---------------------------------------------------------------------------
+# Pliki pamieci
+# ---------------------------------------------------------------------------
+
+
+def read_text(path: Path) -> str | None:
+    """Tresc pliku pamieci albo `None`; brak/nie-UTF8 pliku nie jest bledem."""
+    try:
+        text = Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text or None
+
+
+def profile_text(workspace: Path | str) -> str | None:
+    return read_text(Path(workspace) / SECTION_FILES["profile"])
+
+
+def _sections_from_files(workspace: Path, level: str) -> list[Section]:
+    if level not in LEVELS:
+        raise MemoryError(
+            "zly poziom pamieci {!r} (dozwolone: {})".format(level, ", ".join(LEVELS))
+        )
+    workspace = Path(workspace)
+    sections: list[Section] = []
+    for name in LEVEL_SECTIONS[level]:
+        text = read_text(workspace / SECTION_FILES[name])
+        if text:
+            sections.append(make_section(name, text))
+    return sections
+
+
+# ---------------------------------------------------------------------------
+# FTS5 po transkryptach hosta
+# ---------------------------------------------------------------------------
+
+
+def _query_terms(query: str) -> list[str]:
+    return [term for term in re.findall(r"\w+", query, re.UNICODE) if term]
+
+
+def search_transcripts(
+    workspace: Path | str, query: str, *, limit: int = 5
+) -> str | None:
+    """Szuka slow w `.agent/transcripts/*.jsonl` przez SQLite FTS5.
+
+    Brak transkryptow, brak FTS5 albo puste zapytanie to `None` — pamiec nie
+    moze wywrocic zadania z powodu dodatku. Kazdy trafiony wiersz to
+    `[sesja] kind: tresc` (przyciety), zeby sekcja byla czytelna.
+    """
+    terms = _query_terms(query or "")
+    if not terms:
+        return None
+    files = sorted((Path(workspace) / ".agent" / "transcripts").glob("*.jsonl"))
+    if not files:
+        return None
+    match = " OR ".join('"{}"'.format(term.replace('"', '""')) for term in terms)
+    hits: list[str] = []
+    try:
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute(
+                "CREATE VIRTUAL TABLE search USING fts5(session, kind, body)"
+            )
+            for path in files:
+                session = path.stem
+                try:
+                    lines = path.read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                for line in lines:
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        event = {"kind": "line", "body": line}
+                    kind = str(event.get("kind", ""))
+                    body = " ".join(
+                        str(value)
+                        for key, value in sorted(event.items())
+                        if key not in ("kind", "at")
+                    )
+                    conn.execute(
+                        "INSERT INTO search(session, kind, body) VALUES(?, ?, ?)",
+                        (session, kind, body),
+                    )
+            rows = conn.execute(
+                "SELECT session, kind, body FROM search WHERE search MATCH ?"
+                " LIMIT ?",
+                (match, limit),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    for session, kind, body in rows:
+        hits.append("[{}] {}: {}".format(session, kind, body[:200]))
+    return "\n".join(hits) or None
+
+
+# ---------------------------------------------------------------------------
+# Sekcje kontekstu
+# ---------------------------------------------------------------------------
+
+
+def context_sections(
+    task: str,
+    workspace: Path | str,
+    *,
+    level: str = "lite",
+    budget: int = DEFAULT_BUDGET_TOKENS,
+    query: str | None = None,
+) -> list[Section]:
+    """Sekcje kontekstu dla zadania, po budzecie i priorytecie.
+
+    `profile.md` jest zawsze brany, gdy istnieje; brak plikow daje pusta liste
+    (bez bledu). FTS jest dokladany na poziomie `pro`/`ultra`.
+    """
+    sections = _sections_from_files(Path(workspace), level)
+    if level in ("pro", "ultra"):
+        found = search_transcripts(workspace, query if query is not None else task)
+        if found:
+            sections.append(make_section("fts", found))
+    return select(sections, budget)
+
+
+# ---------------------------------------------------------------------------
+# Fakty: proweniencja i supersede
+# ---------------------------------------------------------------------------
+
+
+def _auto_key(text: str) -> str:
+    key = re.sub(r"\s+", " ", text.strip().lower())
+    return key[:80] or "fact"
+
+
+def _clean(value: str) -> str:
+    return " ".join(str(value).replace("**", "").split())
+
+
+def render_fact(fact: Fact) -> str:
+    meta = "source_session={}, date={}, confidence={:.2f}".format(
+        _clean(fact.source_session), _clean(fact.date), float(fact.confidence)
+    )
+    return "- **{}** — {} ({})".format(_clean(fact.key), _clean(fact.text), meta)
+
+
+def render_facts(facts: list[Fact]) -> str:
+    return "\n".join(render_fact(fact) for fact in facts)
+
+
+def _parse_meta(raw: str) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    for piece in raw.split(","):
+        key, sep, value = piece.strip().partition("=")
+        if sep:
+            meta[key.strip()] = value.strip()
+    return meta
+
+
+def parse_facts(text: str) -> list[Fact]:
+    """Parsuje `memory/facts.md`; linie bez metadanych tez sa faktami."""
+    facts: list[Fact] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or not line.startswith("- "):
+            continue
+        match = FACT_RE.match(line)
+        if match:
+            meta = _parse_meta(match.group("meta"))
+            try:
+                confidence = float(meta.get("confidence", "0") or "0")
+            except ValueError:
+                confidence = 0.0
+            facts.append(
+                Fact(
+                    key=_clean(match.group("key")),
+                    text=_clean(match.group("text")),
+                    source_session=meta.get("source_session", ""),
+                    date=meta.get("date", ""),
+                    confidence=confidence,
+                )
+            )
+        else:
+            body = line[2:].strip()
+            facts.append(Fact(key=_auto_key(body), text=body))
+    return facts
+
+
+def _newer_wins(old: Fact, new: Fact) -> bool:
+    if new.date != old.date:
+        return new.date > old.date
+    if _clean(new.text) == _clean(old.text):
+        return False  # identyczny fakt: duplikat, nie supersede
+    return new.confidence > old.confidence
+
+
+def supersede(facts: list[Fact], new: Fact) -> list[Fact]:
+    """Jeden fakt na `key`: nowszy zastepuje starszy, bez duplikatow."""
+    if not new.key.strip():
+        new = replace(new, key=_auto_key(new.text))
+    result: list[Fact] = []
+    seen = False
+    for old in facts:
+        if old.key != new.key:
+            result.append(old)
+            continue
+        if seen:
+            continue  # stare duplikaty tego samego klucza znikaja
+        seen = True
+        result.append(new if _newer_wins(old, new) else old)
+    if not seen:
+        result.append(new)
+    return result
+
+
+def load_facts(workspace: Path | str) -> list[Fact]:
+    return parse_facts(read_text(Path(workspace) / SECTION_FILES["facts"]) or "")
+
+
+def add_fact(workspace: Path | str, fact: Fact) -> list[Fact]:
+    """Dopisuje fakt z supersede i zapisuje `memory/facts.md`."""
+    workspace = Path(workspace)
+    facts = supersede(load_facts(workspace), fact)
+    path = workspace / SECTION_FILES["facts"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(render_facts(facts) + "\n", encoding="utf-8")
+    return facts

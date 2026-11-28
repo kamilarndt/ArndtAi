@@ -1,4 +1,4 @@
-# Host w Pythonie — walking skeleton (T2)
+# Host w Pythonie — walking skeleton (T2), profile (T7), pamięć (T5)
 
 Minimalny, ale prawdziwy host: **pętla + bramki + stan** w Pythonie (stdlib),
 narzędzia i sandbox w istniejącym trust core (Rust, `ardntai mcp`, stdio
@@ -40,10 +40,13 @@ Binarkę można wskazać inaczej: `--bin <ścieżka>` albo `ARNDTAI_BIN=<ścież
 (kolejność: `--bin` → `ARNDTAI_BIN` → `app/target/debug/ardntai`).
 
 Opcje: `--workspace/-w`, `--max-steps` (budżet, domyślnie 8), `--resume`,
-`--plan-json` (jawny plan, używany przez testy i bench), `--json`, `--quiet`.
+`--plan-json` (jawny plan, używany przez testy i bench), `--json`, `--quiet`,
+`--profile <nazwa>`, `--profile-file <ścieżka>`, `--show-context`,
+`--memory-budget <tokeny>`.
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
-FAILED_BUDGET, `2` błąd użycia lub planu (żaden efekt nie powstał).
+FAILED_BUDGET, `2` błąd użycia, planu, profilu albo pamięci (żaden efekt nie
+powstał).
 
 ## Gramatyka planu (deterministyczna, bez modelu)
 
@@ -62,6 +65,9 @@ bez `::` to błąd planu **przed** jakimkolwiek efektem (kod 2).
 
 ## Bramki
 
+0. **Profil** (T7) — gdy podano `--profile`/`--profile-file`, narzędzie spoza
+   profilu → `DENIED` i zero wywołania, nawet jeśli jest w `tools/list`.
+   Brak profilu = zachowanie sprzed T7.
 1. **Allowlista** — źródłem jest `tools/list` perimetru, nie lista w hoście.
    Narzędzie spoza listy → `DENIED`, zero wywołania.
 2. **Schemat** — argumenty walidowane `inputSchema` z `tools/list`
@@ -99,6 +105,55 @@ Transkrypt: `.agent/transcripts/<session>.jsonl` (`task_start`, `tool_call`,
 `tool_result`, `tool_result_skipped`, `store_error`, `task_end`). To eksport;
 źródłem prawdy jest SQLite.
 
+## Profile (T7)
+
+Profil to JSON: `name`, `tools`, `memory` (`lite|pro|ultra`), `skills`,
+`persona`, `policies`. `load_profile` waliduje fail-closed: nieznane narzędzie,
+zły poziom pamięci, nieznane pole albo zepsuty JSON to czytelny
+`FAILED profile` (exit 2), nie panic i nie cichy profil bez ograniczeń.
+`--profile <nazwa>` szuka `profiles/<nazwa>.json` w workspace, potem
+przykładów z repo (`profiles/`); `--profile-file` bierze jawną ścieżkę.
+
+Przykłady w `profiles/`: `research` (`fs.read`, `skill.load`), `writer`
+(`fs.read`, `fs.write`, `fs.append`), `ops` (`notify.send`, `fs.read`,
+`memory.ingest`). Profil nie zastępuje allowlisty: obie bramki muszą przejść.
+Nazwa profilu to jeden segment (`^[A-Za-z0-9_.-]+$`, bez `/` i `..`), a ścieżka
+po `.resolve()` musi zostać w katalogu profili — traversal i ucieczka
+symlinkiem kończą się `FAILED profile` (exit 2).
+
+`policies` jest w v1 **walidowane, ale nie egzekwowane**: klucze muszą być
+znanymi narzędziami, wartości `allow|deny`, lecz realną bramką pozostaje
+`tools`. Pole zostaje jako miejsce na reguły w kolejnych wersjach.
+
+## Pamięć (T5)
+
+`memory.py` czyta sekcje z workspace i składa kontekst:
+
+| poziom | pliki |
+|---|---|
+| `lite` | `profile.md`, `memory/project.md` |
+| `pro` | + `memory/facts.md`, `memory/episodes.md` |
+| `ultra` | + `memory/graph.md` |
+
+Priorytet: `profile` (nigdy nie ucinany) > `project` > `facts` > `episodes` >
+`graph` > `fts`. Budżet to `--memory-budget` (domyślnie 1200) w tokenach
+szacowanych jako `ceil(znaki/4)`; przepełnienie usuwa najpierw najniższy
+priorytet. FTS5 przeszukuje `.agent/transcripts/*.jsonl` na poziomie
+`pro`/`ultra`.
+
+Fakt ma `source_session`, `date` i `confidence`. Ten sam `key` to jeden fakt:
+nowsza data zastępuje starszą, równa data z wyższą pewnością wygrywa,
+identyczny tekst nie tworzy duplikatu. Supersede zostawia **tylko najnowszą
+wersję** faktu; historia wersji dojdzie w T6. Pliki pamięci i transkrypty
+nie-UTF8 są pomijane (puste sekcje), nie wywracają zadania.
+
+```sh
+python3 host/run.py -w /tmp/ws --show-context "zbierz notatki"
+```
+
+`--show-context` drukuje `CONTEXT level=… budget=… used=… sections=…` oraz
+każdą sekcję z licznikiem tokenów; nie tworzy stanu i nie woła narzędzi.
+
 ## Znana dewiacja: `#core` w `session_id`
 
 Dzisiejszy perimetr (`app/src/mcp.rs`, do czasu usunięcia jego zapisu w T1/
@@ -135,7 +190,12 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   transportu) → `UNKNOWN`, krok `proposed`, exit 3; błąd narzędzia → `FAILED`;
 - **strażnik `complete`**: `abandoned` nie wraca do `done`, zapisanego wyniku
   nie da się nadpisać;
-- budżet kroków, replay gotowego kroku, handshake i `tools/list`, `NOT_FOUND`.
+- budżet kroków, replay gotowego kroku, handshake i `tools/list`, `NOT_FOUND`;
+- **profil**: `research` nie pisze, nieznane narzędzie/poziom pamięci/zepsuty
+  JSON to czytelny błąd, brak profilu = pełna lista, CLI `--profile`;
+- **pamięć**: sonda 20 faktów, supersede, budżet według priorytetu,
+  `profile.md` nigdy nie ucinany, brak plików = puste sekcje, FTS5,
+  `--show-context` bez dotykania stanu.
 
 ## Pomiar
 
@@ -151,7 +211,8 @@ round-tripu przez stdio, koszt zapisu stanu).
 
 - **Provider realny** (HTTP/httpx/curl) — plan jest deterministyczny; model
   wchodzi w kolejnym tickecie.
-- **Pamięć, profile, persona, skille w prompcie** — T5–T7.
+- **Persona i skille w prompcie** — T6; profil już niesie `persona`/`skills`,
+  ale pętla ich jeszcze nie składa w prompt.
 - **TUI i eventy v3** — T8; host pisze tylko transkrypt JSONL.
 - **`done`/`failed`/`unknown` + `effect_class` jako pełna semantyka** — T3;
   tutaj jest zalążek (`EFFECT_CLASS` w `loop.py`, `UNKNOWN` przy crashu).
@@ -159,8 +220,7 @@ round-tripu przez stdio, koszt zapisu stanu).
   at-most-once mówi „nie powtarzaj”, dopóki T3 nie rozdzieli klas efektów.
 - **Landlock/bwrap** — zostaje w Rust (trust core). Host nie dotyka ścieżek
   sam; nie ma tu doradczego sandboxa do obejścia.
-- Zmiany w `app/`, `Makefile`, `GATES.md`, `docs/` — **żadne**; `make verify`
-  starego rdzenia dalej ma być 5/5.
+- Zmiany w `app/` — **żadne**; `make verify` starego rdzenia dalej ma być 5/5.
 
 ## Układ
 
@@ -173,6 +233,9 @@ host/
     mcp.py            # klient stdio JSON-RPC, handshake, walidacja schematem
     store.py          # SQLite: sessions/steps/tasks, proposed/complete/abandoned
     loop.py           # plan, bramki, pętla, odzyskiwanie po crashu
+    profiles.py       # profil: walidacja, podzbiór narzędzi, allows()
+    memory.py         # sekcje, budżet, fakty/supersede, FTS5
     cli.py            # argumenty, kody wyjścia, raport
   tests/              # unittest (stdlib)
+profiles/             # przykłady: research, writer, ops
 ```

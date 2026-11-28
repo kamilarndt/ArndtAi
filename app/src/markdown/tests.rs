@@ -205,7 +205,10 @@ fn json_bash_and_toml_are_highlighted_too() {
     assert_eq!(color_of(&json, "12"), Some(NUMBER));
     assert_eq!(color_of(&json, "true"), Some(KEYWORD));
 
-    let bash = render("```bash\n# komentarz\nif test -f a.txt; then echo \"ok\"; fi\n```", 60);
+    let bash = render(
+        "```bash\n# komentarz\nif test -f a.txt; then echo \"ok\"; fi\n```",
+        60,
+    );
     assert_eq!(color_of(&bash, "if"), Some(KEYWORD));
     assert_eq!(color_of(&bash, "\"ok\""), Some(STRING));
 
@@ -243,7 +246,10 @@ fn long_code_lines_are_cut_with_a_count() {
     let source = format!("```rust\n{}\n```", long);
     let lines = render(&source, 40);
     let code = lines[1].text();
-    assert!(code.contains('\u{2026}'), "wielokropek przy cieciu: {code:?}");
+    assert!(
+        code.contains('\u{2026}'),
+        "wielokropek przy cieciu: {code:?}"
+    );
     assert!(code.contains("znakow"), "informacja o cieciu: {code:?}");
     // Ukryte znaki: 120 minus to, co widac.
     let hidden: usize = code
@@ -278,7 +284,10 @@ fn a_code_block_over_200_lines_is_truncated() {
 fn an_unclosed_fence_swallows_the_rest_without_panicking() {
     let lines = render("```rust\nfn main() {}", 40);
     assert!(joined(&lines).contains("fn main() {}"));
-    assert!(joined(&lines).contains('\u{2514}'), "ramka zostaje domknieta");
+    assert!(
+        joined(&lines).contains('\u{2514}'),
+        "ramka zostaje domknieta"
+    );
 }
 
 // ── Cytat ───────────────────────────────────────────────────────────────────
@@ -313,7 +322,11 @@ fn table_draws_a_simple_grid() {
     assert_eq!(texts.len(), 4, "naglowek + kreska + dwa wiersze: {texts:?}");
     assert!(texts[0].starts_with('\u{2502}') && texts[0].ends_with('\u{2502}'));
     assert!(texts[0].contains("Krok") && texts[0].contains("Wynik"));
-    assert!(texts[1].contains('\u{253C}'), "przelot w kresce: {:?}", texts[1]);
+    assert!(
+        texts[1].contains('\u{253C}'),
+        "przelot w kresce: {:?}",
+        texts[1]
+    );
     assert!(texts[2].contains('1') && texts[2].contains("ok"));
     assert!(texts[3].contains("blad"));
     // Kolumny nie zawijaja tresci: kazdy wiersz danych ma trzy kreski.
@@ -329,7 +342,10 @@ fn table_cells_stay_inside_the_terminal() {
     for line in &lines {
         assert!(width_of(&line.text()) <= 40, "szerokosc: {:?}", line.text());
     }
-    assert!(joined(&lines).contains('\u{2026}'), "dluga komorka jest ucinana");
+    assert!(
+        joined(&lines).contains('\u{2026}'),
+        "dluga komorka jest ucinana"
+    );
 }
 
 // ── Linki i obrazy ──────────────────────────────────────────────────────────
@@ -370,7 +386,9 @@ fn text_wraps_at_the_terminal_width() {
         assert!(width_of(&line.text()) <= 20, "szerokosc: {:?}", line.text());
         assert!(!line.text().starts_with(' '), "bez wciecia na starcie");
     }
-    assert!(joined(&lines).replace('\n', " ").contains("waskich kolumnach"));
+    assert!(joined(&lines)
+        .replace('\n', " ")
+        .contains("waskich kolumnach"));
 }
 
 /// Pełny dokument z każdego elementu — przy 40 kolumnach nic nie wychodzi
@@ -457,14 +475,21 @@ fn incomplete_markdown_never_breaks_the_render() {
     ];
     for case in cases {
         let lines = render(case, 40);
-        assert!(lines.len() <= 4, "{case:?} → za duzo wierszy: {:?}", texts(&lines));
+        assert!(
+            lines.len() <= 4,
+            "{case:?} → za duzo wierszy: {:?}",
+            texts(&lines)
+        );
         for line in &lines {
             assert!(width_of(&line.text()) <= 40, "{case:?}: {:?}", line.text());
         }
     }
     // Niezamknięte znaczniki zostają znakami — nic nie znika.
     assert_eq!(texts(&render("**bez konca", 40)), vec!["**bez konca"]);
-    assert_eq!(texts(&render("`niezamkniety kod", 40)), vec!["`niezamkniety kod"]);
+    assert_eq!(
+        texts(&render("`niezamkniety kod", 40)),
+        vec!["`niezamkniety kod"]
+    );
 }
 
 /// Każdy prefiks dokumentu (tak wygląda odpowiedź w trakcie pisania) i każda
@@ -529,7 +554,11 @@ fn streaming_reparses_only_the_block_that_grew() {
 /// bo test pilnuje, że render nie zamienia się w sekundę na klatkę.
 #[test]
 fn a_typical_answer_renders_quickly() {
-    let source = "\n\n".to_string() + &std::iter::repeat(PROBE).take(10).collect::<Vec<_>>().join("\n\n");
+    let source = "\n\n".to_string()
+        + &std::iter::repeat(PROBE)
+            .take(10)
+            .collect::<Vec<_>>()
+            .join("\n\n");
     let started = std::time::Instant::now();
     let mut lines = 0;
     for _ in 0..20 {
@@ -580,7 +609,11 @@ fn table_header_is_bold_and_body_is_plain() {
         .spans
         .iter()
         .any(|span| span.style.add_modifier.contains(Modifier::BOLD));
-    assert!(header_bold, "naglowek tabeli pogrubiony: {:?}", texts(&lines));
+    assert!(
+        header_bold,
+        "naglowek tabeli pogrubiony: {:?}",
+        texts(&lines)
+    );
     let body_bold = lines[2]
         .spans
         .iter()

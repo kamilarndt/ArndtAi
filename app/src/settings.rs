@@ -25,7 +25,14 @@ use std::env;
 use std::path::Path;
 
 /// Klucze w kolejności, w jakiej stoją w modalu.
-pub const KEYS: [&str; 6] = ["theme", "approval", "memory", "timestamps", "mouse", "max_tokens"];
+pub const KEYS: [&str; 6] = [
+    "theme",
+    "approval",
+    "memory",
+    "timestamps",
+    "mouse",
+    "max_tokens",
+];
 
 /// Dozwolone limity odpowiedzi (`max_tokens`).
 pub const TOKEN_LIMITS: [usize; 4] = [1024, 2048, 4096, 8192];
@@ -217,7 +224,7 @@ impl Settings {
                 }
             }
             2 => {
-                self.memory = match (self.memory.clone(), next) {
+                self.memory = match (self.memory, next) {
                     (MemoryLevel::Lite, true) => MemoryLevel::Pro,
                     (MemoryLevel::Lite, false) => MemoryLevel::Ultra,
                     (MemoryLevel::Pro, true) => MemoryLevel::Ultra,

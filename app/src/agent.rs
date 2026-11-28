@@ -105,7 +105,6 @@ impl ApprovalHandle {
     }
 }
 
-
 pub struct Report {
     pub status: String,
     pub steps: usize,
@@ -165,13 +164,15 @@ impl WorkspaceLock {
             {
                 Ok(mut f) => {
                     use std::io::Write;
-                    let _ = write!(f, "{}\n", std::process::id());
+                    let _ = writeln!(f, "{}", std::process::id());
                     return Ok(WorkspaceLock { path, ours: true });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     let holder = std::fs::read_to_string(&path).unwrap_or_default();
                     let pid: Option<u32> = holder.trim().parse().ok();
-                    let alive = pid.map(|p| Path::new(&format!("/proc/{p}")).exists()).unwrap_or(false);
+                    let alive = pid
+                        .map(|p| Path::new(&format!("/proc/{p}")).exists())
+                        .unwrap_or(false);
                     if alive && pid != Some(std::process::id()) {
                         return Err(format!(
                             "workspace zajety przez pid {} (plik .agent/run.lock)",
@@ -208,10 +209,7 @@ fn emit(cfg: &Config, stage: &str, detail: &str) {
 /// a TUI i web ich nie widza.
 fn emit_gate(cfg: &Config, session: &Session, stage: &str, detail: &str) {
     emit(cfg, stage, detail);
-    session.event(
-        "gate",
-        json!({ "stage": stage, "detail": detail }),
-    );
+    session.event("gate", json!({ "stage": stage, "detail": detail }));
 }
 
 fn short(text: &str, limit: usize) -> String {
@@ -292,7 +290,10 @@ pub fn run(task: &str, cfg: &Config) -> Report {
     // Faza B: SQLite store — idempotencja + resume. Brak store = praca bez
     // persistencji (ostrzezenie, nie twardy blad, zeby demo nie padalo).
     let store = Store::for_workspace(&cfg.workspace);
-    let store_ok = match store.init().and_then(|_| store.create_session(&session.id, task)) {
+    let store_ok = match store
+        .init()
+        .and_then(|_| store.create_session(&session.id, task))
+    {
         Ok(()) => true,
         Err(e) => {
             eprintln!("ostrzezenie: SQLite niedostepny ({}), lece bez resume", e);
@@ -424,7 +425,7 @@ pub fn run(task: &str, cfg: &Config) -> Report {
         let mut on_delta = |channel: crate::provider::Channel, text: &str| {
             crate::provider::publish_delta(step_no, channel, text);
         };
-        let progress: Option<&mut dyn FnMut(crate::provider::Channel, &str)> =
+        let progress: Option<crate::provider::DeltaSink<'_>> =
             if crate::provider::delta_sink_active() {
                 Some(&mut on_delta)
             } else {
@@ -479,7 +480,9 @@ pub fn run(task: &str, cfg: &Config) -> Report {
 
                 emit_gate(cfg, &session, "SCOPE_CHECK", &name);
                 let scope_error = match tools::path_arg(&args) {
-                    Some(rel) => tools::resolve(&cfg.workspace, &rel).err().map(|e| e.summary()),
+                    Some(rel) => tools::resolve(&cfg.workspace, &rel)
+                        .err()
+                        .map(|e| e.summary()),
                     None => None,
                 };
 
@@ -600,10 +603,10 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                             let same = row.tool == name && row.args_json == args_json;
                             if same && row.status == "done" {
                                 replay = Some(row.result_json.unwrap_or_else(|| "{}".to_string()));
-                            } else if row.status == "proposed" || (same && row.status == "abandoned")
+                            } else if row.status == "proposed"
+                                || (same && row.status == "abandoned")
                             {
-                                let note =
-                                    json!({ "skipped": "crash_before_result" }).to_string();
+                                let note = json!({ "skipped": "crash_before_result" }).to_string();
                                 if row.status == "proposed" {
                                     if let Err(e) =
                                         store.mark_abandoned(&session.id, step_id, &note)
@@ -655,7 +658,12 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                 }
 
                 if let Some(cached) = replay {
-                    emit_gate(cfg, &session, "OBSERVE", &format!("{} cached (krok {} juz wykonany)", name, step_id));
+                    emit_gate(
+                        cfg,
+                        &session,
+                        "OBSERVE",
+                        &format!("{} cached (krok {} juz wykonany)", name, step_id),
+                    );
                     session.event(
                         "tool_result_cached",
                         json!({ "step": step_no, "tool": name, "result": cached }),
@@ -668,7 +676,12 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                 }
 
                 if abandoned {
-                    emit_gate(cfg, &session, "OBSERVE", &format!("{} skipped (crash przed wynikiem)", name));
+                    emit_gate(
+                        cfg,
+                        &session,
+                        "OBSERVE",
+                        &format!("{} skipped (crash przed wynikiem)", name),
+                    );
                     session.event(
                         "tool_result_skipped",
                         json!({ "step": step_no, "tool": name, "reason": "crash_before_result" }),
@@ -684,7 +697,10 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                 }
 
                 emit_gate(cfg, &session, "EXECUTING", &name);
-                session.event("tool_call", json!({ "step": step_no, "tool": name, "args": args }));
+                session.event(
+                    "tool_call",
+                    json!({ "step": step_no, "tool": name, "args": args }),
+                );
 
                 let ctx = tools::CallCtx {
                     task_id: session.id.clone(),
@@ -864,7 +880,11 @@ fn record_episode(cfg: &Config, outcome: &Outcome) {
     );
     let path = dir.join("episodes.md");
     let fresh = !path.exists();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         if fresh {
             let _ = f.write_all(b"# Epizody (poziom pro/ultra)\n\n");
         }
@@ -960,9 +980,9 @@ mod tests {
         dir
     }
 
-    fn config(workspace: &PathBuf, resume: bool) -> Config {
+    fn config(workspace: &Path, resume: bool) -> Config {
         Config {
-            workspace: workspace.clone(),
+            workspace: workspace.to_path_buf(),
             max_steps: 8,
             allowlist: tools::NAMES.iter().map(|n| n.to_string()).collect(),
             provider: Some("mock".to_string()),
@@ -1091,7 +1111,10 @@ mod tests {
         let steps = store.steps_for_session(&id).unwrap();
         assert_eq!(steps.len(), 1, "krok musi trafic do tabeli steps");
         assert_eq!(steps[0].status, "done");
-        assert!(steps[0].result_json.is_some(), "wynik kroku musi byc zapisany");
+        assert!(
+            steps[0].result_json.is_some(),
+            "wynik kroku musi byc zapisany"
+        );
         let _ = fs::remove_dir_all(&ws);
     }
 
@@ -1145,7 +1168,9 @@ mod tests {
         let ws = temp_ws("resume-proposed");
         let store = Store::for_workspace(&ws);
         store.init().unwrap();
-        store.create_session("sesja-proposed", "write out.txt :: alfa").unwrap();
+        store
+            .create_session("sesja-proposed", "write out.txt :: alfa")
+            .unwrap();
         // Crash w obrebie tury: tura zostaje `running`, krok `proposed` bez wyniku.
         store.open_turn("sesja-proposed").unwrap();
         store
@@ -1211,7 +1236,10 @@ mod tests {
         assert_eq!(report.status, "DONE", "{}", report.reason);
         assert_eq!(report.denied, 0, "zadnej odmowy dryfu");
         assert_eq!(report.drift, 0, "dryf: 0");
-        assert_eq!(report.tool_calls, 3, "wszystkie trzy odczyty/zapis przeszly");
+        assert_eq!(
+            report.tool_calls, 3,
+            "wszystkie trzy odczyty/zapis przeszly"
+        );
         assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "beta");
         let _ = fs::remove_dir_all(&ws);
     }
@@ -1365,7 +1393,12 @@ mod tests {
             .rev()
             .find(|e| e["kind"] == json!("tool_result"))
             .expect("wynik fs.read");
-        assert_eq!(last["data"]["ok"], json!(true), "odczyt musi widziec plik: {}", last);
+        assert_eq!(
+            last["data"]["ok"],
+            json!(true),
+            "odczyt musi widziec plik: {}",
+            last
+        );
         assert!(
             last["data"]["output"]["content"]
                 .as_str()
@@ -1458,7 +1491,7 @@ mod tests {
                 seen.push(request.clone());
                 // `n`: odmowa. Jedna prośba wystarcza — dalej mock kończy.
                 handle.answer(false);
-                if seen.len() >= 1 {
+                if !seen.is_empty() {
                     break;
                 }
             }
@@ -1478,15 +1511,19 @@ mod tests {
         );
         assert_eq!(report.denied, 1, "licznik odmow rosnie");
         assert_eq!(report.tool_calls, 0, "narzedzie nie poszlo");
-        assert_eq!(report.status, "DONE", "odmowa nie zabija sesji: {}", report.reason);
+        assert_eq!(
+            report.status, "DONE",
+            "odmowa nie zabija sesji: {}",
+            report.reason
+        );
         assert!(
             transcript_has(&report.session, "USER_DENIED"),
             "transkrypt musi miec powod USER_DENIED"
         );
         assert!(
-            events_of(&report.session)
-                .iter()
-                .any(|e| e["kind"] == json!("denied") && e["data"]["reason"] == json!("USER_DENIED")),
+            events_of(&report.session).iter().any(
+                |e| e["kind"] == json!("denied") && e["data"]["reason"] == json!("USER_DENIED")
+            ),
             "zdarzenie `denied` z reason USER_DENIED"
         );
         let _ = fs::remove_dir_all(&ws);
@@ -1537,5 +1574,4 @@ mod tests {
         assert_eq!(report.status, "DONE", "{}", report.reason);
         let _ = fs::remove_dir_all(&ws);
     }
-
 }

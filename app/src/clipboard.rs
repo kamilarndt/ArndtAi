@@ -46,8 +46,7 @@ pub fn copy(text: &str, interactive: bool) -> Result<(), ClipboardError> {
 
 /// Base64 (RFC 4648, z paddingiem) — 20 linii zamiast nowej zależności.
 pub fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -89,10 +88,7 @@ mod tests {
     fn osc52_sequence_has_the_expected_text_on_a_fake_terminal() {
         let mut terminal: Vec<u8> = Vec::new();
         write_osc52(&mut terminal, "raport gotowy").unwrap();
-        let expected = format!(
-            "\u{1b}]52;c;{}\u{7}",
-            base64("raport gotowy".as_bytes())
-        );
+        let expected = format!("\u{1b}]52;c;{}\u{7}", base64("raport gotowy".as_bytes()));
         assert_eq!(String::from_utf8(terminal).unwrap(), expected);
         // Polski tekst przechodzi przez UTF-8, nie przez lossy.
         let mut polish: Vec<u8> = Vec::new();

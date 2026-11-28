@@ -10,7 +10,7 @@
 //! bez terminala.
 
 use crate::sessions::{format_age, Filter, SessionRow};
-use crate::tui::{BG, FG, FG_DARK, GRAY, GRAY_DIM, GRAY_BRIGHT, GREEN, PROMPT_BORDER, YELLOW};
+use crate::tui::{BG, FG, FG_DARK, GRAY, GRAY_BRIGHT, GRAY_DIM, GREEN, PROMPT_BORDER, YELLOW};
 use ratatui::style::Style;
 
 // ── Metryki ze zrzutów ──────────────────────────────────────────────────────
@@ -71,13 +71,7 @@ pub struct Row {
 impl Row {
     fn blank(width: u16, style: Style) -> Row {
         Row {
-            cells: vec![
-                Cell {
-                    ch: ' ',
-                    style,
-                };
-                width as usize
-            ],
+            cells: vec![Cell { ch: ' ', style }; width as usize],
         }
     }
 
@@ -234,7 +228,11 @@ pub fn welcome(state: &WelcomeState, width: u16, height: u16) -> Vec<Row> {
         rows.push(row);
     }
     let mut tip = Row::blank(width, blank);
-    tip.put(CONTENT_LEFT + 1, &state.tip, Style::default().fg(GRAY_DIM).bg(BG));
+    tip.put(
+        CONTENT_LEFT + 1,
+        &state.tip,
+        Style::default().fg(GRAY_DIM).bg(BG),
+    );
     rows.push(tip);
 
     // 5. Composer: zaokrąglona ramka, `❯` w środku, etykieta w dolnej krawędzi.
@@ -404,7 +402,11 @@ pub fn resume(state: &ResumeState, width: u16, height: u16) -> Vec<Row> {
             row.put(0, "\u{2502}", border);
             row.put(width.saturating_sub(1), "\u{2502}", border);
             if index == state.selected {
-                row.fill(1, width.saturating_sub(1), Style::default().bg(crate::tui::BG_LIGHT));
+                row.fill(
+                    1,
+                    width.saturating_sub(1),
+                    Style::default().bg(crate::tui::BG_LIGHT),
+                );
             }
             let base = if index == state.selected {
                 Style::default().fg(FG).bg(crate::tui::BG_LIGHT)
@@ -538,7 +540,11 @@ pub fn picker(state: &PickerState, width: u16, height: u16) -> Vec<Row> {
         row.put(0, "\u{2502}", border);
         row.put(width.saturating_sub(1), "\u{2502}", border);
         if i == state.selected {
-            row.fill(1, width.saturating_sub(1), Style::default().bg(crate::tui::BG_LIGHT));
+            row.fill(
+                1,
+                width.saturating_sub(1),
+                Style::default().bg(crate::tui::BG_LIGHT),
+            );
         }
         let base = if i == state.selected {
             Style::default().fg(FG).bg(crate::tui::BG_LIGHT)
@@ -722,7 +728,11 @@ pub fn settings(state: &SettingsState, width: u16, height: u16) -> Vec<Row> {
         row.put(width.saturating_sub(1), "\u{2502}", border);
         let selected = i == state.selected;
         if selected {
-            row.fill(1, width.saturating_sub(1), Style::default().bg(crate::tui::BG_LIGHT));
+            row.fill(
+                1,
+                width.saturating_sub(1),
+                Style::default().bg(crate::tui::BG_LIGHT),
+            );
         }
         let base = if selected {
             Style::default().fg(FG).bg(crate::tui::BG_LIGHT)
@@ -757,7 +767,13 @@ pub fn settings(state: &SettingsState, width: u16, height: u16) -> Vec<Row> {
         } else {
             value
         };
-        let style = if setting.from_env { dim } else if selected { base } else { body_style() };
+        let style = if setting.from_env {
+            dim
+        } else if selected {
+            base
+        } else {
+            body_style()
+        };
         row.right(width.saturating_sub(3), &truncate_chars(&text, 30), style);
         rows.push(row);
     }
@@ -826,11 +842,7 @@ pub struct SkillsState {
 /// Szerokość kolumny znacznika (`✓ w kontekście` / `! błąd nagłówka`).
 const MARKER_COL: u16 = 16;
 
-const SKILLS_FOOTER: [&str; 3] = [
-    "\u{2191}/\u{2193}:navigate",
-    "Enter:preview",
-    "Esc:close",
-];
+const SKILLS_FOOTER: [&str; 3] = ["\u{2191}/\u{2193}:navigate", "Enter:preview", "Esc:close"];
 
 /// Modal `/skills`: ta sama ramka co „Select model" i `/settings`, wiersze
 /// `nazwa · opis · rozmiar` i znacznik `w kontekście`. Enter podgląda treść
@@ -886,7 +898,11 @@ pub fn skills(state: &SkillsState, width: u16, height: u16) -> Vec<Row> {
         row.put(width.saturating_sub(1), "\u{2502}", border);
         let selected = i == state.selected;
         if selected {
-            row.fill(1, width.saturating_sub(1), Style::default().bg(crate::tui::BG_LIGHT));
+            row.fill(
+                1,
+                width.saturating_sub(1),
+                Style::default().bg(crate::tui::BG_LIGHT),
+            );
         }
         let base = if selected {
             Style::default().fg(FG).bg(crate::tui::BG_LIGHT)
@@ -939,11 +955,7 @@ pub fn skills(state: &SkillsState, width: u16, height: u16) -> Vec<Row> {
             body_style()
         };
         row.put(describe, &desc, desc_style);
-        let size_style = if selected {
-            base
-        } else {
-            dim
-        };
+        let size_style = if selected { base } else { dim };
         row.right(size_right, &skill.size, size_style);
         if marker_w > 0 {
             row.right(
@@ -1020,12 +1032,7 @@ pub struct SearchState {
     pub note: Option<String>,
 }
 
-const SEARCH_FOOTER: [&str; 4] = [
-    "Esc:back",
-    "Enter:jump",
-    "n/N:next/prev",
-    "ctrl+f:close",
-];
+const SEARCH_FOOTER: [&str; 4] = ["Esc:back", "Enter:jump", "n/N:next/prev", "ctrl+f:close"];
 
 /// Modal `Ctrl+F` w stylu „Select model": pasek `/ szukaj`, licznik `1/3`,
 /// lista trafień (numer wiersza + tekst) i stopka klawiszy.
@@ -1068,7 +1075,11 @@ pub fn search(state: &SearchState, width: u16, height: u16) -> Vec<Row> {
     if !state.query.is_empty() {
         let counter = format!(
             "{}/{}",
-            if state.hits.is_empty() { 0 } else { state.selected + 1 },
+            if state.hits.is_empty() {
+                0
+            } else {
+                state.selected + 1
+            },
             state.hits.len()
         );
         tools.right(width.saturating_sub(3), &counter, dim_style());
@@ -1101,7 +1112,11 @@ pub fn search(state: &SearchState, width: u16, height: u16) -> Vec<Row> {
             row.put(0, "\u{2502}", border);
             row.put(width.saturating_sub(1), "\u{2502}", border);
             if i == state.selected {
-                row.fill(1, width.saturating_sub(1), Style::default().bg(crate::tui::BG_LIGHT));
+                row.fill(
+                    1,
+                    width.saturating_sub(1),
+                    Style::default().bg(crate::tui::BG_LIGHT),
+                );
             }
             let base = if i == state.selected {
                 Style::default().fg(FG).bg(crate::tui::BG_LIGHT)
@@ -1233,8 +1248,14 @@ mod tests {
             assert_eq!(line.chars().count(), 83, "wiersz 83 kolumn: {line:?}");
         }
         assert_eq!(text[0], format!("  ~/projects/ArndtAi{}", " ".repeat(63)));
-        assert_eq!(text[1].trim_end(), format!("{}{}", " ".repeat(35), LOGO[0]).trim_end());
-        assert_eq!(text[7].trim_end(), format!("{}{}", " ".repeat(35), LOGO[6]).trim_end());
+        assert_eq!(
+            text[1].trim_end(),
+            format!("{}{}", " ".repeat(35), LOGO[0]).trim_end()
+        );
+        assert_eq!(
+            text[7].trim_end(),
+            format!("{}{}", " ".repeat(35), LOGO[6]).trim_end()
+        );
 
         // Menu: etykieta w 17, skrót kończy się w 68.
         assert_eq!(cols(&rows[8], 17, 31), "Resume session");
@@ -1294,7 +1315,10 @@ mod tests {
         for line in &text {
             assert_eq!(line.chars().count(), 120, "wiersz musi mieć 120 kolumn");
         }
-        assert_eq!(text[1].trim_end(), format!("{}{}", " ".repeat(54), LOGO[0]).trim_end());
+        assert_eq!(
+            text[1].trim_end(),
+            format!("{}{}", " ".repeat(54), LOGO[0]).trim_end()
+        );
         assert_eq!(cols(&rows[8], 35, 49), "Resume session");
         assert_eq!(cols(&rows[8], 80, 86), "ctrl+r");
         assert_eq!(
@@ -1314,7 +1338,10 @@ mod tests {
         for line in &text {
             assert_eq!(line.chars().count(), 40, "wiersz 40 kolumn: {line:?}");
         }
-        assert_eq!(text[1].trim_end(), format!("{}{}", " ".repeat(14), LOGO[0]).trim_end());
+        assert_eq!(
+            text[1].trim_end(),
+            format!("{}{}", " ".repeat(14), LOGO[0]).trim_end()
+        );
         assert_eq!(cols(&rows[8], 2, 16), "Resume session");
         assert_eq!(cols(&rows[8], 34, 40), "ctrl+r");
         assert_eq!(
@@ -1335,22 +1362,34 @@ mod tests {
 
         assert_eq!(rows.len(), 53);
         assert_eq!(text[0], format!("  ~/projects/ArndtAi{}", " ".repeat(65)));
-        assert_eq!(text[1], format!("\u{250C}{}\u{2510}", "\u{2500}".repeat(83)));
+        assert_eq!(
+            text[1],
+            format!("\u{250C}{}\u{2510}", "\u{2500}".repeat(83))
+        );
         assert_eq!(cols(&rows[2], 3, 17), "Resume session");
         assert_eq!(cols(&rows[2], 81, 84), "[\u{2717}]");
         assert_eq!(cols(&rows[2], 84, 85), "\u{2502}");
-        assert_eq!(text[3], format!("\u{251C}{}\u{2524}", "\u{2500}".repeat(83)));
+        assert_eq!(
+            text[3],
+            format!("\u{251C}{}\u{2524}", "\u{2500}".repeat(83))
+        );
         assert_eq!(cols(&rows[4], 2, 13), "/ to search");
         assert_eq!(cols(&rows[4], 72, 82), "0 sessions");
         assert_eq!(cols(&rows[4], 84, 85), "\u{2502}");
-        assert_eq!(text[5], format!("\u{2502}{}\u{2502}", "\u{2500}".repeat(83)));
+        assert_eq!(
+            text[5],
+            format!("\u{2502}{}\u{2502}", "\u{2500}".repeat(83))
+        );
         assert_eq!(cols(&rows[6], 3, 13), "No matches");
         // Stopka jest przedostatnim wierszem panelu, pod nią dolna krawędź.
         assert_eq!(cols(&rows[51], 2, 77), footer);
         assert_eq!(cols(&rows[51], 77, 84), " ".repeat(7));
         assert_eq!(text[51].chars().last(), Some('\u{2502}'));
         assert_eq!(text[51].chars().count(), 85);
-        assert_eq!(text[52], format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(83)));
+        assert_eq!(
+            text[52],
+            format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(83))
+        );
     }
 
     /// Ten sam panel przy 83 i 120 kolumnach: ramka domyka się na krawędzi,
@@ -1368,7 +1407,10 @@ mod tests {
                 format!("\u{250C}{}\u{2510}", "\u{2500}".repeat(width as usize - 2))
             );
             assert_eq!(cols(&rows[2], 3, 17), "Resume session");
-            assert_eq!(cols(&rows[2], width as usize - 4, width as usize - 1), "[\u{2717}]");
+            assert_eq!(
+                cols(&rows[2], width as usize - 4, width as usize - 1),
+                "[\u{2717}]"
+            );
             assert!(rows[37].text().starts_with('\u{2514}'));
             assert!(rows[36].text().contains("f:filter"), "stopka się mieści");
         }
@@ -1388,7 +1430,10 @@ mod tests {
             after_border.starts_with("write alfa.txt \u{00B7} main"),
             "{text:?}"
         );
-        assert!(text.trim_end().ends_with("1h  \u{2502}"), "wiek przy prawej: {text:?}");
+        assert!(
+            text.trim_end().ends_with("1h  \u{2502}"),
+            "wiek przy prawej: {text:?}"
+        );
         assert_eq!(rows[6].cells[1].style.bg, Some(crate::tui::BG_LIGHT));
     }
 
@@ -1416,7 +1461,10 @@ mod tests {
         state.searching = true;
         let rows = resume(&state, 85, 20);
         let text = rows[4].text();
-        assert!(text.contains("/ zzz"), "wpisany tekst widoczny w pasku: {text:?}");
+        assert!(
+            text.contains("/ zzz"),
+            "wpisany tekst widoczny w pasku: {text:?}"
+        );
         assert!(text.contains("0 sessions"));
         assert!(rows[6].text().contains("No matches"));
     }
@@ -1480,7 +1528,10 @@ mod tests {
             .iter()
             .find(|line| line.contains("motyw"))
             .expect("wiersz motywu");
-        assert!(selected.contains('\u{25CF}'), "znacznik zaznaczenia: {selected}");
+        assert!(
+            selected.contains('\u{25CF}'),
+            "znacznik zaznaczenia: {selected}"
+        );
         assert!(
             selected.contains("\u{2039} jasny \u{203A}"),
             "strzalki przy edytowalnej wartosci: {selected}"
@@ -1499,6 +1550,4 @@ mod tests {
             text.last()
         );
     }
-
 }
-

@@ -59,9 +59,9 @@ pub(crate) const RED: Color = Color::Rgb(247, 118, 142);
 pub(crate) const TEAL: Color = Color::Rgb(26, 188, 156);
 pub(crate) const YELLOW: Color = Color::Rgb(224, 175, 104);
 pub(crate) const SELECTION_BORDER: Color = Color::Rgb(60, 60, 65); // selection_border
-// Ze zrzutu `readme-tui.png`: ramka composera to `#323237` (50,50,55) także
-// wtedy, gdy composer jest gotowy na wpis — jaśniejszy wariant zostaje tylko
-// dla ramek paneli na liście sesji.
+                                                                   // Ze zrzutu `readme-tui.png`: ramka composera to `#323237` (50,50,55) także
+                                                                   // wtedy, gdy composer jest gotowy na wpis — jaśniejszy wariant zostaje tylko
+                                                                   // dla ramek paneli na liście sesji.
 pub(crate) const PROMPT_BORDER: Color = Color::Rgb(50, 50, 55);
 pub(crate) const PROMPT_BORDER_ACTIVE: Color = Color::Rgb(80, 80, 88);
 // `groknight`: pas tła wstawionej linii diffu (kwantyzuje się do zieleni 256).
@@ -334,11 +334,10 @@ fn run_plain(opts: Options) -> i32 {
     // jest — bez sieci), `ARNDTAI_MODEL` nadal wygrywa w providerze.
     let settings = Settings::load(&opts.workspace);
     let configured = models::config_get(&opts.workspace, "model");
-    let model_limit = models::read_cache(&opts.workspace)
-        .and_then(|catalog| {
-            let model = catalog.find(configured.as_deref()?)?;
-            model.output
-        });
+    let model_limit = models::read_cache(&opts.workspace).and_then(|catalog| {
+        let model = catalog.find(configured.as_deref()?)?;
+        model.output
+    });
     let max_tokens = Some(settings.token_budget(model_limit));
     let cfg = Config {
         workspace: opts.workspace,
@@ -458,8 +457,8 @@ fn layout(area: Rect, running: bool, prompt_rows: u16) -> Screen {
     let gap = if vpad > 0 { 1 } else { 0 };
     let mut prompt_gap = if short { 0 } else { gap };
     let mut turn_total = if running { 2 } else { 0 }; // 1 wiersz odstępu + 1 wiersz aktywności
-    // Za mały terminal: najpierw traci wiersz aktywności, potem odstęp promptu —
-    // scrollback, prompt i stopka zostają (reguła `SCROLLBACK_MIN_ROWS`).
+                                                      // Za mały terminal: najpierw traci wiersz aktywności, potem odstęp promptu —
+                                                      // scrollback, prompt i stopka zostają (reguła `SCROLLBACK_MIN_ROWS`).
     let base = 2; // górny pasek + stopka
     while turn_total + prompt_gap > 0
         && base + turn_total + prompt_gap + PROMPT_HEIGHT + SCROLLBACK_MIN_ROWS > inner.height
@@ -476,7 +475,9 @@ fn layout(area: Rect, running: bool, prompt_rows: u16) -> Screen {
     let room = inner
         .height
         .saturating_sub(base + turn_total + prompt_gap + SCROLLBACK_MIN_ROWS);
-    let max_prompt = (area.height / 2).max(PROMPT_HEIGHT).min(room.max(PROMPT_HEIGHT));
+    let max_prompt = (area.height / 2)
+        .max(PROMPT_HEIGHT)
+        .min(room.max(PROMPT_HEIGHT));
     let prompt_h = want.min(max_prompt).max(PROMPT_HEIGHT);
     let scroll_h = inner
         .height
@@ -568,8 +569,8 @@ fn split_list_and_peek(list: Rect, screen_h: u16) -> (Rect, Rect) {
     if list.width < min_total {
         return (list, hidden);
     }
-    let max_peek_h = (u32::from(screen_h) * u32::from(PEEK_MAX_FRAC_NUM)
-        / u32::from(PEEK_MAX_FRAC_DEN)) as u16;
+    let max_peek_h =
+        (u32::from(screen_h) * u32::from(PEEK_MAX_FRAC_NUM) / u32::from(PEEK_MAX_FRAC_DEN)) as u16;
     let peek_h = max_peek_h.min(list.height);
     if peek_h < PEEK_MIN_BOX_LIVE_TAIL {
         return (list, hidden);
@@ -844,10 +845,7 @@ impl App {
         } else {
             loaded.memory
         };
-        let settings = Settings {
-            memory,
-            ..loaded
-        };
+        let settings = Settings { memory, ..loaded };
         // Offline nie ma listy modeli — podpis zostaje „offline (mock)".
         let model = if matches!(&brain, Brain::Mock(_)) {
             brain.model_name()
@@ -881,7 +879,7 @@ impl App {
             workspace: opts.workspace,
             provider: opts.provider,
             max_steps: opts.max_steps,
-            memory: settings.memory.clone(),
+            memory: settings.memory,
             mcp: opts.mcp,
             model,
             mode: settings.approval.as_str().to_string(),
@@ -1025,7 +1023,7 @@ impl App {
             provider: self.provider.clone(),
             quiet: true,
             mcp: self.mcp,
-            memory: self.memory.clone(),
+            memory: self.memory,
             // Otwarta sesja = to samo `session_id` i ten sam plik transkryptu.
             resume: self.session.is_some(),
             // Wybór z `/model` (albo `.agent/config`) idzie do providera;
@@ -1361,8 +1359,7 @@ impl App {
                     .map(|d| d.subject.clone())
                     .unwrap_or_else(|| tool.clone());
                 let mut entry = if ok {
-                    Entry::new(Kind::Ok, past_verb(&tool), subject)
-                        .detail(format!("+{} B", bytes))
+                    Entry::new(Kind::Ok, past_verb(&tool), subject).detail(format!("+{} B", bytes))
                 } else {
                     Entry::new(Kind::Fail, past_verb(&tool), subject).detail(if code.is_empty() {
                         "✗ ERROR".to_string()
@@ -1421,8 +1418,8 @@ impl App {
                 let reason = str_field(&data, "reason");
                 let slot = self.finish_call(step, &tool);
                 self.denied += 1;
-                let mut entry = Entry::new(Kind::Denied, "", format!("{} — {}", tool, reason))
-                    .step(step);
+                let mut entry =
+                    Entry::new(Kind::Denied, "", format!("{} — {}", tool, reason)).step(step);
                 entry.tool = tool;
                 entry.ok = false;
                 self.replace_or_push(slot.map(|d| d.slot), entry);
@@ -1435,13 +1432,12 @@ impl App {
                 self.denied = num_field(&data, "denied") as usize;
                 self.drift = num_field(&data, "drift") as usize;
                 let reason = str_field(&data, "reason");
-                let mut entry = Entry::new(Kind::Summary, "", status.clone()).body(
-                    if reason.is_empty() {
+                let mut entry =
+                    Entry::new(Kind::Summary, "", status.clone()).body(if reason.is_empty() {
                         None
                     } else {
                         Some(reason)
-                    },
-                );
+                    });
                 entry.ok = status == "DONE";
                 entry.detail = format!(
                     "kroki {} · narzedzia {} · skille {} · odmowy {} · dryf {}",
@@ -1499,15 +1495,17 @@ impl App {
     /// zmienia blok w miejscu, nie dopisuje drugiego).
     fn finish_call(&mut self, step: u64, tool: &str) -> Option<ToolSlot> {
         for (slot, entry) in self.entries.iter_mut().enumerate().rev() {
-            if entry.kind == Kind::Call && entry.running {
-                if entry.step == step && (entry.tool == tool || tool.is_empty()) {
-                    entry.running = false;
-                    return Some(ToolSlot {
-                        slot,
-                        subject: entry.subject.clone(),
-                        content: entry.content.clone(),
-                    });
-                }
+            if entry.kind == Kind::Call
+                && entry.running
+                && entry.step == step
+                && (entry.tool == tool || tool.is_empty())
+            {
+                entry.running = false;
+                return Some(ToolSlot {
+                    slot,
+                    subject: entry.subject.clone(),
+                    content: entry.content.clone(),
+                });
             }
         }
         None
@@ -1738,10 +1736,7 @@ impl App {
             self.loaded_skills.push(skill.name.clone());
         }
         let warning = if truncated {
-            format!(
-                ", obcieta do {} bajtow",
-                crate::skills::MAX_CONTENT_BYTES
-            )
+            format!(", obcieta do {} bajtow", crate::skills::MAX_CONTENT_BYTES)
         } else {
             String::new()
         };
@@ -1803,7 +1798,7 @@ impl App {
             return;
         }
         self.settings.cycle(selected, dir);
-        self.memory = self.settings.memory.clone();
+        self.memory = self.settings.memory;
         self.mode = self.settings.approval.as_str().to_string();
         self.apply_mouse();
         if let Err(e) = self.settings.save(&self.workspace) {
@@ -1856,7 +1851,6 @@ impl App {
         }
     }
 
-
     // ── Klawisze ────────────────────────────────────────────────────────────
 
     // ── Runda 17: szukanie w scrollbacku ────────────────────────────────────
@@ -1887,7 +1881,11 @@ impl App {
 
     /// Zamyka szukanie i wraca na przewinięcie sprzed `Ctrl+F`.
     fn close_search(&mut self) {
-        let saved = self.search.as_ref().map(|search| search.saved_scroll).unwrap_or(0);
+        let saved = self
+            .search
+            .as_ref()
+            .map(|search| search.saved_scroll)
+            .unwrap_or(0);
         self.search = None;
         self.scroll = saved;
     }
@@ -2010,7 +2008,10 @@ impl App {
             KeyCode::Char('n') if !editing && !ctrl => self.search_step(true),
             KeyCode::Char('N') if !editing && !ctrl => self.search_step(false),
             KeyCode::Char(c)
-                if editing && !ctrl && !key.modifiers.contains(KeyModifiers::ALT) && !c.is_control() =>
+                if editing
+                    && !ctrl
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && !c.is_control() =>
             {
                 if let Some(search) = &mut self.search {
                     search.query.push(c);
@@ -2204,10 +2205,7 @@ impl App {
                         }
                     }
                     Kind::Call => {
-                        out.push_str(&format!(
-                            "wywolanie: {} {}\n",
-                            entry.tool, entry.subject
-                        ));
+                        out.push_str(&format!("wywolanie: {} {}\n", entry.tool, entry.subject));
                     }
                     Kind::Ok | Kind::Cached => {
                         out.push_str(&format!(
@@ -2489,7 +2487,9 @@ impl App {
                 KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('y') | KeyCode::Enter => {
                     self.answer_question(true)
                 }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.answer_question(false),
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.answer_question(false)
+                }
                 _ => {}
             }
             return;
@@ -2958,7 +2958,11 @@ impl App {
             tip: "Tip: Ctrl+R wznawia sesje, Ctrl+W otwiera liste.".to_string(),
             note: self.toast.clone(),
         };
-        draw_rows(buf, area, &welcome::welcome(&state, area.width, area.height));
+        draw_rows(
+            buf,
+            area,
+            &welcome::welcome(&state, area.width, area.height),
+        );
     }
 
     /// Modal „Resume session" — lista prawdziwych transkryptów pod filtrem
@@ -3062,7 +3066,14 @@ impl App {
         } else {
             "Responding\u{2026}".to_string()
         };
-        x += put_text(buf, x, area.y, &label, dim, area.width.saturating_sub(x - area.x));
+        x += put_text(
+            buf,
+            x,
+            area.y,
+            &label,
+            dim,
+            area.width.saturating_sub(x - area.x),
+        );
 
         let right = if self.turn_chars > 0 {
             format!(
@@ -3128,14 +3139,7 @@ impl App {
             if let Some((text, style)) = &row.right {
                 let len = text.chars().count() as u16;
                 if len + 1 < content_w {
-                    put_text(
-                        buf,
-                        area.x + content_w - len,
-                        y,
-                        text,
-                        *style,
-                        content_w,
-                    );
+                    put_text(buf, area.x + content_w - len, y, text, *style, content_w);
                 }
             }
         }
@@ -3151,11 +3155,9 @@ impl App {
             }
             let thumb_h = ((view * view) / rows.len()).max(1) as u16;
             let span = (area.height - thumb_h) as usize;
-            let pos = if max_start == 0 {
-                0
-            } else {
-                (start * span / max_start).min(span) as u16
-            };
+            let pos = (start * span)
+                .checked_div(max_start)
+                .map_or(0, |p| p.min(span)) as u16;
             for y in 0..thumb_h {
                 if let Some(cell) = buf.cell_mut((x, area.y + pos + y)) {
                     cell.set_char(' ');
@@ -3175,11 +3177,11 @@ impl App {
                 rows.push(Row::plain(Vec::new()));
             }
             rows.extend(entry_rows(
-            entry,
-            width.max(8),
-            self.settings.timestamps,
-            &self.md,
-        ));
+                entry,
+                width.max(8),
+                self.settings.timestamps,
+                &self.md,
+            ));
         }
         if rows.is_empty() {
             rows.push(Row::plain(vec![Span::styled(
@@ -3252,7 +3254,9 @@ impl App {
                 inner_x,
                 y,
                 prefix,
-                Style::default().fg(if focused { FG_DARK } else { GRAY }).bg(BG),
+                Style::default()
+                    .fg(if focused { FG_DARK } else { GRAY })
+                    .bg(BG),
                 2,
             );
             let Some(line) = grid.get(index) else {
@@ -3378,7 +3382,11 @@ impl App {
             selected,
             note: self.toast.clone(),
         };
-        draw_rows(buf, area, &welcome::settings(&state, area.width, area.height));
+        draw_rows(
+            buf,
+            area,
+            &welcome::settings(&state, area.width, area.height),
+        );
     }
 
     /// Pytanie trybu `ask` w composerze: `Zezwolić na fs.write nota.txt? [t/n]`.
@@ -3419,7 +3427,10 @@ impl App {
             inner_x + 1,
             area.y + 1,
             &text,
-            Style::default().fg(YELLOW).bg(BG).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(YELLOW)
+                .bg(BG)
+                .add_modifier(Modifier::BOLD),
             text_w as u16,
         );
         if area.height > 3 {
@@ -3464,7 +3475,11 @@ impl App {
             return;
         }
         let count = (hints.len() as u16).min(area.height);
-        let name_w = hints.iter().map(|c| c.name.chars().count()).max().unwrap_or(0);
+        let name_w = hints
+            .iter()
+            .map(|c| c.name.chars().count())
+            .max()
+            .unwrap_or(0);
         let selected = self.hints_sel.min(hints.len().saturating_sub(1));
         for (i, command) in hints.iter().take(count as usize).enumerate() {
             let y = area.y + i as u16;
@@ -3568,7 +3583,14 @@ impl App {
                 );
             }
             let used = x - area.x;
-            x += put_text(buf, x, area.y, key, key_style, hints_room.saturating_sub(used));
+            x += put_text(
+                buf,
+                x,
+                area.y,
+                key,
+                key_style,
+                hints_room.saturating_sub(used),
+            );
             let used = x - area.x;
             x += put_text(
                 buf,
@@ -3729,7 +3751,14 @@ impl App {
                 if i > 0 {
                     cx += put_text(buf, cx, area.y, SEPARATOR, dim, 3);
                 }
-                cx += put_text(buf, cx, area.y, text, Style::default().fg(*color).bg(BG), area.width);
+                cx += put_text(
+                    buf,
+                    cx,
+                    area.y,
+                    text,
+                    Style::default().fg(*color).bg(BG),
+                    area.width,
+                );
             }
         }
     }
@@ -3826,8 +3855,10 @@ impl App {
             }
             let y = area.y + top.saturating_sub(offset);
             // Wiersz może być przycięty od góry, gdy okno wypadło w środku.
-            let visible_top = if top < offset { offset - top } else { 0 };
-            let visible_h = height.saturating_sub(visible_top).min(area.y + area.height - y);
+            let visible_top = offset.saturating_sub(top);
+            let visible_h = height
+                .saturating_sub(visible_top)
+                .min(area.y + area.height - y);
             let rect = Rect {
                 x: area.x,
                 y: y + visible_top,
@@ -3874,7 +3905,14 @@ impl App {
             label_style,
             2,
         );
-        x += put_text(buf, x, area.y, label, label_style, area.width.saturating_sub(x - area.x));
+        x += put_text(
+            buf,
+            x,
+            area.y,
+            label,
+            label_style,
+            area.width.saturating_sub(x - area.x),
+        );
         x += put_text(
             buf,
             x,
@@ -3919,7 +3957,13 @@ impl App {
         // Marker: `▏` na każdym wierszu treści zaznaczonego wpisu.
         if selected {
             for y in area.y..area.y + area.height.min(2) {
-                set_cell(buf, area.x, y, SELECTION_BAR, Style::default().fg(FG_DARK).bg(bg));
+                set_cell(
+                    buf,
+                    area.x,
+                    y,
+                    SELECTION_BAR,
+                    Style::default().fg(FG_DARK).bg(bg),
+                );
             }
         }
         let icon = match row.state {
@@ -3963,7 +4007,11 @@ impl App {
 
         // Badge'y siedzą przy prawym końcu tytułu, oddzielone odstępem
         // (`RowTitle::reserve_chips`).
-        let badge_text = if narrow { String::new() } else { row.badges_text() };
+        let badge_text = if narrow {
+            String::new()
+        } else {
+            row.badges_text()
+        };
         let badge_w = badge_text.chars().count() as u16;
         let mut title_right = meta_x.saturating_sub(1);
         if badge_w > 0 && title_right > content_x + badge_w + 1 {
@@ -4120,7 +4168,10 @@ impl App {
 
         // Tytuł sesji na górnej krawędzi; podpis panelu na dolnej — jak badge
         // modelu na ramce peeku w oryginale.
-        let title = format!(" {} ", truncate(&preview.label, inner.width.saturating_sub(4) as usize));
+        let title = format!(
+            " {} ",
+            truncate(&preview.label, inner.width.saturating_sub(4) as usize)
+        );
         put_text(
             buf,
             area.x + 2,
@@ -4257,7 +4308,14 @@ impl App {
         );
         let text_w = inner_w.saturating_sub(2);
         let shown = truncate(&self.input, text_w as usize);
-        put_text(buf, inner_x + 2, text_y, &shown, Style::default().fg(FG).bg(BG), text_w);
+        put_text(
+            buf,
+            inner_x + 2,
+            text_y,
+            &shown,
+            Style::default().fg(FG).bg(BG),
+            text_w,
+        );
         if self.input.is_empty() {
             put_text(
                 buf,
@@ -4433,13 +4491,7 @@ fn peek_preview(events: &[Value], now: u64, fallback_label: &str) -> PeekPreview
                 let what = subject.clone().unwrap_or_else(|| tool.clone());
                 if ok {
                     lines.push(PeekLine::new(
-                        format!(
-                            "{} {} {}  +{} B",
-                            CHECK_MARK,
-                            past_verb(&tool),
-                            what,
-                            bytes
-                        ),
+                        format!("{} {} {}  +{} B", CHECK_MARK, past_verb(&tool), what, bytes),
                         GRAY,
                     ));
                 } else {
@@ -4600,10 +4652,7 @@ fn clip_chars(text: &str, max: usize) -> String {
 
 /// Cały tekst wiersza (spany sklejone) — po nim liczy się trafienia szukania.
 fn row_text(row: &Row) -> String {
-    row.spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect()
+    row.spans.iter().map(|span| span.content.as_ref()).collect()
 }
 
 /// Tekst wpisu do eksportu i schowka: nagłówek + treść, bez ramek i znaków
@@ -4689,7 +4738,11 @@ fn entry_rows(entry: &Entry, width: usize, timestamps: bool, md: &markdown::Cach
             // Godzina stoi przy prawej krawędzi tego samego wiersza, więc tekst
             // nie może pod nią wejść: `8:19 AM` w oryginale, u nas `HH:MM`.
             // Ustawienie `znaczniki czasu = off` po prostu ją ukrywa.
-            let stamp = if timestamps { entry.stamp.clone() } else { String::new() };
+            let stamp = if timestamps {
+                entry.stamp.clone()
+            } else {
+                String::new()
+            };
             let stamp_w = if stamp.is_empty() {
                 0
             } else {
@@ -4713,10 +4766,7 @@ fn entry_rows(entry: &Entry, width: usize, timestamps: bool, md: &markdown::Cach
                     Span::styled(line, body_style),
                 ]);
                 if i == last && !stamp.is_empty() {
-                    row.right = Some((
-                        stamp.clone(),
-                        Style::default().fg(GRAY_DIM).bg(BG_LIGHT),
-                    ));
+                    row.right = Some((stamp.clone(), Style::default().fg(GRAY_DIM).bg(BG_LIGHT)));
                 }
                 rows.push(row);
             }
@@ -4738,10 +4788,7 @@ fn entry_rows(entry: &Entry, width: usize, timestamps: bool, md: &markdown::Cach
             }
             // Runda 21: znacznik, że tekst jeszcze rośnie ze strumienia.
             if entry.live {
-                header.push(Span::styled(
-                    " · streaming",
-                    Style::default().fg(GRAY_DIM),
-                ));
+                header.push(Span::styled(" · streaming", Style::default().fg(GRAY_DIM)));
             }
             rows.push(Row::plain(header));
             if !entry.subject.trim().is_empty() {
@@ -4798,10 +4845,7 @@ fn entry_rows(entry: &Entry, width: usize, timestamps: bool, md: &markdown::Cach
                     Style::default().fg(RED).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled("Odmowa", Style::default().fg(RED)),
-                Span::styled(
-                    format!("  {}", entry.subject),
-                    Style::default().fg(FG_DARK),
-                ),
+                Span::styled(format!("  {}", entry.subject), Style::default().fg(FG_DARK)),
             ]));
         }
         Kind::Error => {
@@ -4857,9 +4901,7 @@ fn tool_spans(
         Span::styled(format!("{} ", bullet), Style::default().fg(bullet_color)),
         Span::styled(
             format!("{} ", entry.verb),
-            Style::default()
-                .fg(verb_color)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(verb_color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(entry.subject.clone(), Style::default().fg(subject_color)),
     ];
@@ -4869,7 +4911,10 @@ fn tool_spans(
         } else {
             GRAY_DIM
         };
-        spans.push(Span::styled(format!("  {}", entry.detail), Style::default().fg(color)));
+        spans.push(Span::styled(
+            format!("  {}", entry.detail),
+            Style::default().fg(color),
+        ));
     }
     spans
 }
@@ -5070,7 +5115,9 @@ fn local_offset() -> i64 {
     static OFFSET: OnceLock<i64> = OnceLock::new();
     *OFFSET.get_or_init(|| {
         let out = match std::process::Command::new("date").arg("+%z").output() {
-            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            Ok(out) if out.status.success() => {
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            }
             _ => return 0,
         };
         parse_zone(&out).unwrap_or(0)
@@ -5584,10 +5631,7 @@ pub fn search_shot(workspace: PathBuf) -> App {
     app.search_view.set(30);
     app.open_search();
     for ch in "notatka".chars() {
-        app.on_key_search(
-            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
-            false,
-        );
+        app.on_key_search(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), false);
     }
     app.toast = None;
     app
@@ -5695,13 +5739,15 @@ mod tests {
         let rows = app.rows(80);
         let lines: Vec<String> = rows
             .iter()
-            .map(|row| row.spans.iter().map(|s| s.content.to_string()).collect::<String>())
+            .map(|row| {
+                row.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
             .collect();
         let diamond = format!("{} Thought", BULLET);
-        assert!(
-            lines.contains(&diamond),
-            "krotka mysl bez czasu: {lines:?}"
-        );
+        assert!(lines.contains(&diamond), "krotka mysl bez czasu: {lines:?}");
         assert!(
             lines.contains(&"◆ Thought for 2.0s".replace('◆', &BULLET.to_string())),
             "dluga mysl z czasem: {lines:?}"
@@ -5743,7 +5789,12 @@ mod tests {
         let rows = markdown_rows(&markdown::Cache::new(), source, 40);
         let lines: Vec<String> = rows
             .iter()
-            .map(|row| row.spans.iter().map(|s| s.content.to_string()).collect::<String>())
+            .map(|row| {
+                row.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
             .collect();
         assert_eq!(
             lines,
@@ -5760,10 +5811,7 @@ mod tests {
             "uklad akapitow i list"
         );
         // Naglowek i wytluszczenie w akapicie ida boldem.
-        assert!(rows[0].spans[0]
-            .style
-            .add_modifier
-            .contains(Modifier::BOLD));
+        assert!(rows[0].spans[0].style.add_modifier.contains(Modifier::BOLD));
         assert!(rows[2]
             .spans
             .iter()
@@ -5824,7 +5872,11 @@ mod tests {
         let _guard = test_guard();
         let ws = temp_ws("md-stream");
         let mut app = App::new(Options::new(ws.clone()));
-        for text in ["## Plan", "## Plan\n\n- pierwszy", "## Plan\n\n- pierwszy\n- drugi"] {
+        for text in [
+            "## Plan",
+            "## Plan\n\n- pierwszy",
+            "## Plan\n\n- pierwszy\n- drugi",
+        ] {
             app.handle_event(serde_json::json!({
                 "at": 1, "kind": "thought", "data": { "step": 1, "thought": text }
             }));
@@ -5970,7 +6022,9 @@ mod tests {
             // Siatka tabeli i ramka kodu są na ekranie.
             assert!(screen.contains('\u{2502}'), "{cols} kolumn: brak kresek");
             assert!(
-                screen.lines().all(|line| line.chars().count() <= cols as usize),
+                screen
+                    .lines()
+                    .all(|line| line.chars().count() <= cols as usize),
                 "{cols} kolumn: wiersz wyszedl za ekran"
             );
         }
@@ -6289,7 +6343,10 @@ mod tests {
         let ws = temp_ws("render");
         let app = demo(ws.clone());
         let text = render(&app, 110, 34);
-        assert!(text.contains('\u{276F}'), "prefiks ❯ w pasie zadania: {text}");
+        assert!(
+            text.contains('\u{276F}'),
+            "prefiks ❯ w pasie zadania: {text}"
+        );
         assert!(
             text.contains('\u{25C6}') && text.contains("Thought"),
             "naglowek mysli z rombem: {text}"
@@ -6355,7 +6412,10 @@ mod tests {
         assert!(text.contains("Reading a.txt"), "naglowek wywolania: {text}");
         // Runda 16: `skille N` wydłuża status, więc przy 100 kolumnach stopka
         // zwija ostatnią podpowiedź — status zostaje.
-        assert!(text.contains("skille 0"), "licznik skilli w statusie: {text}");
+        assert!(
+            text.contains("skille 0"),
+            "licznik skilli w statusie: {text}"
+        );
         let wide = render(&app, 120, 24);
         assert!(
             wide.contains("Ctrl+C:quit"),
@@ -6422,10 +6482,19 @@ mod tests {
         assert!(text.contains("Blad"), "grupa FAILED: {text}");
         assert!(text.contains("write alfa.txt"), "tytul z zadania: {text}");
         assert!(text.contains("read brak.txt"), "drugi wiersz: {text}");
-        assert!(text.contains('\u{25BE}'), "naglowek grupy ma disclosure: {text}");
+        assert!(
+            text.contains('\u{25BE}'),
+            "naglowek grupy ma disclosure: {text}"
+        );
         assert!(text.contains("Nowa sesja"), "wiersz akcji: {text}");
-        assert!(text.contains("Filtr: wszystkie"), "filtr w naglowku: {text}");
-        assert!(text.contains("Wrote alfa.txt"), "druga linia z aktywnoscia: {text}");
+        assert!(
+            text.contains("Filtr: wszystkie"),
+            "filtr w naglowku: {text}"
+        );
+        assert!(
+            text.contains("Wrote alfa.txt"),
+            "druga linia z aktywnoscia: {text}"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -6508,27 +6577,44 @@ mod tests {
         let mut opts = Options::new(ws.clone());
         opts.start = Start::Welcome;
         let mut app = App::new(opts);
-        assert_eq!(app.view, View::Welcome, "`ardntai tui` bez zadania = powitanie");
+        assert_eq!(
+            app.view,
+            View::Welcome,
+            "`ardntai tui` bez zadania = powitanie"
+        );
 
         let text = render(&app, 83, 38);
         assert!(text.contains("Resume session"), "menu ze zrzutu: {text}");
         assert!(text.contains("ctrl+r"));
         assert!(text.contains("Changelog"));
-        assert!(text.contains("always-approve"), "tryb z konfiguracji: {text}");
+        assert!(
+            text.contains("always-approve"),
+            "tryb z konfiguracji: {text}"
+        );
         assert!(
             text.contains(concat!("ArndtAi ", env!("CARGO_PKG_VERSION"))),
             "wersja z Cargo: {text}"
         );
-        assert!(text.contains('\u{256D}'), "zaokraglona ramka composera: {text}");
+        assert!(
+            text.contains('\u{256D}'),
+            "zaokraglona ramka composera: {text}"
+        );
 
         app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
         assert_eq!(app.view, View::Resume, "ctrl+r otwiera modal");
-        assert_eq!(app.resume_sessions().len(), 2, "modal czyta prawdziwe transkrypty");
+        assert_eq!(
+            app.resume_sessions().len(),
+            2,
+            "modal czyta prawdziwe transkrypty"
+        );
 
         let text = render(&app, 85, 38);
         assert!(text.contains("Resume session"));
         assert!(text.contains("2 sessions"));
-        assert!(text.contains("write alfa.txt"), "tytul sesji w modalu: {text}");
+        assert!(
+            text.contains("write alfa.txt"),
+            "tytul sesji w modalu: {text}"
+        );
         assert!(text.contains("Esc:back"), "stopka z klawiszami: {text}");
 
         app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
@@ -6611,7 +6697,10 @@ mod tests {
         let text = render(&app, 120, 38);
         assert!(text.contains("Filtr: bledy"), "etykieta filtra: {text}");
         assert!(text.contains("read brak.txt"));
-        assert!(!text.contains("write alfa.txt"), "DONE wypada z filtra: {text}");
+        assert!(
+            !text.contains("write alfa.txt"),
+            "DONE wypada z filtra: {text}"
+        );
 
         app.on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
         assert_eq!(app.filter, Filter::Running);
@@ -6633,7 +6722,10 @@ mod tests {
         let mut app = list_app_for(&ws);
         app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
         assert_eq!(app.view, View::Session);
-        assert!(app.entries.is_empty(), "nowa sesja nie dziedziczy scrollbacku");
+        assert!(
+            app.entries.is_empty(),
+            "nowa sesja nie dziedziczy scrollbacku"
+        );
         assert!(app.session.is_none());
         assert!(app.input.is_empty());
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -6710,7 +6802,11 @@ mod tests {
         ));
         let rows = app.rows(80);
         // Ze zrzutu: jeden wiersz tekstu + po jednym wierszu odstępu nad i pod.
-        assert_eq!(rows.len(), 3, "pas zadania to trzy wiersze: odstep, tekst, odstep");
+        assert_eq!(
+            rows.len(),
+            3,
+            "pas zadania to trzy wiersze: odstep, tekst, odstep"
+        );
         assert!(rows[0].spans.is_empty() && rows[2].spans.is_empty());
         for row in &rows {
             // `prompt_band_color_for()` → `theme.bg_light` (#242424).
@@ -6725,7 +6821,11 @@ mod tests {
             row.spans[0].content
         );
         // `prompt_styles()` → prefiks `accent_user` (#c8c8c8), tekst `text_primary`.
-        assert_eq!(row.spans[0].style.fg, Some(ACCENT_USER), "prefiks accent_user");
+        assert_eq!(
+            row.spans[0].style.fg,
+            Some(ACCENT_USER),
+            "prefiks accent_user"
+        );
         assert_eq!(row.spans[1].style.fg, Some(FG), "tekst text_primary");
         assert_eq!(row.spans[1].style.bg, Some(BG_LIGHT), "tekst na pasie");
         // Godzina po prawej krawędzi pasa (`8:19 AM` w oryginale, u nas HH:MM).
@@ -6742,7 +6842,8 @@ mod tests {
         let _guard = test_guard();
         let ws = temp_ws("task-gap");
         let mut app = App::new(Options::new(ws.clone()));
-        app.entries.push(Entry::new(Kind::Task, "", "zadanie".to_string()));
+        app.entries
+            .push(Entry::new(Kind::Task, "", "zadanie".to_string()));
         let mut thought = Entry::new(Kind::Thought, "", "krok 1 z planu".to_string());
         thought.detail = "krok 1".to_string();
         app.entries.push(thought);
@@ -6788,7 +6889,7 @@ mod tests {
                     panes.list.width
                 );
                 assert!(
-                    panes.peek.x >= panes.list.x + panes.list.width + 1,
+                    panes.peek.x > panes.list.x + panes.list.width,
                     "{cols} kolumn: panel nachodzi na liste"
                 );
                 assert!(
@@ -6796,10 +6897,7 @@ mod tests {
                     "{cols} kolumn: peek wyzszy niz 3/8 ekranu"
                 );
                 assert!(panes.peek.height >= PEEK_MIN_BOX_LIVE_TAIL);
-                assert_eq!(
-                    panes.peek.y, panes.list.y,
-                    "panel startuje razem z lista"
-                );
+                assert_eq!(panes.peek.y, panes.list.y, "panel startuje razem z lista");
             } else {
                 assert_eq!(
                     panes.list.width,
@@ -6821,8 +6919,14 @@ mod tests {
         let app = list_app_for(&ws);
         let text = render(&app, 120, 38);
         assert!(text.contains("peek"), "podpis panelu: {text}");
-        assert!(text.contains("write alfa.txt"), "tytul sesji w panelu: {text}");
-        assert!(text.contains("Writing alfa.txt"), "wywolanie w panelu: {text}");
+        assert!(
+            text.contains("write alfa.txt"),
+            "tytul sesji w panelu: {text}"
+        );
+        assert!(
+            text.contains("Writing alfa.txt"),
+            "wywolanie w panelu: {text}"
+        );
         assert!(text.contains("Wrote alfa.txt"), "wynik w panelu: {text}");
         assert!(text.contains("DONE"), "podsumowanie w panelu: {text}");
 
@@ -6905,7 +7009,10 @@ mod tests {
         app.model = "mimo-v2.6-flash".to_string();
         app.context_chars = 6000;
         let line = top_line(&app);
-        assert!(line.contains("~1.5K / 1.0M"), "limit z metadanych: {line:?}");
+        assert!(
+            line.contains("~1.5K / 1.0M"),
+            "limit z metadanych: {line:?}"
+        );
 
         // Provider przysłał `usage`: licznik bez tyldy.
         app.context_tokens = Some(1536);
@@ -6938,7 +7045,11 @@ mod tests {
             assert!(text.contains(&model.id), "brak {} w liscie", model.id);
         }
         assert!(text.contains("1.0M"), "okno kontekstu: {text}");
-        assert_eq!(text.matches('\u{25CF}').count(), 1, "jeden znacznik aktywnego");
+        assert_eq!(
+            text.matches('\u{25CF}').count(),
+            1,
+            "jeden znacznik aktywnego"
+        );
 
         press(&mut app, KeyCode::Down);
         assert_eq!(app.picker, Some(1));
@@ -6953,12 +7064,21 @@ mod tests {
 
         // Restart procesu: nowy odczyt pliku daje ten sam model,
         // a `ARNDTAI_MODEL` (z-env) nadal wygrywa z plikiem.
-        assert_eq!(models::resolve_model(&ws, None, "domyslny"), "mimo-v2.6-pro");
-        assert_eq!(models::resolve_model(&ws, Some("z-env"), "domyslny"), "z-env");
+        assert_eq!(
+            models::resolve_model(&ws, None, "domyslny"),
+            "mimo-v2.6-pro"
+        );
+        assert_eq!(
+            models::resolve_model(&ws, Some("z-env"), "domyslny"),
+            "z-env"
+        );
 
         // Podpis composera pokazuje nowy model.
         let text = render(&app, 120, 38);
-        assert!(text.contains("mimo-v2.6-pro"), "model w stopce composera: {text}");
+        assert!(
+            text.contains("mimo-v2.6-pro"),
+            "model w stopce composera: {text}"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -6981,11 +7101,14 @@ mod tests {
 
         let transcript = std::fs::read_to_string(&session.file).unwrap_or_default();
         assert!(
-            transcript.contains("\"kind\":\"note\"") && transcript.contains("\"model\":\"mimo-v2.6-pro\""),
+            transcript.contains("\"kind\":\"note\"")
+                && transcript.contains("\"model\":\"mimo-v2.6-pro\""),
             "note w transkrypcie: {transcript}"
         );
         assert!(
-            app.entries.iter().any(|e| e.subject.contains("model: mimo-v2.6-pro")),
+            app.entries
+                .iter()
+                .any(|e| e.subject.contains("model: mimo-v2.6-pro")),
             "wpis w scrollbacku"
         );
         // Nowy `kind` nie psuje listy sesji: tytuł dalej pochodzi z `task`.
@@ -7017,11 +7140,18 @@ mod tests {
         assert_eq!(help.lines().count(), 12, "naglowek + 11 komend: {help}");
 
         let text = render(&app, 120, 38);
-        assert!(text.contains("Pokaz dostepne komendy"), "tabela w scrollbacku: {text}");
+        assert!(
+            text.contains("Pokaz dostepne komendy"),
+            "tabela w scrollbacku: {text}"
+        );
 
         type_text(&mut app, "/nie-ma");
         press(&mut app, KeyCode::Enter);
-        let last = app.entries.last().map(|e| e.subject.clone()).unwrap_or_default();
+        let last = app
+            .entries
+            .last()
+            .map(|e| e.subject.clone())
+            .unwrap_or_default();
         assert!(last.contains("nieznana komenda /nie-ma"), "{last}");
         assert!(!app.quit, "nieznana komenda nie konczy programu");
         let _ = std::fs::remove_dir_all(&ws);
@@ -7055,7 +7185,10 @@ mod tests {
         assert!(app.hints_hidden, "Esc chowa podpowiedzi");
         assert_eq!(app.view, View::Session, "Esc nie wychodzi z sesji");
         let text = render(&app, 120, 38);
-        assert!(!text.contains("Ustawienia (w kolejnej rundzie)"), "brak listy: {text}");
+        assert!(
+            !text.contains("Ustawienia (w kolejnej rundzie)"),
+            "brak listy: {text}"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -7094,7 +7227,11 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.picker, None, "brak pustego modala");
         assert_eq!(app.model, before, "model bez zmian");
-        let last = app.entries.last().map(|e| e.subject.clone()).unwrap_or_default();
+        let last = app
+            .entries
+            .last()
+            .map(|e| e.subject.clone())
+            .unwrap_or_default();
         assert!(last.contains("brak listy modeli"), "{last}");
         let _ = std::fs::remove_dir_all(&ws);
     }
@@ -7158,7 +7295,11 @@ mod tests {
         let _guard = test_guard();
         let ws = temp_ws("settings-warn");
         std::fs::create_dir_all(ws.join(".agent")).unwrap();
-        std::fs::write(ws.join(".agent").join("config"), "theme = neon\nmouse = moze\n").unwrap();
+        std::fs::write(
+            ws.join(".agent").join("config"),
+            "theme = neon\nmouse = moze\n",
+        )
+        .unwrap();
         let app = App::new(Options::new(ws.clone()));
         assert_eq!(app.settings.theme, Theme::Groknight, "domyslna wartosc");
         let text: String = app
@@ -7197,8 +7338,10 @@ mod tests {
         let _guard = test_guard();
         let ws = temp_ws("theme-color");
         let mut app = App::new(Options::new(ws.clone()));
-        app.entries.push(Entry::new(Kind::Task, "", "zadanie".to_string()));
-        app.entries.push(Entry::new(Kind::Thought, "", "mysl".to_string()));
+        app.entries
+            .push(Entry::new(Kind::Task, "", "zadanie".to_string()));
+        app.entries
+            .push(Entry::new(Kind::Thought, "", "mysl".to_string()));
 
         let dark = render_buffer(&app, 100, 30);
         assert_eq!(dark.cell((0, 0)).unwrap().bg, BG, "groknight: tlo #141414");
@@ -7239,7 +7382,8 @@ mod tests {
         let _guard = test_guard();
         let ws = temp_ws("timestamps");
         let mut app = App::new(Options::new(ws.clone()));
-        app.entries.push(Entry::new(Kind::Task, "", "zadanie".to_string()));
+        app.entries
+            .push(Entry::new(Kind::Task, "", "zadanie".to_string()));
         let with_stamp = app.rows(80);
         assert!(
             with_stamp.iter().any(|row| row.right.is_some()),
@@ -7300,10 +7444,12 @@ mod tests {
         );
         assert!(app.question.is_none());
         let text = render(&app, 100, 30);
-        assert!(!text.contains("[t/n]"), "po odpowiedzi wraca composer: {text}");
+        assert!(
+            !text.contains("[t/n]"),
+            "po odpowiedzi wraca composer: {text}"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
-
 
     // ── Runda 16: skille ────────────────────────────────────────────────────
 
@@ -7480,9 +7626,12 @@ mod tests {
         let mut app = App::new(Options::new(ws.clone()));
         app.search_width.set(99);
         app.search_view.set(10);
-        app.entries.push(Entry::new(Kind::Task, "", "zadanie bez frazy"));
-        app.entries.push(Entry::new(Kind::Info, "", "pierwsze alfa"));
-        app.entries.push(Entry::new(Kind::Info, "", "wiersz bez frazy"));
+        app.entries
+            .push(Entry::new(Kind::Task, "", "zadanie bez frazy"));
+        app.entries
+            .push(Entry::new(Kind::Info, "", "pierwsze alfa"));
+        app.entries
+            .push(Entry::new(Kind::Info, "", "wiersz bez frazy"));
         app.entries.push(Entry::new(Kind::Info, "", "drugie alfa"));
         app.entries.push(Entry::new(Kind::Info, "", "trzecie alfa"));
         (app, ws)
@@ -7505,7 +7654,10 @@ mod tests {
         let hits = app.search_hits();
         assert_eq!(hits.len(), 3, "trzy wiersze z fraza: {hits:?}");
         let text = render(&app, 100, 30);
-        assert!(text.contains("1/3"), "licznik od pierwszego trafienia: {text}");
+        assert!(
+            text.contains("1/3"),
+            "licznik od pierwszego trafienia: {text}"
+        );
         assert!(text.contains("pierwsze alfa"), "podglad trafienia: {text}");
 
         // `n` w trybie pisania to litera; `Enter` zamyka modal, zostawia
@@ -7513,7 +7665,10 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(!app.search.as_ref().unwrap().visible, "Enter zamyka modal");
         let text = render(&app, 100, 30);
-        assert!(text.contains("szukanie: alfa"), "pasek szukania w stopce: {text}");
+        assert!(
+            text.contains("szukanie: alfa"),
+            "pasek szukania w stopce: {text}"
+        );
         assert!(text.contains("1/3"), "licznik w stopce: {text}");
         press(&mut app, KeyCode::Char('n'));
         assert_eq!(app.search.as_ref().unwrap().current, 1);
@@ -7546,10 +7701,7 @@ mod tests {
 
     #[test]
     fn highlight_reverses_only_the_match() {
-        let spans = vec![Span::styled(
-            "ala ma ala",
-            Style::default().fg(FG).bg(BG),
-        )];
+        let spans = vec![Span::styled("ala ma ala", Style::default().fg(FG).bg(BG))];
         let out = highlight_spans(&spans, "ala");
         let text: String = out.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "ala ma ala", "podswietlenie nie zmienia tekstu");
@@ -7560,7 +7712,9 @@ mod tests {
             .collect();
         assert_eq!(reversed, vec!["ala", "ala"], "tylko trafienia odwrocone");
         // Bez zmiany palety: kolory zostaja te same.
-        assert!(out.iter().all(|span| span.style.fg == Some(FG) && span.style.bg == Some(BG)));
+        assert!(out
+            .iter()
+            .all(|span| span.style.fg == Some(FG) && span.style.bg == Some(BG)));
     }
 
     #[test]
@@ -7568,22 +7722,29 @@ mod tests {
         let _guard = test_guard();
         let (mut app, ws) = search_app("copy-answer");
         app.entries.push(
-            Entry::new(Kind::Summary, "", "DONE")
-                .body(Some("gotowe: trzy kroki".to_string())),
+            Entry::new(Kind::Summary, "", "DONE").body(Some("gotowe: trzy kroki".to_string())),
         );
         app.copy_block(false);
         let message = app.entries.last().unwrap().subject.clone();
         assert_eq!(
             message,
-            format!("skopiowano {} znakow (OSC 52)", "gotowe: trzy kroki".chars().count()),
+            format!(
+                "skopiowano {} znakow (OSC 52)",
+                "gotowe: trzy kroki".chars().count()
+            ),
             "potwierdzenie z liczba znakow: {message}"
         );
-        assert!(!message.contains('◆') && !message.contains('❯'), "bez znacznikow blokow");
+        assert!(
+            !message.contains('◆') && !message.contains('❯'),
+            "bez znacznikow blokow"
+        );
 
         // `/copy all`: cala rozmowa w formacie `ty: tresc`.
         app.copy_block(true);
         assert!(app.transcript_text().contains("ty: zadanie bez frazy"));
-        assert!(app.transcript_text().contains("asystent: DONE gotowe: trzy kroki"));
+        assert!(app
+            .transcript_text()
+            .contains("asystent: DONE gotowe: trzy kroki"));
 
         // Bez odpowiedzi asystenta: komunikat, nie crash.
         let mut empty = App::new(Options::new(temp_ws("copy-empty")));
@@ -7600,7 +7761,8 @@ mod tests {
         let ws = temp_ws(tag);
         let mut app = App::new(Options::new(ws.clone()));
         app.model = "mimo-v2.6-flash".to_string();
-        app.entries.push(Entry::new(Kind::Task, "", "write a.txt :: alfa"));
+        app.entries
+            .push(Entry::new(Kind::Task, "", "write a.txt :: alfa"));
         app.entries
             .push(Entry::new(Kind::Thought, "", "najpierw zapis").step(1));
         let mut call = Entry::new(Kind::Call, "Writing", "a.txt").step(1);

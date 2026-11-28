@@ -133,7 +133,12 @@ pub fn save_markdown_at(path: &str, cols: u16, rows: u16) -> i32 {
 /// Ten sam ekran w 40 kolumnach — wąska ramka kodu bez prawej krawędzi.
 pub fn save_markdown_40_at(path: &str, cols: u16, rows: u16) -> i32 {
     let workspace = PathBuf::from(".agent").join("screenshot-ws");
-    let code = render_png(tui::markdown_narrow_shot(workspace.clone()), path, cols, rows);
+    let code = render_png(
+        tui::markdown_narrow_shot(workspace.clone()),
+        path,
+        cols,
+        rows,
+    );
     let _ = fs::remove_dir_all(&workspace);
     code
 }
@@ -282,8 +287,8 @@ fn hline(g: &mut [u8; 16], y: usize, from: usize, to: usize) {
 }
 
 fn vline(g: &mut [u8; 16], x0: usize, x1: usize, from: usize, to: usize) {
-    for y in from..=to {
-        g[y] |= (1 << x0) | (1 << x1);
+    for row in &mut g[from..=to] {
+        *row |= (1 << x0) | (1 << x1);
     }
 }
 
@@ -361,11 +366,11 @@ fn custom_glyph(ch: char) -> Option<[u8; 8]> {
         '\u{2759}' => Some([0x3c; 8]), // ❙ gruby akcent
         '\u{276F}' => {
             let mut g = [0u8; 8];
-            for y in 0..8usize {
+            for (y, row) in g.iter_mut().enumerate() {
                 let d = if y < 4 { y } else { 7 - y };
                 let x = 1 + d;
-                g[y] |= 1 << x;
-                g[y] |= 1 << (x + 1);
+                *row |= 1 << x;
+                *row |= 1 << (x + 1);
             }
             Some(g)
         }
@@ -396,11 +401,11 @@ fn custom_glyph(ch: char) -> Option<[u8; 8]> {
         }
         '\u{25C6}' => {
             let mut g = [0u8; 8];
-            for y in 0..8usize {
+            for (y, row) in g.iter_mut().enumerate() {
                 let d = if y < 4 { y } else { 7 - y };
                 let (from, to) = (3usize.saturating_sub(d), 4 + d);
                 for x in from..=to {
-                    g[y] |= 1 << x;
+                    *row |= 1 << x;
                 }
             }
             Some(g)
@@ -452,8 +457,8 @@ fn custom_glyph(ch: char) -> Option<[u8; 8]> {
 /// Strzałka 8×8: trzon w kolumnach 3–4, grot u góry (`up`) albo u dołu.
 fn arrow(up: bool) -> [u8; 8] {
     let mut g = [0u8; 8];
-    for y in 2..8 {
-        g[y] |= 0b0001_1000;
+    for row in g.iter_mut().skip(2) {
+        *row |= 0b0001_1000;
     }
     let head = [0x18u8, 0x3c, 0x7e];
     for (i, bits) in head.iter().enumerate() {
@@ -700,7 +705,10 @@ mod tests {
         let code = save_at(path.to_str().unwrap(), DEFAULT_COLS, DEFAULT_ROWS);
         assert_eq!(code, 0);
         let bytes = fs::read(&path).unwrap();
-        assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert_eq!(
+            &bytes[..8],
+            &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+        );
         assert!(bytes.len() > 10_000, "zrzut nie moze byc pusty");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -708,12 +716,8 @@ mod tests {
     #[test]
     fn glyph_pixels_land_in_the_cell() {
         // 'A' z fontu 8x8 musi zapalic piksele — inaczej zrzut jest pusty.
-        let mut buffer = Buffer::empty(ratatui::layout::Rect::new(
-            0,
-            0,
-            DEFAULT_COLS,
-            DEFAULT_ROWS,
-        ));
+        let mut buffer =
+            Buffer::empty(ratatui::layout::Rect::new(0, 0, DEFAULT_COLS, DEFAULT_ROWS));
         buffer.set_string(
             1,
             1,
@@ -749,12 +753,19 @@ mod tests {
             '\u{250C}', '\u{2510}', '\u{2514}', '\u{2518}', '\u{251C}', '\u{2524}',
         ] {
             let glyph = box_glyph(ch).unwrap_or_else(|| panic!("brak wzoru dla {:?}", ch));
-            assert!(glyph[0] != 0 || glyph[15] != 0, "narożnik {:?} musi mieć bok", ch);
+            assert!(
+                glyph[0] != 0 || glyph[15] != 0,
+                "narożnik {:?} musi mieć bok",
+                ch
+            );
         }
         let bar = box_glyph('\u{2502}').unwrap();
         assert!(bar.iter().all(|row| *row != 0), "`│` musi być ciągłe");
         let braille = braille_glyph('\u{28FF}').unwrap();
-        assert!(braille[0] != 0 && braille[14] != 0, "braille ma wypełniać komórkę");
+        assert!(
+            braille[0] != 0 && braille[14] != 0,
+            "braille ma wypełniać komórkę"
+        );
         assert!(braille_glyph('A').is_none());
     }
 
@@ -775,7 +786,8 @@ mod tests {
             let mapped = fallback(ch);
             assert_eq!(mapped, expected, "{:?} -> {:?}", ch, mapped);
             assert!(
-                crate::shot::custom_glyph(mapped).is_some() || font8x8::BASIC_FONTS.get(mapped).is_some(),
+                crate::shot::custom_glyph(mapped).is_some()
+                    || font8x8::BASIC_FONTS.get(mapped).is_some(),
                 "{:?} nie ma wzoru w foncie",
                 mapped
             );
@@ -784,5 +796,4 @@ mod tests {
         let question: String = "Zezwolić na fs.write".chars().map(fallback).collect();
         assert_eq!(question, "Zezwolic na fs.write");
     }
-
 }

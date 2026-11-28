@@ -157,7 +157,11 @@ fn unknown_memory_level_is_rejected() {
     let dir = temp_dir("status-bad");
     for cmd in ["status", "skills"] {
         let out = run(&dir, &[cmd, "--memory", "bogus"]);
-        assert_eq!(out.code, 2, "{} ma zwrocic kod 2, stdout:\n{}", cmd, out.stdout);
+        assert_eq!(
+            out.code, 2,
+            "{} ma zwrocic kod 2, stdout:\n{}",
+            cmd, out.stdout
+        );
         assert!(
             out.stderr.contains("lite, pro, ultra"),
             "{} ma powiedziec, jakie poziomy sa dozwolone, stderr:\n{}",
@@ -233,7 +237,6 @@ fn fake_model(answers: Vec<String>) -> (String, Arc<AtomicUsize>) {
     });
     (format!("http://{}", addr), hits)
 }
-
 
 /// Czyta całe żądanie HTTP i zwraca jego ciało (JSON). Wariant `capturing`
 /// potrzebuje treści, żeby sprawdzić, co naprawdę poszło do providera.
@@ -524,7 +527,14 @@ fn truncated_answer_is_repaired_and_the_task_finishes() {
     let (base, hits) = fake_model(vec![CUT_ANSWER.to_string(), FINISH_ANSWER.to_string()]);
     let out = run_env(
         &dir,
-        &["run", "zapisz notatke", "--provider", "openai", "--no-mcp", "-q"],
+        &[
+            "run",
+            "zapisz notatke",
+            "--provider",
+            "openai",
+            "--no-mcp",
+            "-q",
+        ],
         &[
             ("ARNDTAI_API_KEY", "test-key"),
             ("ARNDTAI_BASE_URL", base.as_str()),
@@ -560,13 +570,24 @@ fn valid_first_answer_does_not_cost_a_second_request() {
     let (base, hits) = fake_model(vec![FINISH_ANSWER.to_string()]);
     let out = run_env(
         &dir,
-        &["run", "zapisz notatke", "--provider", "openai", "--no-mcp", "-q"],
+        &[
+            "run",
+            "zapisz notatke",
+            "--provider",
+            "openai",
+            "--no-mcp",
+            "-q",
+        ],
         &[
             ("ARNDTAI_API_KEY", "test-key"),
             ("ARNDTAI_BASE_URL", base.as_str()),
         ],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
     assert_eq!(hits.load(Ordering::SeqCst), 1, "bez bledu nie ma retry");
     let text = transcript(&dir);
     assert!(
@@ -644,7 +665,14 @@ fn config_max_tokens_goes_into_the_request() {
     let (base, hits, bodies) = fake_model_capturing(vec![FINISH_ANSWER.to_string()]);
     let out = run_env(
         &dir,
-        &["run", "zapisz notatke", "--provider", "openai", "--no-mcp", "-q"],
+        &[
+            "run",
+            "zapisz notatke",
+            "--provider",
+            "openai",
+            "--no-mcp",
+            "-q",
+        ],
         &[
             ("ARNDTAI_API_KEY", "test-key"),
             ("ARNDTAI_BASE_URL", base.as_str()),
@@ -673,13 +701,24 @@ fn default_max_tokens_stays_at_4096() {
     let (base, _hits, bodies) = fake_model_capturing(vec![FINISH_ANSWER.to_string()]);
     let out = run_env(
         &dir,
-        &["run", "zapisz notatke", "--provider", "openai", "--no-mcp", "-q"],
+        &[
+            "run",
+            "zapisz notatke",
+            "--provider",
+            "openai",
+            "--no-mcp",
+            "-q",
+        ],
         &[
             ("ARNDTAI_API_KEY", "test-key"),
             ("ARNDTAI_BASE_URL", base.as_str()),
         ],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
     let body = bodies.lock().unwrap().first().cloned().unwrap_or_default();
     let json: serde_json::Value = serde_json::from_str(&body).expect("cialo to JSON");
     assert_eq!(json["max_tokens"], 4096, "cialo: {body}");
@@ -724,7 +763,11 @@ fn skills_command_lists_discovered_skills_with_their_source() {
     );
     assert_eq!(out.code, 0, "stderr:\n{}", out.stderr);
     let text = &out.stdout;
-    assert!(text.contains("Skille (2)"), "dwa skille na liscie:\n{}", text);
+    assert!(
+        text.contains("Skille (2)"),
+        "dwa skille na liscie:\n{}",
+        text
+    );
     assert!(text.contains("raport"), "{}", text);
     assert!(
         text.contains("dzienny raport z postepu"),
@@ -825,7 +868,11 @@ fn skill_list_and_loaded_content_reach_the_request() {
         "stdout:\n{}\nstderr:\n{}",
         out.stdout, out.stderr
     );
-    assert_eq!(hits.load(Ordering::SeqCst), 2, "jedno wywolanie narzedzia + finish");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "jedno wywolanie narzedzia + finish"
+    );
     let bodies = bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 2);
     assert!(
@@ -881,7 +928,11 @@ fn skill_load_outside_the_list_is_not_found() {
             ("ARNDTAI_BASE_URL", base.as_str()),
         ],
     );
-    assert_eq!(out.code, 0, "stdout:\n{}\nstderr:\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
     let text = transcript(&dir);
     assert!(
         text.contains("NOT_FOUND"),
@@ -901,11 +952,7 @@ fn skill_load_outside_the_list_is_not_found() {
 
 /// Uruchamia binarkę jako dziecko (bez czekania), z tym samym czyszczeniem
 /// środowiska co `run_env`, żeby żaden prawdziwy klucz nie wyciekł do testu.
-fn spawn_bin(
-    dir: &Path,
-    args: &[&str],
-    envs: &[(&str, &str)],
-) -> std::process::Child {
+fn spawn_bin(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Child {
     let mut cmd = Command::new(bin_path());
     cmd.args(args)
         .current_dir(dir)
@@ -1037,7 +1084,14 @@ fn killing_the_process_while_the_model_thinks_does_not_repeat_the_step() {
     let base = fake_model_then_hang(append.to_string());
     let mut child = spawn_bin(
         &ws,
-        &["run", "dopisz raz", "--provider", "openai", "--no-mcp", "-q"],
+        &[
+            "run",
+            "dopisz raz",
+            "--provider",
+            "openai",
+            "--no-mcp",
+            "-q",
+        ],
         &[
             ("ARNDTAI_API_KEY", "test-key"),
             ("ARNDTAI_BASE_URL", base.as_str()),
@@ -1138,7 +1192,14 @@ fn mcp_resume_replays_a_done_step_without_reexecuting_it() {
     let (resume_base, _) = fake_model(vec![append.to_string(), FINISH_ANSWER.to_string()]);
     let out = run_env_within(
         &ws,
-        &["run", "dopisz raz", "--provider", "openai", "--resume", "-q"],
+        &[
+            "run",
+            "dopisz raz",
+            "--provider",
+            "openai",
+            "--resume",
+            "-q",
+        ],
         &[
             ("ARNDTAI_API_KEY", "test-key"),
             ("ARNDTAI_BASE_URL", resume_base.as_str()),
@@ -1263,7 +1324,11 @@ fn gate_stages_are_written_to_the_transcript() {
         ],
         std::time::Duration::from_secs(30),
     );
-    assert_eq!(out.code, 0, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 0,
+        "stdout: {}\nstderr: {}",
+        out.stdout, out.stderr
+    );
     let text = transcript(&gate_dir);
     let mut stages = Vec::new();
     for line in text.lines() {
@@ -1288,8 +1353,14 @@ fn gate_stages_are_written_to_the_transcript() {
         );
     }
     let pos = |name: &str| stages.iter().position(|s| s == name).unwrap();
-    assert!(pos("STEP_PROPOSED") < pos("POLICY_CHECK"), "kolejnosc: {stages:?}");
-    assert!(pos("POLICY_CHECK") < pos("EXECUTING"), "kolejnosc: {stages:?}");
+    assert!(
+        pos("STEP_PROPOSED") < pos("POLICY_CHECK"),
+        "kolejnosc: {stages:?}"
+    );
+    assert!(
+        pos("POLICY_CHECK") < pos("EXECUTING"),
+        "kolejnosc: {stages:?}"
+    );
     assert!(pos("EXECUTING") < pos("OBSERVE"), "kolejnosc: {stages:?}");
     let _ = std::fs::remove_dir_all(&gate_dir);
 }
@@ -1323,15 +1394,22 @@ fn pro_memory_records_an_episode_and_lite_does_not() {
         ],
         std::time::Duration::from_secs(30),
     );
-    assert_eq!(out.code, 0, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 0,
+        "stdout: {}\nstderr: {}",
+        out.stdout, out.stderr
+    );
     let episodes = std::fs::read_to_string(dir.join(".agent-memory").join("episodes.md"))
         .expect("pro ma zapisac epizod");
-    assert!(episodes.contains("zapis a.txt"), "epizod bez zadania: {episodes}");
+    assert!(
+        episodes.contains("zapis a.txt"),
+        "epizod bez zadania: {episodes}"
+    );
     assert!(episodes.contains("DONE"), "epizod bez statusu: {episodes}");
 
     let lite_dir = temp_dir("episodes-lite");
     let (lite_base, _) = fake_model(vec![
-        r#"{"thought":"gotowe","finish":"nic nie robilem"}"#.to_string(),
+        r#"{"thought":"gotowe","finish":"nic nie robilem"}"#.to_string()
     ]);
     let lite = run_env_within(
         &lite_dir,
@@ -1372,16 +1450,35 @@ fn a_live_lock_blocks_a_second_run_and_a_stale_one_does_not() {
     let me = std::process::id();
     std::fs::write(&lock, format!("{me}\n")).unwrap();
 
-    let busy = run(&lock_dir, &["run", "write a.txt :: x", "-w", lock_dir.to_str().unwrap()]);
-    assert_eq!(busy.code, 2, "stdout: {}\nstderr: {}", busy.stdout, busy.stderr);
+    let busy = run(
+        &lock_dir,
+        &["run", "write a.txt :: x", "-w", lock_dir.to_str().unwrap()],
+    );
+    assert_eq!(
+        busy.code, 2,
+        "stdout: {}\nstderr: {}",
+        busy.stdout, busy.stderr
+    );
     let text = format!("{}{}", busy.stdout, busy.stderr);
-    assert!(text.contains("zajet") || text.contains("zajęt"), "brak komunikatu o locku: {text}");
-    assert!(!lock_dir.join("a.txt").exists(), "zablokowany przebieg nie moze pisac");
+    assert!(
+        text.contains("zajet") || text.contains("zajęt"),
+        "brak komunikatu o locku: {text}"
+    );
+    assert!(
+        !lock_dir.join("a.txt").exists(),
+        "zablokowany przebieg nie moze pisac"
+    );
 
     std::fs::write(&lock, "999999999\n").unwrap();
-    let ok = run(&lock_dir, &["run", "write a.txt :: x", "-w", lock_dir.to_str().unwrap()]);
+    let ok = run(
+        &lock_dir,
+        &["run", "write a.txt :: x", "-w", lock_dir.to_str().unwrap()],
+    );
     assert_eq!(ok.code, 0, "stdout: {}\nstderr: {}", ok.stdout, ok.stderr);
-    assert!(lock_dir.join("a.txt").exists(), "po smieciowym locku zadanie ma przejsc");
+    assert!(
+        lock_dir.join("a.txt").exists(),
+        "po smieciowym locku zadanie ma przejsc"
+    );
     assert!(!lock.exists(), "lock musi byc zdjety po przebiegu");
     let _ = std::fs::remove_dir_all(&lock_dir);
 }
@@ -1420,14 +1517,24 @@ fn ultra_memory_extracts_facts_and_does_not_duplicate_them() {
             &envs,
             std::time::Duration::from_secs(30),
         );
-        assert_eq!(out.code, 0, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+        assert_eq!(
+            out.code, 0,
+            "stdout: {}\nstderr: {}",
+            out.stdout, out.stderr
+        );
     }
     let facts = std::fs::read_to_string(dir.join(".agent-memory").join("facts.md"))
         .expect("ultra ma zapisac fakty");
     let polsku = facts.matches("Kamil woli odpowiedzi po polsku.").count();
     assert_eq!(polsku, 1, "duplikat faktu w pliku:\n{facts}");
-    assert!(facts.contains("ArndtAi trzyma kod w app/"), "brak drugiego faktu:\n{facts}");
-    assert!(hits.load(Ordering::SeqCst) >= 4, "model ma byc pytany o fakty");
+    assert!(
+        facts.contains("ArndtAi trzyma kod w app/"),
+        "brak drugiego faktu:\n{facts}"
+    );
+    assert!(
+        hits.load(Ordering::SeqCst) >= 4,
+        "model ma byc pytany o fakty"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1435,9 +1542,7 @@ fn ultra_memory_extracts_facts_and_does_not_duplicate_them() {
 #[test]
 fn pro_memory_does_not_extract_facts_without_the_flag() {
     let dir = temp_dir("facts-pro");
-    let (base, _) = fake_model(vec![
-        r#"{"thought":"gotowe","finish":"nic"}"#.to_string(),
-    ]);
+    let (base, _) = fake_model(vec![r#"{"thought":"gotowe","finish":"nic"}"#.to_string()]);
     let out = run_env_within(
         &dir,
         &[
@@ -1484,7 +1589,11 @@ fn tick_run_starts_a_worker_session_with_the_policy_prefix() {
     .unwrap();
 
     let out = run(&ws, &["tick", "--run"]);
-    assert_eq!(out.code, 0, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(
+        out.code, 0,
+        "stdout: {}\nstderr: {}",
+        out.stdout, out.stderr
+    );
 
     let mut worker: Option<std::path::PathBuf> = None;
     for _ in 0..100 {
@@ -1522,8 +1631,16 @@ fn eval_reports_pass_and_fail_with_exit_codes() {
     )
     .unwrap();
     let good = run(&dir, &["eval"]);
-    assert_eq!(good.code, 0, "stdout: {}\nstderr: {}", good.stdout, good.stderr);
-    assert!(good.stdout.contains("pass^1 = 1/1"), "stdout: {}", good.stdout);
+    assert_eq!(
+        good.code, 0,
+        "stdout: {}\nstderr: {}",
+        good.stdout, good.stderr
+    );
+    assert!(
+        good.stdout.contains("pass^1 = 1/1"),
+        "stdout: {}",
+        good.stdout
+    );
 
     std::fs::write(
         cases.join("zly.json"),
@@ -1531,7 +1648,11 @@ fn eval_reports_pass_and_fail_with_exit_codes() {
     )
     .unwrap();
     let bad = run(&dir, &["eval"]);
-    assert_eq!(bad.code, 1, "stdout: {}\nstderr: {}", bad.stdout, bad.stderr);
+    assert_eq!(
+        bad.code, 1,
+        "stdout: {}\nstderr: {}",
+        bad.stdout, bad.stderr
+    );
     assert!(bad.stdout.contains("FAIL zly"), "stdout: {}", bad.stdout);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1584,10 +1705,17 @@ fn screenshot_option_writes_a_non_blank_png() {
     assert_eq!(out.code, 0, "stderr: {}", out.stderr);
 
     let bytes = std::fs::read(dir.join("ekran.png")).expect("zrzut powinien powstac");
-    assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert_eq!(
+        &bytes[..8],
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+    );
     let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
     let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    assert_eq!((width, height), (960, 608), "domyslny kadr to 120x38 znakow");
+    assert_eq!(
+        (width, height),
+        (960, 608),
+        "domyslny kadr to 120x38 znakow"
+    );
     assert!(bytes.len() > 10_000, "zrzut nie moze byc pusty");
 
     assert!(
@@ -1629,7 +1757,11 @@ fn sandbox_probe_allows_a_file_in_the_workspace() {
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| n.starts_with(".sandbox-probe-"))
         .collect();
-    assert!(leftovers.is_empty(), "probe zostawil pliki kontrolne: {:?}", leftovers);
+    assert!(
+        leftovers.is_empty(),
+        "probe zostawil pliki kontrolne: {:?}",
+        leftovers
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1723,7 +1855,11 @@ fn mcp_creates_a_missing_workspace_and_starts() {
         return;
     }
     assert_eq!(out.code, 0, "stderr: {}", out.stderr);
-    assert!(out.stderr.contains("Landlock ABI"), "stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("Landlock ABI"),
+        "stderr: {}",
+        out.stderr
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1746,8 +1882,10 @@ fn sandbox_probe_denies_a_symlink_pointing_outside_the_workspace() {
     let link = dir.join("link");
     std::os::unix::fs::symlink("/etc/hostname", &link).unwrap();
     let out = run(&dir, &["sandbox-probe", "link"]);
-    if skip_without_landlock(&out, "sandbox_probe_denies_a_symlink_pointing_outside_the_workspace")
-    {
+    if skip_without_landlock(
+        &out,
+        "sandbox_probe_denies_a_symlink_pointing_outside_the_workspace",
+    ) {
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
@@ -1767,7 +1905,11 @@ fn screenshot_option_takes_a_custom_size_and_rejects_a_missing_path() {
     let bytes = std::fs::read(dir.join("waski.png")).expect("zrzut powinien powstac");
     let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
     let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    assert_eq!((width, height), (83 * 8, 38 * 16), "83 kolumny x 38 wierszy");
+    assert_eq!(
+        (width, height),
+        (83 * 8, 38 * 16),
+        "83 kolumny x 38 wierszy"
+    );
 
     let missing = run(&dir, &["--screenshot"]);
     assert_eq!(missing.code, 2, "brak sciezki to blad uzycia");

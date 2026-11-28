@@ -9,9 +9,9 @@
 use crate::agent::{self, Config};
 use crate::context::MemoryLevel;
 use crate::tools;
-use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
+use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -235,11 +235,8 @@ mod tests {
     use super::*;
 
     fn setup(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "arndtai-eval-{}-{}",
-            name,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("arndtai-eval-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("evals").join("cases")).unwrap();
         dir
@@ -257,7 +254,12 @@ mod tests {
     #[test]
     fn a_matching_case_passes_k_times() {
         let dir = setup("pass");
-        write_case(&dir, "zapis", "write a.txt :: alfa", json!({"a.txt": "alfa"}));
+        write_case(
+            &dir,
+            "zapis",
+            "write a.txt :: alfa",
+            json!({"a.txt": "alfa"}),
+        );
         let cases = load_cases(&dir).unwrap();
         let outcome = run_case(&dir.join(".agent").join("eval"), &cases[0], 2);
         assert_eq!(outcome.passes, 2, "{outcome:?}");
@@ -268,7 +270,12 @@ mod tests {
     #[test]
     fn a_wrong_expectation_fails_and_is_visible() {
         let dir = setup("fail");
-        write_case(&dir, "zapis", "write a.txt :: alfa", json!({"a.txt": "beta"}));
+        write_case(
+            &dir,
+            "zapis",
+            "write a.txt :: alfa",
+            json!({"a.txt": "beta"}),
+        );
         let cases = load_cases(&dir).unwrap();
         let outcome = run_case(&dir.join(".agent").join("eval"), &cases[0], 1);
         assert_eq!(outcome.passes, 0);
@@ -280,12 +287,24 @@ mod tests {
     fn a_candidate_policy_is_rolled_back_when_the_gate_fails() {
         let dir = setup("rollback");
         fs::create_dir_all(dir.join("policies")).unwrap();
-        fs::write(dir.join("policies").join("stara.json"), "{\"name\":\"stara\"}").unwrap();
-        write_case(&dir, "zapis", "write a.txt :: alfa", json!({"a.txt": "beta"}));
+        fs::write(
+            dir.join("policies").join("stara.json"),
+            "{\"name\":\"stara\"}",
+        )
+        .unwrap();
+        write_case(
+            &dir,
+            "zapis",
+            "write a.txt :: alfa",
+            json!({"a.txt": "beta"}),
+        );
         let kept = gate_policy(&dir, "kandydat", "{\"name\":\"kandydat\"}", 1).unwrap();
         assert!(!kept, "oblany gate musi wycofac kandydata");
         assert!(!dir.join("policies").join("kandydat.json").exists());
-        assert!(dir.join("policies").join("stara.json").exists(), "stara regula wraca");
+        assert!(
+            dir.join("policies").join("stara.json").exists(),
+            "stara regula wraca"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

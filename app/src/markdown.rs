@@ -193,7 +193,11 @@ pub fn render(text: &str, width: usize) -> Vec<Line> {
         ));
         i += 1;
     }
-    while out.last().map(|line| line.spans.is_empty()).unwrap_or(false) {
+    while out
+        .last()
+        .map(|line| line.spans.is_empty())
+        .unwrap_or(false)
+    {
         out.pop();
     }
     out
@@ -310,7 +314,10 @@ fn table_cells(line: &str) -> Vec<String> {
     let trimmed = line.trim();
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner.split('|').map(|cell| cell.trim().to_string()).collect()
+    inner
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
 }
 
 // ── Bloki: lista, cytat ─────────────────────────────────────────────────────
@@ -323,12 +330,7 @@ fn list_rows(item: &ListItem, width: usize) -> Vec<Line> {
         Span::styled(marker.clone(), dim()),
     ];
     let rest = vec![Span::styled(spaces(indent.len() + marker.len()), dim())];
-    let mut lines = wrap_segments(
-        inline_segments(&item.text, body(), 0),
-        width,
-        prefix,
-        rest,
-    );
+    let mut lines = wrap_segments(inline_segments(&item.text, body(), 0), width, prefix, rest);
     if lines.is_empty() {
         lines.push(Line::plain(vec![Span::styled(
             format!("{}{}", indent, marker),
@@ -347,10 +349,7 @@ fn quote_rows(depth: usize, text: &str, width: usize) -> Vec<Line> {
     let style = Style::default().fg(GRAY);
     let prefix = vec![Span::styled(bar.clone(), frame_style())];
     let cont = vec![Span::styled(bar.clone(), frame_style())];
-    let segments = inline_segments(text, style, 0)
-        .into_iter()
-        .map(|(text, style)| (text, style))
-        .collect();
+    let segments = inline_segments(text, style, 0);
     let mut lines = wrap_segments(segments, width, prefix, cont);
     if lines.is_empty() {
         lines.push(Line::plain(vec![Span::styled(bar, frame_style())]));
@@ -386,7 +385,7 @@ fn code_rows(lines: &[String], lang: &str, width: usize) -> Vec<Line> {
         out.push(Line::plain(vec![Span::styled(top, frame_style())]));
     } else {
         let room = width.saturating_sub(2);
-        let label = if label_w + 1 <= room {
+        let label = if label_w < room {
             label.clone()
         } else {
             String::new()
@@ -535,7 +534,9 @@ fn highlight(lang: Lang, line: &str) -> Vec<Span<'static>> {
                     i = end;
                     continue;
                 }
-                if c.is_ascii_digit() || (c == b'-' && bytes.get(i + 1).map_or(false, |d| d.is_ascii_digit())) {
+                if c.is_ascii_digit()
+                    || (c == b'-' && bytes.get(i + 1).is_some_and(|d| d.is_ascii_digit()))
+                {
                     let end = scan_number(bytes, i);
                     marks.push((i, end, NUMBER));
                     i = end;
@@ -743,7 +744,10 @@ fn spans_from(line: &str, marks: &[(usize, usize, Color)]) -> Vec<Span<'static>>
         at = end;
     }
     if at < line.len() {
-        spans.push(Span::styled(line[at..].to_string(), Style::default().fg(FG)));
+        spans.push(Span::styled(
+            line[at..].to_string(),
+            Style::default().fg(FG),
+        ));
     }
     if spans.is_empty() {
         spans.push(Span::styled(String::new(), Style::default().fg(FG)));
@@ -784,7 +788,12 @@ fn table_rows(lines: &[String], width: usize) -> Vec<Line> {
     // Cała tabela: `│` + po `" " + cell + " │"` na kolumnę.
     let mut total: usize = 1 + widths.iter().map(|w| w + 3).sum::<usize>();
     while total > width {
-        let widest = widths.iter().enumerate().max_by_key(|(_, w)| **w).map(|(i, _)| i).unwrap_or(0);
+        let widest = widths
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, w)| **w)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
         if widths[widest] <= 1 {
             break;
         }
@@ -802,7 +811,7 @@ fn table_rows(lines: &[String], width: usize) -> Vec<Line> {
                 body()
             };
             let budget = widths[col];
-            let mut cell_spans = clip_spans(&inline(&cell, base_style), budget);
+            let mut cell_spans = clip_spans(&inline(cell, base_style), budget);
             let used: usize = cell_spans.iter().map(|s| width_of(&s.content)).sum();
             spans.push(Span::styled(" ", body()));
             spans.append(&mut cell_spans);
@@ -906,8 +915,8 @@ fn inline_segments(text: &str, base: Style, depth: usize) -> Vec<(String, Style)
     while i < text.len() {
         let rest = &text[i..];
         // `` `kod` `` — sprawdzany pierwszy, żeby `**` w środku został tekstem.
-        if rest.starts_with('`') {
-            if let Some(end) = rest[1..].find('`').map(|pos| pos + 1) {
+        if let Some(stripped) = rest.strip_prefix('`') {
+            if let Some(end) = stripped.find('`').map(|pos| pos + 1) {
                 if end > 1 {
                     flush(&mut out, &mut plain, base);
                     out.push((rest[1..end].to_string(), code_style()));
@@ -936,8 +945,8 @@ fn inline_segments(text: &str, base: Style, depth: usize) -> Vec<(String, Style)
                 continue;
             }
         }
-        if rest.starts_with("**") {
-            if let Some(end) = rest[2..].find("**").map(|pos| pos + 2) {
+        if let Some(stripped) = rest.strip_prefix("**") {
+            if let Some(end) = stripped.find("**").map(|pos| pos + 2) {
                 if end > 2 {
                     flush(&mut out, &mut plain, base);
                     out.extend(inline_segments(
@@ -960,16 +969,12 @@ fn inline_segments(text: &str, base: Style, depth: usize) -> Vec<(String, Style)
                 }
             }
         }
-        if rest.starts_with('_') {
-            if let Some(end) = rest[1..].find('_').map(|pos| pos + 1) {
+        if let Some(stripped) = rest.strip_prefix('_') {
+            if let Some(end) = stripped.find('_').map(|pos| pos + 1) {
                 let inner = &rest[1..end];
                 let after = rest[end + 1..].chars().next();
                 let word_boundary = after.map(|c| !c.is_alphanumeric()).unwrap_or(true);
-                if end > 1
-                    && !inner.starts_with(' ')
-                    && !inner.ends_with(' ')
-                    && word_boundary
-                {
+                if end > 1 && !inner.starts_with(' ') && !inner.ends_with(' ') && word_boundary {
                     flush(&mut out, &mut plain, base);
                     out.extend(inline_segments(inner, italic(), depth + 1));
                     i += end + 1;
@@ -1081,7 +1086,10 @@ fn wrap_segments(
         if used > 0 {
             // Sklejamy słowa o tym samym stylu: `` `cargo test` `` ma zostać
             // jednym odcinkiem z tłem, a nie dwoma rozdzielonymi spacją.
-            let merged = spans.last().map(|last| last.style == word.style).unwrap_or(false);
+            let merged = spans
+                .last()
+                .map(|last| last.style == word.style)
+                .unwrap_or(false);
             if merged {
                 if let Some(last) = spans.last_mut() {
                     let mut joined = last.content.to_string();
@@ -1112,11 +1120,14 @@ fn span_width(spans: &[Span<'static>]) -> usize {
 
 // ── Cache ───────────────────────────────────────────────────────────────────
 
+/// Klucz pamięci: (tekst, szerokość, głębokość listy) → gotowe linie.
+type CacheMap = HashMap<(u64, usize, usize), Rc<Vec<Line>>>;
+
 /// Pamięć ostatnio wyrenderowanych bloków: klucz to (tekst, szerokość).
 /// Streaming dopisuje tekst do ostatniego bloku, więc zmienia się tylko jeden
 /// klucz — pozostałe bloki są brane z pamięci, bez ponownego parsowania.
 pub struct Cache {
-    map: RefCell<HashMap<(u64, usize, usize), Rc<Vec<Line>>>>,
+    map: RefCell<CacheMap>,
     /// Ile razy renderer naprawdę parsował tekst (testy i diagnoza kosztu).
     parses: Cell<usize>,
     hits: Cell<usize>,

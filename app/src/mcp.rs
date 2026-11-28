@@ -889,23 +889,33 @@ mod tests {
     // `tools/call`: rozjazd schematu to `SCHEMA_ERROR` bez efektu.
 
     /// Binarka `ardntai` z katalogu `target/debug` — testy jednostkowe dziela
-    /// go z testami integracyjnymi (ta sama regula: `deps/` -> katalog target).
+    /// go z testami integracyjnymi. Sciezka `CARGO_BIN_EXE_*` bywa ustawiona
+    /// roznie (lokalnie i w CI), wiec bierzemy pierwsza ISTNIEJACA kandydatke,
+    /// a nie zgadujemy jednej.
     fn built_binary() -> PathBuf {
+        let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(p) = std::env::var("CARGO_BIN_EXE_ardntai") {
-            return PathBuf::from(p);
+            candidates.push(PathBuf::from(p));
         }
-        let exe = std::env::current_exe().expect("current_exe");
-        let candidate = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("katalog target")
-            .join("ardntai");
-        assert!(
-            candidate.is_file(),
-            "brak binarki {} — uruchom `cargo build`",
-            candidate.display()
+        if let Ok(exe) = std::env::current_exe() {
+            for up in 1..=3 {
+                if let Some(dir) = exe.ancestors().nth(up) {
+                    candidates.push(dir.join("ardntai"));
+                }
+            }
+        }
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        candidates.push(manifest.join("target/debug/ardntai"));
+        candidates.push(manifest.join("target/release/ardntai"));
+        for candidate in &candidates {
+            if candidate.is_file() {
+                return candidate.clone();
+            }
+        }
+        panic!(
+            "brak binarki ardntai; sprawdzono: {:?} — uruchom `cargo build`",
+            candidates
         );
-        candidate
     }
 
     fn spawn_client(ws: &Path) -> McpClient {

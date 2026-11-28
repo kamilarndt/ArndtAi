@@ -31,7 +31,8 @@ droższy niż port. Każda pozycja niżej ma odpowiednik w naszym kodzie.
 | tips / changelog / tutorial | — | ⚠️ statyczne linie, bez treści Groka |
 | voice, share, plugin, workflow, dashboard wielu agentów, subagenty | — | ⛔ wymaga ich runtime'u |
 
-Liczby po rundzie 18: **231 testów jednostkowych + 15 integracyjnych**, demo 39/39.
+Liczby po rundzie 18 (stan historyczny): **231 testów jednostkowych + 15
+integracyjnych**. Aktualne liczby i demo: `docs/STATUS.md`.
 Grok ma 73 komendy; u nas jest 8, bo tylko dla tylu mamy realne dane i efekt.
 
 ## Kolejność rund

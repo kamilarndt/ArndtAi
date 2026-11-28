@@ -1,19 +1,39 @@
-# Stan projektu — 2026-11-19 14:20 (poprzednio 2026-11-14 03:20)
+# Stan projektu — 2026-11-28 (poprzednio 2026-11-27)
 
 ## Jednym zdaniem
 
-Rdzeń (M0 + Faza B), pełny TUI w zakresie bez runtime'u Groka (rundy 14–18)
-i testy na żywo są zamknięte. Zostaje M1: web UI, naprawa perimetru MCP
-po SIGKILL, Python core (ADR-004).
+Rdzeń (M0 + Faza B), TUI bez runtime'u Groka (rundy 14–18), testy na żywo
+i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
++ Rust trust core w osobnym procesie MCP; stary binarny rdzeń zostaje domyślny
+do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
+T1 (walidacja schematów MCP), T9 (dokumenty + bramka) i T9b (fmt/clippy);
+zostają T2, T3, T5–T8.
+
+## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
+
+- **Pomiar kodu:** 286 testów unit + 36 integration, demo 47/47, 26 plików
+  `app/src/*.rs` (25 221 linii), 6 narzędzi w `tools::NAMES`.
+- **ADR-006 przyjęty** (Python host + Rust trust core; zastępuje decyzję
+  „rdzeń zostaje w Rust" z ADR-004). Research: `docs/research/2026-11-27/`
+  (5 raportów + synteza). Spec i kolejność: `docs/specs/2026-11-27-python-host-trust-core.md`.
+- **Bramki dowiedzione:** G39 (T0 — błąd stanu nie wykonuje efektu, `unknown`
+  zamiast fałszywego `DONE`), G34 (T4 — Landlock jako granica jądra),
+  G41 (T1 — klient MCP waliduje argumenty względem `tools/list`).
+- **Dokumenty przestały kłamać:** `README.md`, ten plik i `ARCHITECTURE.md`
+  podają zmierzone liczby; `scripts/check_docs.py` w `make verify` odrzuca
+  powrót starych fraz i liczb (7 plików). `make lint` (fmt + clippy) jest
+  zielony, a `make verify-full` przechodzi lokalnie i w CI.
+- **Praca rozpisana:** GitHub issues #1–#11 odpowiadają ticketom T0–T9;
+  T0/T1/T4/T9/T9b zamknięte, otwarte T2, T3, T5–T8.
 
 ## Co działa (z dowodem)
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **232 unit + 21 integration**, exit 0; `cargo run -- demo` → 39/39 |
+| pętla + bramki | `cargo test` → **286 unit + 36 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
-| idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests` |
-| narzędzia | 5: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load` |
+| idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
+| narzędzia | 6: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
 | TUI — ekrany | powitanie, rozmowa, lista sesji, modal sesji, `/model`, `/settings`, `/skills`, wyszukiwanie |
 | TUI — dane | okno kontekstu z `limit.context` modelu; ceny z `cost.text.*`; licznik `skille N` |
 | TUI — komendy | `/help`, `/model`, `/settings`, `/skills`, `/skill`, `/copy`, `/export`, `/clear`, `/quit`, `/resume` |
@@ -24,22 +44,26 @@ po SIGKILL, Python core (ADR-004).
 | zrzut `--screenshot` | dwa testy w `app/tests/cli.rs` (PNG 960×608, rozmiar `83x38`, brak ścieżki → exit 2) — dodane przez CA w rundzie 19 |
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
-| kontrakty | `mcp.md` v0.2 (+`fs.append`), `events.md` (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G13 z hashami |
+| kontrakty | `mcp.md` v0.2 i `CONTRACT_VERSION = 0.2` (T1), `events.md` v2 (+`repair`, tabele M1) |
+| bramki | `GATES.md` G1–G41 z hashami |
 
 ## Co pozostaje (M1)
 
 1. ~~Faza C — web UI (MVP)~~ — `app/web/` (HTML+JS, bez zależności): lista sesji,
-   12 typów eventów, filtr `kind`, szukanie, tail po pełnych liniach; sprawdzone
-   w Orca browser (commit `d52a675`, zrzut `app/shots/faza-c-sesja.png`). Zostaje
-   przeniesienie renderu markdown z TUI i sterowanie zadaniami (poza MVP).
+   13 typów eventów, filtr `kind`, szukanie, tail po pełnych liniach; sprawdzone
+   w Orca browser (commit `d52a675`, zrzut `app/shots/faza-c-sesja.png`).
+   Render markdown (`markdown.js`) i sterowanie zadaniami (`serve.py`:
+   `POST /api/run`, `POST /api/stop`) są w środku.
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
-3. Python core (ADR-004 Proposed).
-4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, prywatne, od 19 listopada);
+3. Python host (ADR-006 Accepted): T0/T1/T4/T9/T9b zamknięte, T2/T3/T5–T8
+   przed nami (issues #1–#11); G34/G39/G41 już dowiedzione, reszta bramek
+   (G32–G40) po implementacji.
+4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
-5. Streaming tokenów: blok rośnie w miejscu, ale pętla dostaje jedną myśl na krok,
-   więc efekt będzie widoczny po zmianie providera.
+5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst
+   w miejscu (`provider::Delta`); pętla nadal dostaje jedną kompletną decyzję
+   na krok, więc kolejny krok planowania czeka na koniec strumienia.
 
 ## Znane ograniczenia (nie błędy)
 
@@ -50,14 +74,15 @@ po SIGKILL, Python core (ADR-004).
 - Glif `❯` w zrzutach PNG wychodzi jako `>` — font8x8 nie ma U+276F; w terminalu jest poprawny.
 
 
-## v0.1 (2026-11-19)
+## Wydanie 0.1.0 (2026-11-19)
 
 - `cargo install --path app` → `ardntai 0.1.0`; `--version` to flaga (G17).
 - Realne zadanie na żywym modelu (`mimo-v2.6-flash`, OC-Go): DONE w 3 krokach,
   2 wywołania narzędzi, plik `one.txt` = `alfa`; transkrypt
   `app/shots/live-v01b-sesja.jsonl`.
 - README przepisany pod użytkownika (instalacja, pierwsze zadanie, ograniczenia).
-- ADR-004 zamknięty: rdzeń zostaje w Rust.
+- ADR-004 zamknięty: rdzeń zostaje w Rust (decyzja zastąpiona przez ADR-006
+  2026-11-27; wpis zostaje jako historia).
 
 ## Audyt ustaleń (2026-11-19)
 

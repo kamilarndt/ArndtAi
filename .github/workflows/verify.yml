@@ -8,7 +8,7 @@ on:
 
 jobs:
   gates:
-    name: make verify (build, testy, demo, dowody)
+    name: make verify-full (build, testy, demo, dokumenty, fmt, clippy)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -16,6 +16,13 @@ jobs:
 
       - name: Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Weryfikacja komponentów
+        run: |
+          cargo fmt --version
+          cargo clippy --version
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -30,8 +37,8 @@ jobs:
       - name: Python
         run: python3 --version
 
-      - name: make verify
-        run: make verify
+      - name: make verify-full
+        run: make verify-full
 
       - name: Artefakt dowodów
         if: always()

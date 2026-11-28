@@ -356,3 +356,36 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `a_failed_complete_reports_unknown_and_leaves_the_step_proposed`,
   `a_failed_transcript_write_is_visible_on_the_session`.
   `make verify` 5/5. Dowód: commit T0 + poprawki review.
+- [x] G41: klient MCP waliduje argumenty względem schematów z `tools/list` (T1, #3)
+  CHECK: cd app && cargo test --quiet && cargo run --quiet -- demo
+  EXPECT: 281 unit + 29 integration, exit 0; demo 47/47
+  CWD: app
+  EVIDENCE: 2026-11-28 — `McpClient::spawn` po `initialize` pobiera `tools/list`
+  i trzyma mapę nazwa→`inputSchema`; brak listy, pusty schemat (walidacja
+  wyłączona po cichu) albo schema bez `type: object`/niepustych `properties`
+  to jawny błąd startu perimetru. `McpClient::call` odrzuca nieznane narzędzie
+  i argumenty niezgodne ze schematem kodem `SCHEMA_ERROR`, bez wysłania
+  `tools/call` (dowód: workspace bez `.agent/state.db`, bo serwer tworzy stan
+  dopiero przy wywołaniu). `McpError::Schema` niesie kod do `ToolResult` przez
+  `into_tool_result()`, więc agent nie gubi go w `IO_ERROR`; `message()` nie
+  dokleja kodu, więc `summary` ma go raz. Kontrakt: `CONTRACT_VERSION = "0.2"`
+  zgodne z `docs/contracts/mcp.md` v0.2; negocjacja — ten sam major i minor
+  serwera ≤ minor klienta (serwer 0.1 OK, 1.0 odrzucony).
+  Testy: `client_lists_tools_with_their_schemas`,
+  `client_rejects_write_without_content_without_touching_the_server`,
+  `client_rejects_unknown_tool_with_schema_error`,
+  `client_still_executes_a_valid_write`,
+  `tools_list_entry_without_schema_is_a_startup_error`,
+  `tools_list_entry_with_empty_schema_is_a_startup_error`,
+  `tools_list_without_tools_is_a_startup_error`,
+  `contract_version_negotiation_accepts_older_minor_only`,
+  `initialize_reports_contract_version_0_2`,
+  `list_tools_exposes_input_schema_for_fs_write`.
+  `make verify` 5/5: exit=0/0/0/0/0 (build/own-tests/demo/security/durability);
+  tree-sha256=6a3a451211ebf17d1e2484a3bbeaf16665fbb6cae730c7fc8da50199035b4668
+  (hash drzewa kodu z `checks/evidence.json`; hashe wyjścia zawierają czasy,
+  więc są ważne tylko dla tego przebiegu).
+  NOTE: fail-closed jest świadomy — awaria `tools/list` przy `spawn` kończy run
+  statusem `FAILED_ERROR` bez żadnego efektu (patrz `docs/STATUS.md`,
+  „MCP: klient waliduje schematy”). Numeracja w kolejności wdrożenia:
+  T0=G39, T4=G34, T1=G41 (spec 2026-11-27 rezerwował G32 dla T2).

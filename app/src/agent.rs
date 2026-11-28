@@ -694,7 +694,9 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                 let result = match client.as_mut() {
                     Some(c) => match c.call(&name, &args, &ctx) {
                         Ok(r) => r,
-                        Err(e) => tools::ToolResult::error("IO_ERROR", e),
+                        // Kod bledu MCP (SCHEMA_ERROR, TIMEOUT, -32603) nie moze
+                        // zginac w generycznym IO_ERROR.
+                        Err(e) => e.into_tool_result(),
                     },
                     None => tools::call(&name, &args, &cfg.workspace),
                 };

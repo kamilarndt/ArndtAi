@@ -1,4 +1,4 @@
-//! Perimeter MCP po stdio (JSON-RPC 2.0). Kontrakt: docs/contracts/mcp.md v0.1.
+//! Perimeter MCP po stdio (JSON-RPC 2.0). Kontrakt: docs/contracts/mcp.md v0.2.
 //!
 //! Serwer: `ardntai mcp --workspace FOLDER` — życie: initialize (handshake
 //! wersji kontraktu) -> tools/list -> tools/call -> shutdown.
@@ -7,6 +7,7 @@
 
 use crate::tools;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -247,6 +248,90 @@ fn call_tool(params: &Value, workspace: &Path) -> Value {
 // Klient
 // ---------------------------------------------------------------------------
 
+/// Narzedzie z `tools/list` w formie, ktorej klient uzywa do walidacji.
+///
+/// `schema` to `inputSchema` wystawiony przez serwer — jedyne zrodlo prawdy
+/// o argumentach. Klient nie zna schematow z kompilacji, bo narzedzia moga
+/// pochodzic z innego procesu (a docelowo z innego runtime'u).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSpec {
+    pub name: String,
+    pub schema: Value,
+}
+
+/// Buduje liste specyfikacji z odpowiedzi `tools/list`.
+///
+/// Brak `inputSchema` przy narzedziu to niepelna lista, nie cicha luka:
+/// bez schematu klient nie moze odroznic poprawnego wywolania od rozjazdu,
+/// wiec perimetr nie startuje (blad jest jawny w `spawn`). Pusty schemat
+/// (`{}`, `{"type":"integer"}`) takze jest bledem — `validate` przepuscilby
+/// wtedy dowolne argumenty, czyli wylaczyl walidacje po cichu.
+fn parse_tool_specs(result: &Value) -> Result<Vec<ToolSpec>, McpError> {
+    let tools = result
+        .get("tools")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| McpError::InvalidJson("tools/list bez tablicy 'tools'".to_string()))?;
+    let specs = tools
+        .iter()
+        .map(|tool| {
+            let name = tool
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| McpError::Schema("narzedzie z tools/list bez 'name'".to_string()))?;
+            let schema = tool
+                .get("inputSchema")
+                .filter(|v| v.is_object())
+                .cloned()
+                .ok_or_else(|| {
+                    McpError::Schema(format!(
+                        "narzedzie '{}' z tools/list nie ma obiektowego inputSchema",
+                        name
+                    ))
+                })?;
+            let usable = schema.get("type").and_then(Value::as_str) == Some("object")
+                || schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|props| !props.is_empty());
+            if !usable {
+                return Err(McpError::Schema(format!(
+                    "narzedzie '{}' ma pusty inputSchema — walidacja bylaby wylaczona",
+                    name
+                )));
+            }
+            Ok(ToolSpec {
+                name: name.to_string(),
+                schema,
+            })
+        })
+        .collect::<Result<Vec<_>, McpError>>()?;
+    if specs.is_empty() {
+        return Err(McpError::Schema(
+            "tools/list nie zawiera zadnego narzedzia".to_string(),
+        ));
+    }
+    Ok(specs)
+}
+
+/// Negocjacja kontraktu MCP: ten sam major i minor serwera nie nowszy niz
+/// klienta. Serwer `0.1` wspolpracuje z klientem `0.2` (klient zna wszystkie
+/// narzedzia starszej wersji), ale `1.0` albo `0.3` to inny kontrakt.
+fn contract_compatible(server: &str, client: &str) -> bool {
+    match (parse_version(server), parse_version(client)) {
+        (Some((server_major, server_minor)), Some((client_major, client_minor))) => {
+            server_major == client_major && server_minor <= client_minor
+        }
+        _ => false,
+    }
+}
+
+fn parse_version(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
 /// Blad warstwy transportu MCP. Kazdy wariant ma kod, ktory trafia do
 /// `ToolResult::error` — blad serwera nie moze zamykac petli panika.
 #[derive(Debug, Clone)]
@@ -257,6 +342,9 @@ pub enum McpError {
     InvalidJson(String),
     /// Poprawna koperta JSON-RPC z polem `error`.
     Rpc { code: i64, message: String },
+    /// Rozjazd kontraktu narzedzi: nieznane narzedzie albo argumenty
+    /// niezgodne z `inputSchema` z `tools/list`. Wywolanie nie zostalo wyslane.
+    Schema(String),
     /// Awaria zapisu/czytania po naszej stronie (stdin zamkniety itp.).
     Transport(String),
 }
@@ -268,17 +356,20 @@ impl McpError {
             McpError::Timeout(_) => "TIMEOUT".to_string(),
             McpError::InvalidJson(_) | McpError::Transport(_) => "IO_ERROR".to_string(),
             McpError::Rpc { code, .. } => code.to_string(),
+            McpError::Schema(_) => "SCHEMA_ERROR".to_string(),
         }
     }
 
+    /// Komunikat bez kodu — kod jest osobno w [`McpError::code`], inaczej
+    /// `ToolResult::summary` doklejalby go drugi raz („SCHEMA_ERROR: SCHEMA_ERROR: …”).
     pub fn message(&self) -> String {
         match self {
-            McpError::Timeout(d) => format!(
-                "TIMEOUT: serwer MCP nie odpowiedzial w {} s",
-                d.as_secs_f32()
-            ),
+            McpError::Timeout(d) => {
+                format!("serwer MCP nie odpowiedzial w {} s", d.as_secs_f32())
+            }
             McpError::InvalidJson(e) => format!("niepoprawna odpowiedz MCP: {}", e),
             McpError::Rpc { code, message } => format!("blad JSON-RPC {}: {}", code, message),
+            McpError::Schema(e) => e.clone(),
             McpError::Transport(e) => e.clone(),
         }
     }
@@ -323,6 +414,8 @@ pub struct McpClient {
     stdin: Option<ChildStdin>,
     rx: Receiver<String>,
     next_id: u64,
+    /// Mapa nazwa -> `inputSchema` pobrana przy handshake (T1, #3).
+    tools: HashMap<String, Value>,
 }
 
 // ---------------------------------------------------------------------------
@@ -409,7 +502,15 @@ pub fn resolve_self_exe() -> Result<PathBuf, String> {
 impl McpClient {
     pub fn spawn(workspace: &Path) -> Result<McpClient, String> {
         let exe = resolve_self_exe()?;
-        let mut child = Command::new(&exe)
+        McpClient::spawn_at(&exe, workspace)
+    }
+
+    /// Start perimetru z jawnie wskazanej binarki (testy, embedding).
+    ///
+    /// Po handshake klient pobiera `tools/list` i trzyma schematy: brak listy
+    /// albo niepelny schemat to blad startu, nie cicha luka w walidacji.
+    pub fn spawn_at(exe: &Path, workspace: &Path) -> Result<McpClient, String> {
+        let mut child = Command::new(exe)
             .arg("mcp")
             .arg("--workspace")
             .arg(workspace)
@@ -456,6 +557,7 @@ impl McpClient {
             stdin: Some(stdin),
             rx,
             next_id: 0,
+            tools: HashMap::new(),
         };
 
         let info = client
@@ -471,13 +573,22 @@ impl McpClient {
             .get("contractVersion")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if version != tools::CONTRACT_VERSION {
+        if !contract_compatible(version, tools::CONTRACT_VERSION) {
             return Err(format!(
-                "serwer MCP zglasza kontrakt '{}', oczekiwany '{}'",
+                "serwer MCP zglasza kontrakt '{}', klient obsluguje '{}' (ten sam major, minor serwera <= minor klienta)",
                 version,
                 tools::CONTRACT_VERSION
             ));
         }
+
+        // T1 (#3): bez schematow nie ma czego walidowac — perimetr nie startuje.
+        let specs = client
+            .fetch_tools()
+            .map_err(|e| format!("perimetr MCP bez listy narzedzi: {}", e.message()))?;
+        client.tools = specs
+            .into_iter()
+            .map(|spec| (spec.name, spec.schema))
+            .collect();
         Ok(client)
     }
 
@@ -504,29 +615,50 @@ impl McpClient {
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    pub fn list_tools(&mut self) -> Result<Vec<String>, String> {
-        let result = self
-            .request("tools/list", json!({}))
-            .map_err(|e| e.to_string())?;
-        Ok(result
-            .get("tools")
-            .and_then(|v| v.as_array())
-            .map(|tools| {
-                tools
-                    .iter()
-                    .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default())
+    /// Pobiera `tools/list` i zwraca pelne specyfikacje (nazwa + schemat).
+    ///
+    /// Swiezy odczyt trafia tez do mapy walidacyjnej klienta, wiec `call`
+    /// porownuje argumenty z tym, co serwer wlasnie zglosil.
+    pub fn list_tools(&mut self) -> Result<Vec<ToolSpec>, String> {
+        let specs = self.fetch_tools().map_err(|e| e.message())?;
+        self.tools = specs
+            .iter()
+            .map(|spec| (spec.name.clone(), spec.schema.clone()))
+            .collect();
+        Ok(specs)
     }
 
+    /// `tools/list` bez aktualizacji mapy — uzywane przy handshake.
+    fn fetch_tools(&mut self) -> Result<Vec<ToolSpec>, McpError> {
+        let result = self.request("tools/list", json!({}))?;
+        parse_tool_specs(&result)
+    }
+
+    /// Wysyla `tools/call`. Argumenty sa najpierw sprawdzane z `inputSchema`
+    /// z `tools/list`; rozjazd to `SCHEMA_ERROR` bez wyslania prosby.
     pub fn call(
         &mut self,
         name: &str,
         args: &Value,
         ctx: &tools::CallCtx,
-    ) -> Result<tools::ToolResult, String> {
-        let result = match self.request(
+    ) -> Result<tools::ToolResult, McpError> {
+        let schema = match self.tools.get(name) {
+            Some(schema) => schema.clone(),
+            None => {
+                return Err(McpError::Schema(format!(
+                    "nieznane narzedzie '{}': nie ma go w tools/list",
+                    name
+                )))
+            }
+        };
+        if let Err(why) = crate::schema::validate(&schema, args) {
+            return Err(McpError::Schema(format!(
+                "argumenty '{}' nie pasuja do inputSchema z tools/list: {}",
+                name, why
+            )));
+        }
+
+        let result = self.request(
             "tools/call",
             json!({
                 "name": name,
@@ -535,12 +667,7 @@ impl McpClient {
                 "session_id": ctx.session_id,
                 "step_id": ctx.step_id
             }),
-        ) {
-            Ok(result) => result,
-            // Bledy transportu (JSON-RPC, nie-JSON, timeout) wracaja jako
-            // `ToolResult::error` z kodem, tak samo jak bledy narzedzi.
-            Err(e) => return Ok(e.into_tool_result()),
-        };
+        )?;
         let is_error = result
             .get("isError")
             .and_then(|v| v.as_bool())
@@ -755,6 +882,240 @@ mod tests {
             "{}",
             result.output
         );
+    }
+
+    // ── T1 (#3): klient konsumuje schematy z `tools/list` ───────────────────
+    //
+    // Walidacja musi wydarzyc sie po stronie klienta, przed wyslaniem
+    // `tools/call`: rozjazd schematu to `SCHEMA_ERROR` bez efektu.
+
+    /// Binarka `ardntai` z katalogu `target/debug` — testy jednostkowe dziela
+    /// go z testami integracyjnymi (ta sama regula: `deps/` -> katalog target).
+    fn built_binary() -> PathBuf {
+        if let Ok(p) = std::env::var("CARGO_BIN_EXE_ardntai") {
+            return PathBuf::from(p);
+        }
+        let exe = std::env::current_exe().expect("current_exe");
+        let candidate = exe
+            .parent()
+            .and_then(Path::parent)
+            .expect("katalog target")
+            .join("ardntai");
+        assert!(
+            candidate.is_file(),
+            "brak binarki {} — uruchom `cargo build`",
+            candidate.display()
+        );
+        candidate
+    }
+
+    fn spawn_client(ws: &Path) -> McpClient {
+        McpClient::spawn_at(&built_binary(), ws).expect("klient MCP powinien wystartowac")
+    }
+
+    fn call_ctx(step_id: u64) -> tools::CallCtx {
+        tools::CallCtx {
+            task_id: "t1".to_string(),
+            session_id: "t1".to_string(),
+            step_id,
+        }
+    }
+
+    /// `call` zwraca `Err` dla rozjazdu schematu; `ToolResult` nie ma `Debug`,
+    /// wiec rozwijamy wynik recznie, zeby porazka mowila, co przyszlo.
+    fn expect_call_error(result: Result<tools::ToolResult, McpError>) -> McpError {
+        match result {
+            Ok(r) => panic!("oczekiwano bledu, dostalem wynik: {}", r.output),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn initialize_reports_contract_version_0_2() {
+        let (result, error, _) = handle(
+            "initialize",
+            &json!({ "protocolVersion": PROTOCOL_VERSION }),
+            Path::new("."),
+        );
+        assert!(error.is_none(), "initialize nie moze zwracac bledu");
+        assert_eq!(
+            result["contractVersion"],
+            json!("0.2"),
+            "kontrakt dokumentu to 0.2; kod musi mowic to samo"
+        );
+    }
+
+    #[test]
+    fn client_lists_tools_with_their_schemas() {
+        let ws = temp_ws("client-list");
+        let mut client = spawn_client(&ws);
+
+        let specs = client.list_tools().expect("tools/list musi sie udac");
+        let write = specs
+            .iter()
+            .find(|s| s.name == "fs.write")
+            .expect("tools/list musi zawierac fs.write");
+        assert_eq!(
+            write.schema["required"],
+            json!(["path", "content"]),
+            "klient musi dostac inputSchema, nie tylko nazwe: {:?}",
+            write.schema
+        );
+
+        client.shutdown();
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn client_rejects_write_without_content_without_touching_the_server() {
+        let ws = temp_ws("client-missing");
+        let mut client = spawn_client(&ws);
+
+        let err =
+            expect_call_error(client.call("fs.write", &json!({ "path": "x.txt" }), &call_ctx(1)));
+        assert_eq!(err.code(), "SCHEMA_ERROR");
+        assert!(
+            err.message().contains("content"),
+            "komunikat musi wskazac pole: {}",
+            err.message()
+        );
+        assert!(
+            !ws.join("x.txt").exists(),
+            "rozjazd schematu nie moze wykonac efektu"
+        );
+        assert!(
+            !ws.join(".agent").exists(),
+            "walidacja klienta musi byc przed tools/call (serwer tworzy stan)"
+        );
+
+        let result = err.into_tool_result();
+        assert!(!result.ok);
+        assert_eq!(result.code.as_deref(), Some("SCHEMA_ERROR"));
+        assert_eq!(
+            result.summary().matches("SCHEMA_ERROR").count(),
+            1,
+            "kod ma byc raz, w polu code: {}",
+            result.summary()
+        );
+
+        client.shutdown();
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn client_rejects_unknown_tool_with_schema_error() {
+        let ws = temp_ws("client-unknown");
+        let mut client = spawn_client(&ws);
+
+        let err =
+            expect_call_error(client.call("fs.nope", &json!({ "path": "x.txt" }), &call_ctx(1)));
+        assert_eq!(err.code(), "SCHEMA_ERROR");
+        assert!(
+            err.message().contains("fs.nope"),
+            "komunikat musi nazwac narzedzie: {}",
+            err.message()
+        );
+        assert!(
+            !ws.join(".agent").exists(),
+            "nieznane narzedzie nie moze dojsc do serwera"
+        );
+
+        client.shutdown();
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn client_still_executes_a_valid_write() {
+        let ws = temp_ws("client-write");
+        let mut client = spawn_client(&ws);
+
+        let result = client
+            .call(
+                "fs.write",
+                &json!({ "path": "x.txt", "content": "przez klienta" }),
+                &call_ctx(1),
+            )
+            .expect("poprawne argumenty musza przejsc walidacje");
+        assert!(result.ok, "{:?}", result.output);
+        assert_eq!(
+            fs::read_to_string(ws.join("x.txt")).unwrap(),
+            "przez klienta"
+        );
+
+        client.shutdown();
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn tools_list_entry_without_schema_is_a_startup_error() {
+        let err = parse_tool_specs(&json!({
+            "tools": [{ "name": "fs.write", "description": "bez schematu" }]
+        }))
+        .expect_err("brak inputSchema to niepelna lista, nie cicha luka");
+        assert!(
+            err.message().contains("fs.write") && err.message().contains("inputSchema"),
+            "{}",
+            err.message()
+        );
+    }
+
+    #[test]
+    fn tools_list_entry_with_empty_schema_is_a_startup_error() {
+        for schema in [
+            json!({}),
+            json!({ "type": "integer" }),
+            json!({ "properties": {} }),
+        ] {
+            let err = parse_tool_specs(&json!({
+                "tools": [{ "name": "fs.write", "inputSchema": schema }]
+            }))
+            .expect_err("pusty schemat wylaczylby walidacje po cichu");
+            assert!(
+                err.message().contains("fs.write") && err.message().contains("pusty inputSchema"),
+                "{}",
+                err.message()
+            );
+        }
+        // Sam `type: object` (narzedzie bez argumentow) jest poprawnym schematem.
+        let specs = parse_tool_specs(&json!({
+            "tools": [{ "name": "ping", "inputSchema": { "type": "object" } }]
+        }))
+        .expect("schemat obiektowy bez properties jest poprawny");
+        assert_eq!(specs.len(), 1);
+    }
+
+    #[test]
+    fn tools_list_without_tools_is_a_startup_error() {
+        let err = parse_tool_specs(&json!({ "tools": [] }))
+            .expect_err("perimetr bez narzedzi nie ma czego walidowac");
+        assert!(
+            err.message().contains("zadnego narzedzia"),
+            "{}",
+            err.message()
+        );
+    }
+
+    #[test]
+    fn contract_version_negotiation_accepts_older_minor_only() {
+        assert!(contract_compatible("0.2", "0.2"), "ta sama wersja");
+        assert!(
+            contract_compatible("0.1", "0.2"),
+            "serwer 0.1 ma byc akceptowany przez klienta 0.2"
+        );
+        assert!(
+            !contract_compatible("1.0", "0.2"),
+            "inny major to inny kontrakt"
+        );
+        assert!(
+            !contract_compatible("0.3", "0.2"),
+            "serwer nowszy od klienta moze znac narzedzia, ktorych nie znamy"
+        );
+        assert!(
+            contract_compatible("0.2.1", "0.2"),
+            "patch jest ignorowany przy negocjacji"
+        );
+        assert!(!contract_compatible("", "0.2"));
+        assert!(!contract_compatible("x", "0.2"));
     }
 
     #[test]

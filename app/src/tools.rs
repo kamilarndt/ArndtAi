@@ -13,6 +13,10 @@ pub const CONTRACT_VERSION: &str = "0.2";
 pub const MAX_WRITE_BYTES: usize = 1_048_576;
 pub const MAX_READ_BYTES: usize = 4_194_304;
 
+/// Komunikat dla modelu, gdy efekt mogl zajsc, a wyniku nie ma.
+/// Wspolny dla petli rdzenia i perimetru (`done`/`failed`/`unknown`).
+pub const UNKNOWN_MESSAGE: &str = "unknown — nie powtarzaj (efekt mógł zajść, wynik nie dotarł)";
+
 /// Runda 16: `skill.load` jest read-only jak `fs.read` — czyta odkryte skille
 /// z workspace'u i nie dotyka dysku poza odczytem `SKILL.md`.
 pub const NAMES: [&str; 6] = [
@@ -57,6 +61,16 @@ impl EffectClass {
     pub fn may_repeat(self) -> bool {
         matches!(self, EffectClass::Read)
     }
+
+    /// Czy krok przerwany przed wynikiem wolno wykonac ponownie?
+    ///
+    /// `Read` nie ma efektu, a `Idempotent` (pelna tresc + `rename`) daje ten
+    /// sam stan — powtorka jest bezpieczna (at-least-once). `NonIdempotent`
+    /// i `Irreversible` moga zdublowac efekt, wiec zostaje `unknown`
+    /// (at-most-once).
+    pub fn retry_after_crash(self) -> bool {
+        matches!(self, EffectClass::Read | EffectClass::Idempotent)
+    }
 }
 
 /// Mapowanie narzedzie -> klasa efektu. Jedno zrodlo prawdy dla petli,
@@ -68,14 +82,14 @@ impl EffectClass {
 /// | `skill.load` | `Read` | czyta `SKILL.md`, nie zmienia dysku |
 /// | `fs.write` | `Idempotent` | pelna tresc + atomowy `rename` |
 /// | `fs.append` | `NonIdempotent` | powtorka dopisuje tekst drugi raz |
-/// | `memory.ingest` | `NonIdempotent` | powtorka dopisuje wpis w indexie |
+/// | `memory.ingest` | `Idempotent` | notatka jest nadpisywana, wpis w indexie dedupowany |
 /// | `notify.send` | `NonIdempotent` | powtorka wysyla powiadomienie drugi raz |
 /// | inne/nazwa spoza listy | `Irreversible` | bezpieczna domyslna: nie powtarzaj |
 pub fn effect_class(name: &str) -> EffectClass {
     match name {
         "fs.read" | "skill.load" => EffectClass::Read,
-        "fs.write" => EffectClass::Idempotent,
-        "fs.append" | "notify.send" | "memory.ingest" => EffectClass::NonIdempotent,
+        "fs.write" | "memory.ingest" => EffectClass::Idempotent,
+        "fs.append" | "notify.send" => EffectClass::NonIdempotent,
         _ => EffectClass::Irreversible,
     }
 }
@@ -1310,8 +1324,8 @@ mod tests {
             ("fs.read", EffectClass::Read),
             ("skill.load", EffectClass::Read),
             ("fs.write", EffectClass::Idempotent),
+            ("memory.ingest", EffectClass::Idempotent),
             ("fs.append", EffectClass::NonIdempotent),
-            ("memory.ingest", EffectClass::NonIdempotent),
             ("notify.send", EffectClass::NonIdempotent),
             ("zupelnie.nowe", EffectClass::Irreversible),
         ];
@@ -1335,6 +1349,16 @@ mod tests {
         ] {
             assert!(!class.may_repeat(), "{:?} nie wolno powtorzyc", class);
         }
+        // Po crashu wolno powtorzyc tylko klasy bezpieczne (at-least-once).
+        assert!(EffectClass::Read.retry_after_crash());
+        assert!(EffectClass::Idempotent.retry_after_crash());
+        assert!(!EffectClass::NonIdempotent.retry_after_crash());
+        assert!(!EffectClass::Irreversible.retry_after_crash());
+        assert_eq!(
+            effect_class("memory.ingest"),
+            EffectClass::Idempotent,
+            "ingest nadpisuje notatke i dedupuje index"
+        );
         assert_eq!(
             EffectClass::Irreversible.as_str(),
             "irreversible",

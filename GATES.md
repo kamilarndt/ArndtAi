@@ -405,35 +405,47 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   jeszcze nie wymuszony.
 - [x] G43: `effect_class` i trzy wyniki — `unknown` nie jest `failed` (T3, #5)
   CHECK: cd app && cargo test --quiet effect_class && cargo test --quiet unknown && cargo test --quiet stateless
-  EXPECT: exit 0; 298 unit + 37 integration; klasy `read`/`idempotent`/`non_idempotent`/`irreversible`; `fs.read` po błędzie ponawialny; `fs.append` po crashu `unknown` bez powtórki; `--stateless` bez `.agent/state.db`
+  EXPECT: exit 0; 304 unit + 38 integration; klasy `read`/`idempotent`/`non_idempotent`/`irreversible`; `fs.read`/`fs.write` po crashu ponawialne; `fs.append` po crashu `unknown` bez powtórki; `--stateless` bez `.agent/state.db`; `UNKNOWN` → exit 3
   CWD: app
-  EVIDENCE: 2026-11-28 — `tools::effect_class` (filtry: 2+13+4 testy, exit=0,
-  output-sha256=32fa02fbec2965c0004e6b6114a9829572e6b22454d3ab0be225b1074af3ff75,
-  output-bytes=706; tree-sha256=03df34308b607892674e73cae8647916121dbd616e8f832f874bcc66348f3836).
-  Mapowanie: `fs.read`/`skill.load` → `read`, `fs.write` → `idempotent`,
-  `fs.append`/`memory.ingest`/`notify.send` → `non_idempotent`, nazwa spoza
-  listy → `irreversible` (bezpieczna domyślna). `store::mark_unknown` wchodzi
-  tylko z `proposed`; `complete`/`complete_with_outbox` też tylko z `proposed`
-  (replay identycznego wyniku to no-op). Ścieżki `unknown`: (1) błąd transportu
-  MCP albo `IO_ERROR` narzędzia po efekcie dla klasy ≠ `read` — krok `unknown`,
-  `tool_result_unknown`, status zadania `UNKNOWN`, „nie powtarzaj”; (2) krok
-  `proposed` po crashu dla `non_idempotent`/`irreversible` — `unknown` bez
-  wywołania narzędzia; `read`/`idempotent` zostają `abandoned`. `--stateless`
-  (domyślnie off) nie czyta i nie pisze `store`, ale waliduje kopertę i schematy
-  z `tools::call`; test CLI odpala prawdziwy proces i sprawdza brak `.agent`.
+  EVIDENCE: 2026-11-28 — `tools::effect_class` (filtry: 2+15+4 testy lib,
+  0+3+1 integration, exit=0,
+  output-sha256=d2ed1fa4c4ba221a5b75092a2bbe47974eb0d3c79576dfd1d373ce274cad0b61,
+  output-bytes=711; tree-sha256=51d1f6b9dcaf0ab5cd043a5b78df68844adf3eb3e8b7515adbf1b188e689c910).
+  Mapowanie: `fs.read`/`skill.load` → `read`, `fs.write`/`memory.ingest` →
+  `idempotent` (pełna treść + rename; ingest nadpisuje notatkę i dedupuje
+  index), `fs.append`/`notify.send` → `non_idempotent`, nazwa spoza listy →
+  `irreversible` (bezpieczna domyślna). `store::mark_unknown`/`reopen` zmieniają
+  tylko `proposed`/`abandoned`; `complete`/`complete_with_outbox` tylko
+  z `proposed` (identyczny replay to no-op). Semantyka crashu: `read`/
+  `idempotent` → ponowienie (at-least-once), `non_idempotent`/`irreversible` →
+  `unknown` bez efektu (at-most-once). Klasę bierze się z ZAPISANEGO wiersza
+  (`row.tool`), nie z bieżącej propozycji modelu. Ścieżki `unknown`: błąd
+  transportu MCP (`Timeout`/`InvalidJson`/`Rpc`/`Transport`) albo `IO_ERROR`
+  narzędzia po efekcie dla klasy ≠ `read`; `Rpc`/`Transport`/`InvalidJson`
+  oznaczają także niepewność przed efektem — koszt (możliwe „nie powtarzamy
+  czegoś, co się nie stało”) jest świadomie akceptowany. `--stateless`
+  (domyślnie off) nie czyta i nie pisze `store`; `.agent` może powstać jako
+  efekt narzędzia (outbox `notify.send`, `trigger_inbox`), ale `state.db` nie.
+  `UNKNOWN`/`DONE_UNVERIFIED` → exit 3 (jak host), `FAILED_*` → 1.
   Testy: `effect_class_covers_every_tool_and_only_read_may_repeat`,
   `unknown_comes_only_from_proposed_and_done_cannot_be_overwritten`,
-  `read_error_can_be_retried_and_is_not_unknown`,
+  `reopen_resets_only_an_abandoned_step`,
+  `crashed_write_is_retried_without_duplicating_content`,
   `append_after_crash_is_unknown_and_is_not_repeated`,
+  `crash_class_comes_from_the_stored_row_not_the_new_action`,
+  `ingest_after_crash_is_retried_because_it_overwrites`,
+  `read_error_can_be_retried_and_is_not_unknown`,
   `io_error_after_a_non_idempotent_tool_is_unknown_not_failed`,
-  `v3_events_carry_effect_class_and_stay_readable_for_v2`,
+  `transport_fault_after_the_effect_is_unknown_and_does_not_repeat`,
+  `v3_events_carry_effect_class_and_stay_readable_for_v2` (prawdziwy widok v2),
   `stateless_call_executes_the_tool_and_creates_no_state_database`,
   `stateless_still_validates_the_envelope_and_the_schema`,
   `stateless_does_not_deduplicate_step_ids`,
-  `mcp_stateless_executes_without_creating_a_state_database`.
-  `make verify-full` zielone: 298 unit + 37 integration, demo 47/47, fmt/clippy,
+  `mcp_stateless_executes_without_creating_a_state_database`,
+  `unknown_status_exits_with_3_and_failed_stays_1`.
+  `make verify-full` zielone: 304 unit + 38 integration, demo 47/47, fmt/clippy,
   docs gate, 31 testów hosta.
   NOTE: `notify.send` jest tu `non_idempotent` zgodnie z ticketem T3; host
   Pythona (`host/ardntai_py/loop.py`, EFFECT_CLASS) ma na razie `irreversible`
-  — rozjazd etykiety między runtime'ami, nie wpływa na politykę retry (obie
-  klasy ≠ `read` dają `unknown`). Wyrównanie w tickecie hosta.
+  — etykieta do wyrównania w tickecie hosta. Wyjątek `cfg.mcp`: perimetr pisze
+  `steps`, rdzeń nie zapisuje tam `unknown` — osobny ticket.

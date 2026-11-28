@@ -469,6 +469,12 @@ impl Store {
 
     /// Krok, ktory byl `proposed` w chwili crashu, jest zamykany jako `abandoned`:
     /// at-most-once — efekt mogl juz czesciowo zajsc, wiec nie powtarzamy.
+    ///
+    /// Od T3 pętla nie tworzy juz nowych `abandoned` (klasa decyduje o retry
+    /// albo `unknown`), ale metoda zostaje: stare bazy i testy maja wiersze
+    /// `abandoned`, a magazyn musi umiec je odtworzyc i otworzyc przez
+    /// [`Store::reopen`].
+    #[allow(dead_code)]
     pub fn mark_abandoned(
         &self,
         session_id: &str,
@@ -486,6 +492,28 @@ impl Store {
         if changed == 0 {
             return Err(format!(
                 "sqlite abandoned: krok {} nie byl w stanie proposed",
+                step_id
+            ));
+        }
+        Ok(())
+    }
+
+    /// Krok `abandoned`, ktorego klasa efektu pozwala na powtorke
+    /// (`read`/`idempotent`), wraca do `proposed`: wynik zostaje wyczyszczony,
+    /// wiec `complete` znow ma z czego wyjsc. `done`/`unknown`/`proposed`
+    /// nie zmieniaja sie — tylko `abandoned` jest tu legalnym wejsciem.
+    pub fn reopen(&self, session_id: &str, step_id: u64) -> Result<(), String> {
+        let c = self.conn()?;
+        let changed = c
+            .execute(
+                "UPDATE steps SET status='proposed', result_json=NULL
+                 WHERE session_id=?1 AND step_id=?2 AND status='abandoned'",
+                params![session_id, step_id as i64],
+            )
+            .map_err(|e| format!("sqlite reopen: {}", e))?;
+        if changed == 0 {
+            return Err(format!(
+                "sqlite reopen: krok {} nie byl w stanie abandoned",
                 step_id
             ));
         }
@@ -928,6 +956,34 @@ mod tests {
             store.mark_abandoned("s-unknown-guard", 2, "{}").is_err(),
             "done nie moze stac sie abandoned"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T3 (#5): `reopen` jest jedyna droga z `abandoned` z powrotem do
+    /// `proposed` — dla klas `read`/`idempotent` wolno wykonac krok jeszcze raz.
+    #[test]
+    fn reopen_resets_only_an_abandoned_step() {
+        let dir = test_dir("reopen");
+        let store = Store::for_workspace(&dir);
+        store.init().unwrap();
+        store.create_session("s-reopen", "t").unwrap();
+
+        store.proposed("s-reopen", 1, "fs.write", "{}").unwrap();
+        store
+            .mark_abandoned("s-reopen", 1, "{\"skipped\":true}")
+            .unwrap();
+        store.reopen("s-reopen", 1).unwrap();
+        let row = store.fetch_step("s-reopen", 1).unwrap().unwrap();
+        assert_eq!(row.status, "proposed");
+        assert!(row.result_json.is_none(), "stary wynik nie moze zostac");
+        store.complete("s-reopen", 1, "{\"ok\":true}").unwrap();
+        assert!(
+            store.reopen("s-reopen", 1).is_err(),
+            "done nie wraca do proposed"
+        );
+
+        store.proposed("s-reopen", 2, "fs.append", "{}").unwrap();
+        assert!(store.reopen("s-reopen", 2).is_err(), "proposed juz jest");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

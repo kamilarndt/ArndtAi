@@ -786,6 +786,9 @@ fn run_task(args: &[String]) -> i32 {
     }
     match report.status.as_str() {
         "DONE" => 0,
+        // T3 (#5): `unknown` to nie porazka — efekt mogl zajsc. Ten sam kod
+        // co host Pythona (exit 3), zeby skrypty nie mylily ich z `FAILED_*`.
+        "UNKNOWN" | "DONE_UNVERIFIED" => 3,
         // Osobny kod: "ktos inny pracuje na tym workspace" to nie blad zadania.
         "FAILED_LOCKED" => 2,
         _ => 1,

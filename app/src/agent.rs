@@ -221,9 +221,9 @@ fn short(text: &str, limit: usize) -> String {
     }
 }
 
-/// Komunikat, ktory dostaje model (i transkrypt), gdy efekt mogl zajsc.
-/// T3 (#5): to nie jest „nie udalo sie" — to „nie wiadomo", wiec nie powtarzaj.
-const UNKNOWN_MESSAGE: &str = "unknown — nie powtarzaj (efekt mógł zajść, wynik nie dotarł)";
+/// Komunikat, ktory dostaje model (i transkrypt), gdy efekt mogl zajsc —
+/// wspolny z perimetrem (`tools::UNKNOWN_MESSAGE`).
+const UNKNOWN_MESSAGE: &str = tools::UNKNOWN_MESSAGE;
 
 /// Czy blad po wywolaniu narzedzia moze znaczyc „efekt juz zaszedl"?
 ///
@@ -238,17 +238,13 @@ fn effect_may_be_unknown(
     !class.may_repeat() && (transport_fault || code == Some("IO_ERROR"))
 }
 
-/// Czy krok `proposed` po crashu ma nieznany efekt? Pelny zapis (`Idempotent`)
-/// i odczyt (`Read`) moga zostac pominiete jako `abandoned`; dopisanie treści,
-/// powiadomienie i ingest moga juz czesciowo zajsc, wiec status to `unknown`.
-fn crash_effect_may_be_unknown(class: tools::EffectClass) -> bool {
-    matches!(
-        class,
-        tools::EffectClass::NonIdempotent | tools::EffectClass::Irreversible
-    )
+pub fn run(task: &str, cfg: &Config) -> Report {
+    run_with_client(task, cfg, None)
 }
 
-pub fn run(task: &str, cfg: &Config) -> Report {
+/// Ten sam przebieg z wstrzyknietym klientem MCP (seam testowy). Produkcyjnie
+/// `run` przekazuje `None` i perimetr startuje z wlasnej binarki.
+pub fn run_with_client(task: &str, cfg: &Config, injected: Option<McpClient>) -> Report {
     let _lock = match WorkspaceLock::acquire(&cfg.workspace) {
         Ok(lock) => lock,
         Err(message) => {
@@ -388,7 +384,9 @@ pub fn run(task: &str, cfg: &Config) -> Report {
         println!();
     }
 
-    let mut client = if cfg.mcp {
+    let mut client = if injected.is_some() {
+        injected
+    } else if cfg.mcp {
         match McpClient::spawn(&cfg.workspace) {
             Ok(c) => Some(c),
             Err(e) => {
@@ -617,10 +615,11 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                 let step_id = step_no;
                 let args_json = args.to_string();
                 let mut replay: Option<String> = None;
-                let mut abandoned = false;
                 // T3: krok, ktorego efekt mogl zajsc, ale wynik przepadl —
                 // zatrzymuje przebieg statusem `UNKNOWN`, bez powtorki.
-                let mut unknown_leftover: Option<String> = None;
+                // Niesie narzedzie i klase Z WIERSZA, nie z biezacej akcji:
+                // model mogl zmienic zdanie, a niepewny jest stary efekt.
+                let mut unknown_leftover: Option<(String, tools::EffectClass, String)> = None;
                 // T0: blad stanu przed efektem zatrzymuje krok. Bez wiersza
                 // `proposed` nie ma dowodu, ze efekt wolno wykonac.
                 let mut store_failure: Option<String> = None;
@@ -634,17 +633,48 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                     match prior {
                         Ok(Some(row)) => {
                             let same = row.tool == name && row.args_json == args_json;
+                            // Klasa nalezy do ZAPISANEGO kroku: to jego efekt
+                            // jest niepewny, nawet gdy model proponuje inne
+                            // narzedzie pod tym samym `step_id`.
+                            let row_effect = tools::effect_class(&row.tool);
                             if row.status == "done" && same {
                                 replay = Some(row.result_json.unwrap_or_else(|| "{}".to_string()));
-                            } else if row.status == "proposed" {
-                                if crash_effect_may_be_unknown(effect) {
-                                    // `fs.append`/`notify.send`/`memory.ingest`:
-                                    // czesc efektu mogla juz zajsc.
-                                    let note = json!({
-                                        "reason": "crash_before_result",
-                                        "effect_class": effect.as_str(),
-                                    })
-                                    .to_string();
+                            } else if (row.status == "proposed" || row.status == "abandoned")
+                                && row_effect.retry_after_crash()
+                                && same
+                            {
+                                // At-least-once dla read/idempotent: krok wolno
+                                // wykonac ponownie. `abandoned` trzeba najpierw
+                                // otworzyc, bo `complete` bierze tylko `proposed`.
+                                if row.status == "abandoned" {
+                                    if let Err(e) = store.reopen(&session.id, step_id) {
+                                        session.event(
+                                            "store_error",
+                                            json!({ "stage": "reopen", "message": e.clone() }),
+                                        );
+                                        store_failure = Some(e);
+                                    }
+                                }
+                            } else if (row.status == "proposed" || row.status == "abandoned")
+                                && row_effect.retry_after_crash()
+                                && !same
+                            {
+                                // Bezpieczna klasa, ale inny tool/args pod tym
+                                // samym `step_id`: to blad klienta, nie crash.
+                                store_failure = Some(format!(
+                                    "step_id {} jest juz uzyty z innymi argumentami (tool={})",
+                                    step_id, row.tool
+                                ));
+                            } else if row.status == "proposed" || row.status == "abandoned" {
+                                // At-most-once dla non_idempotent/irreversible
+                                // (albo innego narzedzia pod tym samym krokiem).
+                                let note = json!({
+                                    "reason": "crash_before_result",
+                                    "effect_class": row_effect.as_str(),
+                                    "tool": row.tool,
+                                })
+                                .to_string();
+                                if row.status == "proposed" {
                                     if let Err(e) = store.mark_unknown(&session.id, step_id, &note)
                                     {
                                         session.event(
@@ -652,31 +682,18 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                                             json!({ "stage": "unknown", "message": e }),
                                         );
                                     }
-                                    unknown_leftover =
-                                        Some(format!("krok {} przerwany przed wynikiem", step_id));
-                                } else {
-                                    let note =
-                                        json!({ "skipped": "crash_before_result" }).to_string();
-                                    if let Err(e) =
-                                        store.mark_abandoned(&session.id, step_id, &note)
-                                    {
-                                        session.event(
-                                            "store_error",
-                                            json!({ "stage": "abandoned", "message": e }),
-                                        );
-                                    }
-                                    abandoned = true;
                                 }
-                            } else if row.status == "abandoned" && same {
-                                if crash_effect_may_be_unknown(effect) {
-                                    unknown_leftover =
-                                        Some(format!("krok {} przerwany przed wynikiem", step_id));
-                                } else {
-                                    abandoned = true;
-                                }
+                                unknown_leftover = Some((
+                                    row.tool.clone(),
+                                    row_effect,
+                                    format!("krok {} przerwany przed wynikiem", step_id),
+                                ));
                             } else if row.status == "unknown" && same {
-                                unknown_leftover =
-                                    Some(format!("krok {} ma juz status unknown", step_id));
+                                unknown_leftover = Some((
+                                    row.tool.clone(),
+                                    row_effect,
+                                    format!("krok {} ma juz status unknown", step_id),
+                                ));
                             } else if !same {
                                 store_failure = Some(format!(
                                     "step_id {} jest juz uzyty z innymi argumentami (tool={})",
@@ -716,31 +733,31 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                     };
                 }
 
-                if let Some(detail) = unknown_leftover {
+                if let Some((leftover_tool, leftover_class, detail)) = unknown_leftover {
                     emit_gate(
                         cfg,
                         &session,
                         "OBSERVE",
-                        &format!("{} unknown — nie powtarzam", name),
+                        &format!("{} unknown — nie powtarzam", leftover_tool),
                     );
                     session.event(
                         "tool_result_unknown",
                         json!({
                             "step": step_no,
-                            "tool": name,
-                            "effect_class": effect.as_str(),
+                            "tool": leftover_tool,
+                            "effect_class": leftover_class.as_str(),
                             "reason": "crash_before_result",
                             "message": UNKNOWN_MESSAGE,
                         }),
                     );
                     turns.push(Turn {
                         role: "tool".to_string(),
-                        content: format!("{} ok=false -> {}", name, UNKNOWN_MESSAGE),
+                        content: format!("{} ok=false -> {}", leftover_tool, UNKNOWN_MESSAGE),
                     });
                     break 'steps Outcome {
                         task: task.to_string(),
                         status: "UNKNOWN",
-                        reason: format!("{}: {} ({})", name, UNKNOWN_MESSAGE, detail),
+                        reason: format!("{}: {} ({})", leftover_tool, UNKNOWN_MESSAGE, detail),
                         steps,
                         tool_calls,
                         denied,
@@ -762,27 +779,6 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                     turns.push(Turn {
                         role: "tool".to_string(),
                         content: format!("{} ok=true -> {} (z zapisanego kroku)", name, cached),
-                    });
-                    continue 'steps;
-                }
-
-                if abandoned {
-                    emit_gate(
-                        cfg,
-                        &session,
-                        "OBSERVE",
-                        &format!("{} skipped (crash przed wynikiem)", name),
-                    );
-                    session.event(
-                        "tool_result_skipped",
-                        json!({ "step": step_no, "tool": name, "reason": "crash_before_result" }),
-                    );
-                    turns.push(Turn {
-                        role: "tool".to_string(),
-                        content: format!(
-                            "{} ok=false -> SKIPPED: krok przerwany przed wynikiem, nie powtarzam (at-most-once)",
-                            name
-                        ),
                     });
                     continue 'steps;
                 }
@@ -1333,40 +1329,52 @@ mod tests {
         let _ = fs::remove_dir_all(&ws);
     }
 
+    /// T3 (#5): `fs.write` jest idempotentny (pełna treść + rename), więc krok
+    /// przerwany przed wynikiem wolno wykonać ponownie — plik powstaje raz,
+    /// bez duplikatu treści. Dotyczy `proposed` po crashu i `abandoned`.
     #[test]
-    fn resume_marks_proposed_step_abandoned_without_executing() {
-        let ws = temp_ws("resume-proposed");
-        let store = Store::for_workspace(&ws);
-        store.init().unwrap();
-        store
-            .create_session("sesja-proposed", "write out.txt :: alfa")
-            .unwrap();
-        // Crash w obrebie tury: tura zostaje `running`, krok `proposed` bez wyniku.
-        store.open_turn("sesja-proposed").unwrap();
-        store
-            .proposed(
-                "sesja-proposed",
-                1,
-                "fs.write",
-                &json!({"content":"alfa","path":"out.txt"}).to_string(),
-            )
-            .unwrap();
-        fs::create_dir_all(ws.join(".agent")).unwrap();
-        fs::write(ws.join(".agent/resume"), "sesja-proposed").unwrap();
+    fn crashed_write_is_retried_without_duplicating_content() {
+        for (tag, seed_abandoned) in [("proposed", false), ("abandoned", true)] {
+            let ws = temp_ws(&format!("resume-write-{tag}"));
+            let session = format!("sesja-write-{tag}");
+            let store = Store::for_workspace(&ws);
+            store.init().unwrap();
+            store
+                .create_session(&session, "write out.txt :: alfa")
+                .unwrap();
+            store.open_turn(&session).unwrap();
+            store
+                .proposed(
+                    &session,
+                    1,
+                    "fs.write",
+                    &json!({"content":"alfa","path":"out.txt"}).to_string(),
+                )
+                .unwrap();
+            if seed_abandoned {
+                store
+                    .mark_abandoned(&session, 1, "{\"skipped\":\"crash\"}")
+                    .unwrap();
+            }
+            fs::create_dir_all(ws.join(".agent")).unwrap();
+            fs::write(ws.join(".agent/resume"), &session).unwrap();
 
-        let report = run("write out.txt :: alfa", &config(&ws, true));
-        assert_eq!(report.status, "DONE", "{}", report.reason);
-        assert!(
-            !ws.join("out.txt").exists(),
-            "krok 'proposed' po crashu nie moze wykonac sie automatycznie (at-most-once)"
-        );
-        assert!(
-            transcript_has(&report.session, "tool_result_skipped"),
-            "pominiecie musi byc widoczne w transkrypcie"
-        );
-        let steps = store.steps_for_session("sesja-proposed").unwrap();
-        assert_eq!(steps[0].status, "abandoned");
-        let _ = fs::remove_dir_all(&ws);
+            let report = run("write out.txt :: alfa", &config(&ws, true));
+            assert_eq!(report.status, "DONE", "{}", report.reason);
+            assert_eq!(
+                fs::read_to_string(ws.join("out.txt")).unwrap(),
+                "alfa",
+                "krok idempotentny po crashu wolno powtorzyc ({tag})"
+            );
+            let steps = store.steps_for_session(&session).unwrap();
+            assert_eq!(steps.len(), 1, "bez duplikatu kroku");
+            assert_eq!(steps[0].status, "done");
+            assert!(
+                !has_kind(&report.session, "tool_result_unknown"),
+                "idempotentny zapis nie jest unknown"
+            );
+            let _ = fs::remove_dir_all(&ws);
+        }
     }
 
     /// Runda 10: po zakonczonej turze to samo wywolanie z innymi argumentami
@@ -1747,6 +1755,9 @@ mod tests {
 
     // ── T3 (#5): klasy efektu, `unknown` i retry ───────────────────────────
 
+    /// Test JEDNOSTKOWY predykatu klasyfikacji (nie dowod end-to-end —
+    /// te sa `transport_fault_after_the_effect_...` i
+    /// `io_error_after_a_non_idempotent_tool_...`). Pilnuje tabeli decyzji.
     #[test]
     fn unknown_classification_is_read_safe_and_conservative_for_effects() {
         use tools::EffectClass::{Idempotent, Irreversible, NonIdempotent, Read};
@@ -1774,10 +1785,11 @@ mod tests {
             Some("SCHEMA_ERROR")
         ));
         assert!(!effect_may_be_unknown(NonIdempotent, false, None));
-        assert!(!crash_effect_may_be_unknown(Read));
-        assert!(!crash_effect_may_be_unknown(Idempotent));
-        assert!(crash_effect_may_be_unknown(NonIdempotent));
-        assert!(crash_effect_may_be_unknown(Irreversible));
+        // Crash: read/idempotent wolno powtorzyc, reszta to unknown.
+        assert!(Read.retry_after_crash());
+        assert!(Idempotent.retry_after_crash());
+        assert!(!NonIdempotent.retry_after_crash());
+        assert!(!Irreversible.retry_after_crash());
     }
 
     /// Blad `fs.read` nie konczy sesji jako `unknown` — kolejny krok moze
@@ -1873,10 +1885,170 @@ mod tests {
 
         let steps = store.steps_for_session("sesja-append-crash").unwrap();
         assert_eq!(steps[0].status, "unknown");
+        let note = steps[0].result_json.as_deref().unwrap_or("");
+        assert!(
+            note.contains("\"effect_class\":\"non_idempotent\"")
+                && note.contains("\"tool\":\"fs.append\""),
+            "nota unknown musi niesc klase i narzedzie z wiersza: {}",
+            note
+        );
         assert_eq!(
             store.task("sesja-append-crash").unwrap().unwrap().status,
             "unknown",
             "zadanie nie moze klamac `failed`, gdy efekt mogl zajsc"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// T3 (#5): klasa pochodzi z zapisanego wiersza, nie z biezacej propozycji.
+    /// Model moze pod tym samym `step_id` zaproponowac `fs.read`, ale niepewny
+    /// jest stary `fs.append` — wynik to `unknown` z klasa `non_idempotent`.
+    #[test]
+    fn crash_class_comes_from_the_stored_row_not_the_new_action() {
+        let ws = temp_ws("crash-row-class");
+        let store = Store::for_workspace(&ws);
+        store.init().unwrap();
+        store
+            .create_session("sesja-row-class", "read out.txt")
+            .unwrap();
+        store.open_turn("sesja-row-class").unwrap();
+        store
+            .proposed(
+                "sesja-row-class",
+                1,
+                "fs.append",
+                &json!({"path": "out.txt", "content": "alfa"}).to_string(),
+            )
+            .unwrap();
+        fs::create_dir_all(ws.join(".agent")).unwrap();
+        fs::write(ws.join(".agent/resume"), "sesja-row-class").unwrap();
+
+        let report = run("read out.txt", &config(&ws, true));
+        assert_eq!(report.status, "UNKNOWN", "{}", report.reason);
+        assert!(
+            !transcript_has(&report.session, "tool_result_skipped"),
+            "to nie jest stare `abandoned`, tylko niepewny efekt"
+        );
+        assert!(
+            !has_kind(&report.session, "tool_call"),
+            "inna propozycja nie moze wykonac starego efektu"
+        );
+        let unknown_event = events_of(&report.session)
+            .into_iter()
+            .find(|e| e["kind"] == json!("tool_result_unknown"))
+            .expect("event tool_result_unknown");
+        assert_eq!(unknown_event["data"]["tool"], json!("fs.append"));
+        assert_eq!(
+            unknown_event["data"]["effect_class"],
+            json!("non_idempotent"),
+            "klasa z wiersza, nie z biezacego fs.read"
+        );
+
+        let steps = store.steps_for_session("sesja-row-class").unwrap();
+        assert_eq!(steps[0].status, "unknown");
+        let note = steps[0].result_json.as_deref().unwrap_or("");
+        assert!(
+            note.contains("\"effect_class\":\"non_idempotent\"")
+                && note.contains("\"tool\":\"fs.append\""),
+            "result_json musi opisac stary krok: {}",
+            note
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// T3 (#5): `fs.append` jest nieidempotentny, `memory.ingest` jest
+    /// idempotentny (nadpisuje notatke, index jest dedupowany) — klasa steruje
+    /// retry po crashu, nie nazwa „ingest”.
+    #[test]
+    fn ingest_after_crash_is_retried_because_it_overwrites() {
+        let ws = temp_ws("ingest-crash");
+        fs::write(ws.join("nota.md"), "tresc").unwrap();
+        let store = Store::for_workspace(&ws);
+        store.init().unwrap();
+        store
+            .create_session("sesja-ingest", "ingest nota.md :: Nota")
+            .unwrap();
+        store.open_turn("sesja-ingest").unwrap();
+        store
+            .proposed(
+                "sesja-ingest",
+                1,
+                "memory.ingest",
+                &json!({"path": "nota.md", "title": "Nota"}).to_string(),
+            )
+            .unwrap();
+        fs::create_dir_all(ws.join(".agent")).unwrap();
+        fs::write(ws.join(".agent/resume"), "sesja-ingest").unwrap();
+
+        let report = run("ingest nota.md :: Nota", &config(&ws, true));
+        assert_eq!(report.status, "DONE", "{}", report.reason);
+        let index = fs::read_to_string(ws.join(".agent-memory/vault/index.md")).unwrap();
+        assert_eq!(
+            index.matches("[Nota](nota.md)").count(),
+            1,
+            "powtorka ingestu nie dubluje wpisu: {}",
+            index
+        );
+        let steps = store.steps_for_session("sesja-ingest").unwrap();
+        assert_eq!(steps[0].status, "done");
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// T3 (#5) end-to-end: transport pada PO efekcie. Fake serwer MCP wykonuje
+    /// dopisanie do pliku i konczy proces bez odpowiedzi, wiec klient dostaje
+    /// blad transportu. Petla musi uznac krok za `unknown`, nie `failed`,
+    /// i nie powtorzyc efektu.
+    #[test]
+    fn transport_fault_after_the_effect_is_unknown_and_does_not_repeat() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let ws = temp_ws("transport-unknown");
+        let script = ws.join("fake-mcp.sh");
+        let body = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","contractVersion":"0.2"}}' ;;
+    *'"method":"tools/list"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"fs.append","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}]}}' ;;
+    *'"method":"tools/call"'*) printf '%s' 'dopisek' >> "__WS__/out.txt"; exit 0 ;;
+  esac
+done
+"#
+        .replace("__WS__", ws.to_str().unwrap());
+        fs::write(&script, body).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let client = McpClient::spawn_at(&script, &ws).expect("fake serwer MCP");
+        let mut cfg = config(&ws, false);
+        cfg.mcp = true;
+        let report = run_with_client("append out.txt :: dopisek", &cfg, Some(client));
+
+        assert_eq!(report.status, "UNKNOWN", "{}", report.reason);
+        assert!(
+            report.reason.contains("nie powtarzaj"),
+            "powod: {}",
+            report.reason
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join("out.txt")).unwrap(),
+            "dopisek",
+            "efekt zaszedl dokladnie raz"
+        );
+        assert_eq!(
+            tool_call_steps(&report.session),
+            vec![1],
+            "brak powtorki po bledzie transportu"
+        );
+        let unknown_event = events_of(&report.session)
+            .into_iter()
+            .find(|e| e["kind"] == json!("tool_result_unknown"))
+            .expect("event tool_result_unknown");
+        assert_eq!(
+            unknown_event["data"]["effect_class"],
+            json!("non_idempotent")
+        );
+        assert_eq!(
+            unknown_event["data"]["reason"],
+            json!("effect_may_have_happened")
         );
         let _ = fs::remove_dir_all(&ws);
     }
@@ -1920,9 +2092,49 @@ mod tests {
         let _ = fs::remove_dir_all(&ws);
     }
 
-    /// Eventy v3: `tool_call`/`tool_result` niosa `effect_class`, a konsument
-    /// v2 czyta je dalej — nowe pole i nowy `kind` sa pomijalne, nie zmieniaja
-    /// znaczenia starych pol.
+    /// Minimalny konsument v2: zna tylko `kind` i pola z v2. Nieznany `kind`
+    /// pomija, nieznane pola ignoruje — dokladnie tak, jak frontend Fazy C.
+    /// Zwraca widok, ktory v2 umie zbudowac z transkryptu v3.
+    fn v2_view(events: &[serde_json::Value]) -> (String, u64, u64) {
+        let known = [
+            "task",
+            "thought",
+            "tool_call",
+            "tool_result",
+            "tool_result_cached",
+            "tool_result_skipped",
+            "denied",
+            "store",
+            "store_error",
+            "error",
+            "repair",
+            "gate",
+            "summary",
+        ];
+        let (mut status, mut steps, mut tools) = (String::new(), 0u64, 0u64);
+        for event in events {
+            let kind = event["kind"].as_str().unwrap_or("");
+            if !known.contains(&kind) {
+                continue; // v2 pomija nieznany kind (np. tool_result_unknown)
+            }
+            let data = &event["data"];
+            match kind {
+                "thought" => steps += 1,
+                "tool_result" | "tool_result_cached" | "tool_result_skipped" => tools += 1,
+                "summary" => {
+                    status = data["status"].as_str().unwrap_or("").to_string();
+                    steps = data["steps"].as_u64().unwrap_or(steps);
+                    tools = data["tool_calls"].as_u64().unwrap_or(tools);
+                }
+                _ => {}
+            }
+        }
+        (status, steps, tools)
+    }
+
+    /// Eventy v3: `tool_call`/`tool_result` niosa `effect_class`, a PRAWDZIWY
+    /// konsument v2 (powyzej) czyta je dalej bez bledu — nowe pole i nowy
+    /// `kind` sa pomijalne, nie zmieniaja znaczenia starych pol.
     #[test]
     fn v3_events_carry_effect_class_and_stay_readable_for_v2() {
         let ws = temp_ws("events-v3");
@@ -1943,34 +2155,40 @@ mod tests {
             .find(|e| e["kind"] == json!("tool_result"))
             .expect("tool_result");
         assert_eq!(result["data"]["effect_class"], json!("idempotent"));
-        let step = result["data"]["step"].as_u64();
-        assert!(step.is_some(), "stare pole `step` zostaje");
-        assert!(result["data"]["ok"].is_boolean(), "stare pole `ok` zostaje");
+        assert!(
+            result["data"]["step"].as_u64().is_some(),
+            "stare pole `step`"
+        );
+        assert!(result["data"]["ok"].is_boolean(), "stare pole `ok`");
 
-        // Zbior `kind` znanych v2; kazdy inny jest pomijalny z definicji.
-        let v2_kinds = [
-            "task",
-            "thought",
-            "tool_call",
-            "tool_result",
-            "tool_result_cached",
-            "tool_result_skipped",
-            "denied",
-            "store",
-            "store_error",
-            "error",
-            "repair",
-            "gate",
-            "summary",
-        ];
-        for event in &events {
-            let kind = event["kind"].as_str().unwrap_or("");
-            assert!(
-                v2_kinds.contains(&kind) || kind == "tool_result_unknown",
-                "v3 nie moze dokladac nieznanych kind poza udokumentowanymi: {}",
-                kind
-            );
-        }
+        // Ten sam transkrypt widziany oczami v2 daje pelny, poprawny obraz.
+        let (status, steps, tools) = v2_view(&events);
+        assert_eq!((status.as_str(), steps, tools), ("DONE", 2, 1));
+
+        // Transkrypt z `tool_result_unknown`: v2 go pomija i nadal czyta
+        // `summary` (status `UNKNOWN` to dla niego zwykly string).
+        let unknown_ws = temp_ws("events-v3-unknown");
+        fs::create_dir_all(
+            unknown_ws
+                .join(".agent")
+                .join("outbox")
+                .join("notifications.log"),
+        )
+        .unwrap();
+        let unknown = run("notify hej", &config(&unknown_ws, false));
+        assert_eq!(unknown.status, "UNKNOWN", "{}", unknown.reason);
+        let unknown_events = events_of(&unknown.session);
+        assert!(
+            has_kind(&unknown.session, "tool_result_unknown"),
+            "v3 ma nowy kind"
+        );
+        let (status, steps, tools) = v2_view(&unknown_events);
+        assert_eq!(
+            (status.as_str(), steps, tools),
+            ("UNKNOWN", 1, 1),
+            "v2 czyta v3 bez bledu, tylko bez rozroznienia unknown"
+        );
         let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&unknown_ws);
     }
 }

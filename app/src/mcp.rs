@@ -210,6 +210,10 @@ fn call_tool(params: &Value, workspace: &Path, stateless: bool) -> Value {
 
 /// Sciezka z wlasnym stanem perimetru (stary rdzen): bramka `proposed`/`done`
 /// w `.agent/state.db`, potem efekt i zapis wyniku.
+///
+/// T3 (#5): klasa efektu pochodzi z ZAPISANEGO wiersza (`row.tool`). Krok
+/// `read`/`idempotent` przerwany przed wynikiem wolno wykonac ponownie;
+/// `non_idempotent`/`irreversible` konczy sie wynikiem `UNKNOWN`, bez efektu.
 fn stateful_call(
     name: &str,
     args: &Value,
@@ -217,8 +221,8 @@ fn stateful_call(
     session_id: &str,
     step: u64,
 ) -> tools::ToolResult {
-    // F3: retry po tym samym `step_id` nie moze wykonac efektu drugi raz.
-    // Ten sam gate co w petli agenta, na tej samej bazie `.agent/state.db`.
+    // F3: retry po tym samym `step_id` nie moze wykonac efektu drugi raz
+    // (poza klasami bezpiecznymi — patrz nizej).
     let store = crate::store::Store::for_workspace(workspace);
     let gate = store.init().and_then(|_| {
         store.create_session(session_id, "mcp")?;
@@ -246,14 +250,51 @@ fn stateful_call(
             }
         }
         Ok(Some(row)) if row.status == "proposed" || row.status == "abandoned" => {
-            let note = json!({ "skipped": "crash_before_result" }).to_string();
-            if row.status == "proposed" {
-                let _ = store.mark_abandoned(session_id, step, &note);
+            let class = tools::effect_class(&row.tool);
+            let same = row.tool == name && row.args_json == args_json;
+            if class.retry_after_crash() {
+                if !same {
+                    tools::ToolResult::error(
+                        "DENIED",
+                        format!(
+                            "step_id {} jest juz uzyty z innymi argumentami (tool={})",
+                            step, row.tool
+                        ),
+                    )
+                } else if row.status == "abandoned" {
+                    match store.reopen(session_id, step) {
+                        Ok(()) => run_and_persist(&store, name, args, workspace, session_id, step),
+                        Err(e) => tools::ToolResult::error(
+                            "IO_ERROR",
+                            format!("nie mozna otworzyc kroku do powtorki: {}", e),
+                        ),
+                    }
+                } else {
+                    // `proposed`: wiersz juz istnieje, efekt wolno wykonac.
+                    run_and_persist(&store, name, args, workspace, session_id, step)
+                }
+            } else {
+                // At-most-once: efekt mogl zajsc, wiec `UNKNOWN`, nie `SKIPPED`
+                // (SKIPPED sugerowaloby, ze nic sie nie stalo).
+                let note = json!({
+                    "reason": "crash_before_result",
+                    "effect_class": class.as_str(),
+                    "tool": row.tool,
+                })
+                .to_string();
+                if row.status == "proposed" {
+                    let _ = store.mark_unknown(session_id, step, &note);
+                }
+                tools::ToolResult::error(
+                    "UNKNOWN",
+                    format!(
+                        "krok {} przerwany przed wynikiem ({}) — {}",
+                        step,
+                        class.as_str(),
+                        tools::UNKNOWN_MESSAGE
+                    ),
+                )
             }
-            tools::ToolResult::error(
-                "SKIPPED",
-                "krok przerwany przed wynikiem — nie powtarzam (at-most-once)",
-            )
         }
         Ok(Some(row)) => tools::ToolResult::error(
             "DENIED",
@@ -275,28 +316,40 @@ fn stateful_call(
                     format!("nie zapisano kroku proposed, efekt nie wykonany: {}", e),
                 )
             } else {
-                let r = tools::call(name, args, workspace);
-                let result_json = json!({
-                    "ok": r.ok,
-                    "code": r.code,
-                    "bytes": r.bytes,
-                    "output": r.output,
-                })
-                .to_string();
-                let persisted = if name == "notify.send" && r.ok {
-                    store.complete_with_outbox(session_id, step, &result_json, &args_json)
-                } else {
-                    store.complete(session_id, step, &result_json)
-                };
-                match persisted {
-                    Ok(()) => r,
-                    Err(e) => tools::ToolResult::error(
-                        "IO_ERROR",
-                        format!("efekt wykonany, ale wynik niezapisany (unknown): {}", e),
-                    ),
-                }
+                run_and_persist(&store, name, args, workspace, session_id, step)
             }
         }
+    }
+}
+
+/// Efekt + zapis wyniku w tej samej bramce stanu (wiersz `proposed` istnieje).
+fn run_and_persist(
+    store: &crate::store::Store,
+    name: &str,
+    args: &Value,
+    workspace: &Path,
+    session_id: &str,
+    step: u64,
+) -> tools::ToolResult {
+    let r = tools::call(name, args, workspace);
+    let result_json = json!({
+        "ok": r.ok,
+        "code": r.code,
+        "bytes": r.bytes,
+        "output": r.output,
+    })
+    .to_string();
+    let persisted = if name == "notify.send" && r.ok {
+        store.complete_with_outbox(session_id, step, &result_json, &args.to_string())
+    } else {
+        store.complete(session_id, step, &result_json)
+    };
+    match persisted {
+        Ok(()) => r,
+        Err(e) => tools::ToolResult::error(
+            "IO_ERROR",
+            format!("efekt wykonany, ale wynik niezapisany (unknown): {}", e),
+        ),
     }
 }
 
@@ -848,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_complete_reports_unknown_and_leaves_the_step_proposed() {
+    fn a_failed_complete_reports_unknown_and_idempotent_retry_is_safe() {
         let ws = temp_ws("complete-fail");
         // Unikalna sesja: `test_faults` sa globalne w procesie, a inne testy
         // uzywaja "s1" — wspolny klucz kradlby wymuszona awarie.
@@ -875,17 +928,95 @@ mod tests {
         let row = store.fetch_step(&session, 1).unwrap().unwrap();
         assert_eq!(row.status, "proposed", "wynik nie zostal zapisany");
 
-        // Retry tego samego kroku: proposed -> abandoned, zero drugiego efektu.
+        // T3: `fs.write` jest idempotentny (pelna tresc + rename), wiec retry
+        // tego samego kroku wolno wykonac — plik ma te sama tresc, bez duplikatu.
         let retry = call_tool(&call, &ws, false);
-        assert_eq!(retry["isError"], json!(true), "{}", retry);
+        assert_eq!(retry["isError"], json!(false), "{}", retry);
+        assert_eq!(
+            fs::read_to_string(ws.join("x.txt")).unwrap(),
+            "efekt",
+            "idempotentna powtorka nie dubluje tresci"
+        );
+        let row = store.fetch_step(&session, 1).unwrap().unwrap();
+        assert_eq!(row.status, "done");
+        assert!(row.result_json.is_some());
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// T3: `fs.append` po crashu (wiersz `proposed`) to `UNKNOWN`, nie
+    /// `SKIPPED` — efekt mogl zajsc, wiec nie ma wykonania ani drugiego wpisu.
+    #[test]
+    fn proposed_append_reports_unknown_and_does_not_run() {
+        let ws = temp_ws("append-proposed");
+        let store = crate::store::Store::for_workspace(&ws);
+        store.init().unwrap();
+        store.create_session("s-append", "mcp").unwrap();
+        store
+            .proposed(
+                "s-append",
+                1,
+                "fs.append",
+                &json!({"path":"out.txt","content":"alfa"}).to_string(),
+            )
+            .unwrap();
+
+        let mut call = params("alfa");
+        call["name"] = json!("fs.append");
+        call["arguments"] = json!({"path":"out.txt","content":"alfa"});
+        call["session_id"] = json!("s-append");
+        let result = call_tool(&call, &ws, false);
+        assert_eq!(result["isError"], json!(true), "{}", result);
+        assert_eq!(
+            result["structuredContent"]["error"],
+            json!("UNKNOWN"),
+            "to nie jest SKIPPED: {}",
+            result
+        );
         assert!(
-            retry["structuredContent"]["message"]
+            result["structuredContent"]["message"]
                 .as_str()
                 .unwrap_or("")
-                .contains("at-most-once"),
+                .contains("nie powtarzaj"),
             "{}",
-            retry
+            result
         );
+        assert!(
+            !ws.join("out.txt").exists(),
+            "nieidempotentny efekt nie moze sie wykonac po crashu"
+        );
+        let row = store.fetch_step("s-append", 1).unwrap().unwrap();
+        assert_eq!(row.status, "unknown");
+        assert!(row.result_json.unwrap().contains("non_idempotent"));
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// T3: `abandoned` + klasa `read` (stare wiersze) wraca do `proposed`
+    /// przez `reopen` i wykonuje sie ponownie — odczyt nie ma efektu.
+    #[test]
+    fn abandoned_read_is_reopened_and_executed() {
+        let ws = temp_ws("read-abandoned");
+        fs::write(ws.join("a.txt"), "tresc").unwrap();
+        let store = crate::store::Store::for_workspace(&ws);
+        store.init().unwrap();
+        store.create_session("s-read", "mcp").unwrap();
+        store
+            .proposed("s-read", 1, "fs.read", &json!({"path":"a.txt"}).to_string())
+            .unwrap();
+        store.mark_abandoned("s-read", 1, "{}").unwrap();
+
+        let mut call = params("x");
+        call["name"] = json!("fs.read");
+        call["arguments"] = json!({"path":"a.txt"});
+        call["session_id"] = json!("s-read");
+        let result = call_tool(&call, &ws, false);
+        assert_eq!(result["isError"], json!(false), "{}", result);
+        assert_eq!(
+            result["structuredContent"]["content"],
+            json!("tresc"),
+            "odczyt dziala po reopen"
+        );
+        let row = store.fetch_step("s-read", 1).unwrap().unwrap();
+        assert_eq!(row.status, "done");
         let _ = fs::remove_dir_all(&ws);
     }
 
@@ -1375,14 +1506,40 @@ mod tests {
             "narzedzie musi wykonac efekt"
         );
         assert!(
-            !ws.join(".agent").exists(),
-            "stateless nie moze utworzyc .agent (ani state.db, ani sessions)"
+            !ws.join(".agent").join("state.db").exists(),
+            "stateless nie moze utworzyc .agent/state.db ani zadnych wierszy"
+        );
+
+        // Notify pisze outbox (to efekt narzedzia), ale nadal zero store:
+        // `.agent` moze powstac, `state.db` nie.
+        let out = call_tool(
+            &json!({
+                "name": "notify.send",
+                "arguments": { "message": "hej" },
+                "task_id": "t1",
+                "session_id": "s1",
+                "step_id": 2
+            }),
+            &ws,
+            true,
+        );
+        assert_eq!(out["isError"], json!(false), "{}", out);
+        assert!(
+            ws.join(".agent")
+                .join("outbox")
+                .join("notifications.log")
+                .exists(),
+            "outbox to efekt narzedzia, nie stan perimetru"
+        );
+        assert!(
+            !ws.join(".agent").join("state.db").exists(),
+            "nawet po notify nie ma bazy stanu"
         );
         let _ = fs::remove_dir_all(&ws);
     }
 
     /// Stateless nadal odrzuca zla koperty i zle argumenty — bez efektu
-    /// i bez sladu w stanie.
+    /// i bez bazy stanu.
     #[test]
     fn stateless_still_validates_the_envelope_and_the_schema() {
         let ws = temp_ws("stateless-validate");
@@ -1428,7 +1585,7 @@ mod tests {
         let out = call_tool(&unknown, &ws, true);
         assert_eq!(out["isError"], json!(true), "{}", out);
         assert!(
-            !ws.join(".agent").exists(),
+            !ws.join(".agent").join("state.db").exists(),
             "odrzucone wywolania nie moga tworzyc stanu"
         );
         let _ = fs::remove_dir_all(&ws);
@@ -1449,7 +1606,7 @@ mod tests {
             "drugi",
             "stateless wykonuje kazde wywolanie; dedup nalezy do hosta"
         );
-        assert!(!ws.join(".agent").exists());
+        assert!(!ws.join(".agent").join("state.db").exists());
         let _ = fs::remove_dir_all(&ws);
     }
 

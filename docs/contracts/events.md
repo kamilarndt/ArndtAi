@@ -63,7 +63,7 @@ przyszłego hosta. Mapowanie (`app/src/tools.rs::effect_class`):
 | `skill.load` | `read` | wolno — tylko odczyt `SKILL.md` |
 | `fs.write` | `idempotent` | pełna treść + atomowy `rename`; powtórka daje ten sam stan |
 | `fs.append` | `non_idempotent` | nie — powtórka dopisuje tekst drugi raz |
-| `memory.ingest` | `non_idempotent` | nie — powtórka dopisuje wpis w `index.md` |
+| `memory.ingest` | `idempotent` | notatka jest nadpisywana, wpis w `index.md` dedupowany |
 | `notify.send` | `non_idempotent` | nie — powtórka wysyła powiadomienie drugi raz |
 | nazwa spoza listy | `irreversible` | nie — bezpieczna klasa domyślna |
 
@@ -71,6 +71,18 @@ przyszłego hosta. Mapowanie (`app/src/tools.rs::effect_class`):
 innej niż `read`, po którym przyszedł błąd transportu albo `IO_ERROR`, kończy
 się `unknown` i nie jest powtarzany; dla `read` ten sam błąd to zwykły
 `failed`, a kolejna próba jest dozwolona.
+
+Niepewność bywa też **przed** efektem: `Rpc`, `Transport` i `InvalidJson`
+oznaczają, że nie wiemy, czy serwer zdążył wykonać narzędzie. Dla klasy innej
+niż `read` taki krok również dostaje `unknown` — świadomie akceptujemy koszt
+„nie powtarzamy czegoś, co może się nie stać” zamiast ryzyka duplikatu.
+Jawne odmowy (`DENIED`, `SCHEMA_ERROR`, `NOT_FOUND`) to `failed` bez efektu.
+
+Wyjątek `cfg.mcp` (stary rdzeń przez perimetr, TUI): kroki `steps` pisze
+serwer MCP, a rdzeń nie zapisuje `unknown` do cudzych wierszy. Raport zadania
+i eventy (`tool_result_unknown`, `summary.status = UNKNOWN`) mówią prawdę, ale
+wiersz kroku zostaje po stronie serwera — to osobny ticket (docelowo
+`--stateless` i jeden writer).
 
 `stage` w `gate`: `RECEIVED`, `PLANNING`, `STEP_PROPOSED`, `SCOPE_CHECK`,
 `POLICY_CHECK`, `EXECUTING`, `OBSERVE`, `STOP_CHECK`. Kolejność w pliku jest
@@ -92,9 +104,9 @@ Eventy to log; stan odtwarzalny jest w tabelach. Kontrakt między nimi:
 Reguły:
 
 1. `proposed` przed efektem ubocznym, `done` + `result_json` po nim — jedna transakcja z outboxem, gdy narzędziem jest `notify.send`.
-2. Wznowienie: `done` → wynik z `result_json`, zero wykonania. `proposed` → `abandoned`, zero wykonania (at-most-once); wyjątek dla klas `non_idempotent`/`irreversible` opisuje reguła 4.
+2. Wznowienie: `done` → wynik z `result_json`, zero wykonania. `proposed`/`abandoned` + klasa `read`/`idempotent` → krok wolno wykonać ponownie (at-least-once; `abandoned` wraca przez `reopen` do `proposed`). `proposed`/`abandoned` + klasa `non_idempotent`/`irreversible` → `unknown`, zero wykonania (at-most-once, reguła 4).
 3. `complete` przyjmuje wyłącznie krok `proposed`; nie wskrzesza `abandoned`/`unknown` i nie nadpisuje zapisanego wyniku.
-4. `unknown` (v3) powstaje wyłącznie z `proposed` i znaczy „efekt mógł zajść”: krok nie jest powtarzany, a zadanie kończy się `UNKNOWN`. Dla klasy `non_idempotent`/`irreversible` krok `proposed` po crashu zamyka się jako `unknown` (nie `abandoned`); `read`/`idempotent` zostają przy `abandoned`.
+4. `unknown` (v3) powstaje wyłącznie z `proposed` i znaczy „efekt mógł zajść”: krok nie jest powtarzany, a zadanie kończy się `UNKNOWN`. Klasę bierze się z **zapisanego wiersza** (`row.tool`), nie z bieżącej propozycji modelu — nawet gdy model pod tym samym `step_id` proponuje inne narzędzie.
 5. Jeden proces pisze (`PRAGMA journal_mode=WAL`, `busy_timeout=5000`); serwer MCP czyta i dopisuje własne kroki, ale nigdy nie dotyka cudzych wierszy.
 6. Perimetr z `--stateless` (T3, ADR-006) nie czyta i nie pisze tej bazy: waliduje kopertę i schematy, wykonuje narzędzia, zostawia `sessions`/`steps` jedynemu writerowi (hostowi). Domyślnie flaga jest wyłączona — stary rdzeń bez zmian.
 

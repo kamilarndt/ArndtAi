@@ -29,8 +29,8 @@ i T3b (`--stateless`, koniec `#core`); zostaje T8 (TUI jako klient hosta).
 - **T2 walking skeleton (2026-11-28):** `host/` w Pythonie (stdlib): klient MCP,
   SQLite `proposed/done/abandoned`, `unknown` po efekcie zamiast `failed`,
   strażnik `complete` (`AND status='proposed'`), SIGKILL bez duplikatu.
-  31 testów Pythona w `make verify` (0,7 s); start max 4,95 ms, p99 przez stdio
-  3,68 ms.
+  31 testów Pythona w `make verify` (0,7 s; stan T2 — dziś 120, G47); start
+  max 4,95 ms, p99 przez stdio 3,68 ms.
 - **T3b — koniec `#core` (2026-11-28):** host spawnuje perimetr z
   `--stateless` i woła go z tym samym `session_id` (bez sufiksu). Jeden krok =
   jeden wiersz `steps`, jedna sesja `task=<zadanie>`, zero fantomowych sesji
@@ -38,7 +38,10 @@ i T3b (`--stateless`, koniec `#core`); zostaje T8 (TUI jako klient hosta).
   1:1 z `app/src/tools.rs` (`memory.ingest` = `idempotent`, `notify.send` =
   `non_idempotent`), a polityka retry po crashu jest wspólna
   (`read`/`idempotent` wolno powtórzyć; `non_idempotent`/`irreversible` →
-  `UNKNOWN`, exit 3). Testy hosta: **117** (G47).
+  `UNKNOWN`, exit 3). Retry to polityka biblioteczna dla wywołującego, który
+  zachowa sesję i plan; `--resume` raportuje `UNKNOWN` bez powtórki.
+  Wymagany perimetr 0.3+ (`--stateless`); starsza binarka kończy start
+  czytelnym błędem. Testy hosta: **120** (G47).
 
 ## Co działa (z dowodem)
 
@@ -58,7 +61,7 @@ i T3b (`--stateless`, koniec `#core`); zostaje T8 (TUI jako klient hosta).
 | zrzut `--screenshot` | dwa testy w `app/tests/cli.rs` (PNG 960×608, rozmiar `83x38`, brak ścieżki → exit 2) — dodane przez CA w rundzie 19 |
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
-| kontrakty | `mcp.md` v0.2 i `CONTRACT_VERSION = 0.2` (T1), `events.md` v2 (+`repair`, tabele M1) |
+| kontrakty | `mcp.md` v0.3 i `CONTRACT_VERSION = "0.3"` (T3), `events.md` v2 (+`repair`, tabele M1) |
 | bramki | `GATES.md` G1–G47 z hashami |
 
 ## Co pozostaje (M1)
@@ -218,6 +221,6 @@ nazwa→`inputSchema`; `call` odrzuca nieznane narzędzie oraz argumenty
 niezgodne ze schematem kodem `SCHEMA_ERROR`, zanim wyśle `tools/call`.
 Perimetr bez schematów nie startuje — to świadome fail-closed: awaria
 `tools/list` (albo pusty/brakujący schemat) kończy run statusem
-`FAILED_ERROR`, bez żadnego efektu. Kontrakt v0.2; negocjacja wersji:
+`FAILED_ERROR`, bez żadnego efektu. Kontrakt v0.3 (T3); negocjacja wersji:
 ten sam major i minor serwera ≤ minor klienta (serwer 0.1 akceptowany,
 1.0 odrzucany).

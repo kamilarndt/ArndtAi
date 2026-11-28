@@ -7,10 +7,11 @@ stanu — dzięki temu widać dokładnie, co było zapisane w chwili wywołania.
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
-from util import BIN, WorkspaceCase, host_env, require_binary, run_host
+from util import BIN, REPO, WorkspaceCase, host_env, require_binary, run_host
 
 from ardntai_py import loop as loop_mod
 from ardntai_py import store as store_mod
@@ -44,6 +45,24 @@ TOOLS = {
             "additionalProperties": False,
         },
     },
+    "memory.ingest": {
+        "description": "ingest",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "title": {"type": "string"}},
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    "notify.send": {
+        "description": "notify",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"channel": {"type": "string"}, "message": {"type": "string"}},
+            "required": ["message"],
+            "additionalProperties": False,
+        },
+    },
 }
 
 
@@ -66,6 +85,10 @@ class FakeClient:
             self.callback(name, args, session_id, step_id)
         if name == "fs.read":
             return ToolResult(ok=True, output={"content": "x", "size": 1}, bytes=1)
+        if name == "memory.ingest":
+            return ToolResult(ok=True, output={"saved": ".agent-memory/vault/nota.md"}, bytes=4)
+        if name == "notify.send":
+            return ToolResult(ok=True, output={"status": "queued"}, bytes=0)
         (self.workspace / args["path"]).write_text(args["content"], encoding="utf-8")
         return ToolResult(
             ok=True, output={"bytes_written": len(args["content"].encode())},
@@ -104,6 +127,28 @@ class EffectClassTest(unittest.TestCase):
                 "notify.send": "non_idempotent",
             },
         )
+
+    def test_classes_are_parsed_from_the_rust_source(self) -> None:
+        # Parity nie jest deklaracją: test czyta match z `app/src/tools.rs`.
+        source = (REPO / "app" / "src" / "tools.rs").read_text(encoding="utf-8")
+        marker = "pub fn effect_class(name: &str) -> EffectClass {"
+        body = source[source.index(marker) :]
+        body = body[: body.index("\n}")]
+        variants = {
+            "Read": "read",
+            "Idempotent": "idempotent",
+            "NonIdempotent": "non_idempotent",
+            "Irreversible": "irreversible",
+        }
+        parsed: dict[str, str] = {}
+        for line in body.splitlines():
+            if "=>" not in line or "_ =>" in line:
+                continue
+            variant = re.search(r"=>\s*EffectClass::(\w+)", line)
+            self.assertIsNotNone(variant, line)
+            for tool in re.findall(r'"([^"]+)"', line):
+                parsed[tool] = variants[variant.group(1)]
+        self.assertEqual(parsed, loop_mod.EFFECT_CLASS)
 
     def test_retry_policy_matches_rust(self) -> None:
         # `retry_after_crash`: Read | Idempotent; reszta at-most-once.
@@ -256,6 +301,39 @@ class GateTest(WorkspaceCase):
         self.assertEqual(len(client.calls), 1, "idempotent wolno powtórzyć")
         self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "a")
         self.assertEqual([r[3] for r in self.steps("s-test")], ["done"])
+
+    def test_crash_policy_for_memory_ingest_and_notify_send(self) -> None:
+        # Idempotent (memory.ingest) wolno powtórzyć bez duplikatu;
+        # non_idempotent (notify.send) kończy się UNKNOWN bez wywołania.
+        cases = [
+            ("memory.ingest", {"path": "nota.md", "title": "Nota"}, loop_mod.DONE, 1),
+            ("notify.send", {"message": "hej"}, loop_mod.UNKNOWN, 0),
+        ]
+        for tool, args, expected_status, expected_calls in cases:
+            with self.subTest(tool=tool):
+                ws = self.ws / tool.replace(".", "-")
+                ws.mkdir()
+                store = store_mod.Store.for_workspace(ws)
+                store.init()
+                store.create_session("s-test", "test")
+                store.create_task("s-test", "s-test", "test", "running")
+                store.proposed("s-test", 1, tool, json.dumps(args, sort_keys=True))
+                store.mark_abandoned("s-test", 1, store_mod.crash_note())
+
+                client = FakeClient(ws)
+                outcome = loop_mod.run_task(
+                    "test",
+                    ws,
+                    client=client,
+                    plan=[loop_mod.Action(tool, args)],
+                    session_id="s-test",
+                    out=lambda line: None,
+                )
+                self.assertEqual(outcome.status, expected_status)
+                self.assertEqual(outcome.steps[0].effect_class, loop_mod.EFFECT_CLASS[tool])
+                self.assertEqual(len(client.calls), expected_calls)
+                rows = self.steps_in(ws, "s-test")
+                self.assertEqual([r[3] for r in rows], ["done"] if expected_calls else ["abandoned"])
 
     def test_proposed_with_other_arguments_is_a_client_error(self) -> None:
         store = store_mod.Store.for_workspace(self.ws)

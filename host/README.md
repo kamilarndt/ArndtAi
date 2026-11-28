@@ -29,6 +29,10 @@ Landlock, a host tylko go woła i pilnuje stanu.
 ## Wymagania i uruchomienie
 
 - Python ≥ 3.11, **tylko stdlib** (bez pip, bez venv).
+- **Perimetr 0.3+ (T3)**: host spawnuje `ardntai mcp --stateless` i wymaga
+  binarki, która zna tę flagę. Starszy perimetr 0.1/0.2 odrzuca argument;
+  start kończy się wtedy czytelnym `McpTransport` („host wymaga perimetru
+  0.3+”), a nie cichym błędem.
 - Zbudowany trust core w tym worktree:
 
 ```sh
@@ -83,11 +87,16 @@ bez `::` to błąd planu **przed** jakimkolwiek efektem (kod 2).
 
 `.agent/state.db` (SQLite, WAL, `busy_timeout=5000`) z tabelami `sessions`,
 `steps`, `tasks` o tym samym kształcie co w Rust. Host jest jedynym writerem
-sesji i zadań; `steps` to jedyna tabela, do której (jeszcze) pisze też
-perimetr — patrz „Znana dewiacja".
+sesji, zadań i `steps`; perimetr z `--stateless` nie dotyka bazy.
 
-- Krok `proposed` po crashu → `mark_abandoned` + raport **`UNKNOWN`** („efekt
-  mógł zajść”), nigdy `FAILED` i nigdy powtórzenie efektu.
+- Krok `proposed` po crashu dziedziczy politykę z klasy efektu
+  (`app/src/tools.rs`): `read`/`idempotent` → raport **`retryable`** (wiersz
+  `abandoned`; wywołujący, który zachowa sesję i plan, może otworzyć krok
+  przez `store.reopen` i powtórzyć bez duplikatu); `non_idempotent`/
+  `irreversible` → **`UNKNOWN`** („efekt mógł zajść”), bez powtórki.
+- `--resume` **nie powtarza** niczego: zamyka przerwany wiersz przed pętlą
+  i raportuje `UNKNOWN` (kod 3). Retry nie jest obietnicą CLI — to polityka
+  biblioteki dla wywołującego, który sam zachowa sesję i plan.
 - Gdy perimetr po efekcie zgłasza „efekt wykonany, ale wynik niezapisany
   (unknown)”, albo transport padnie (TIMEOUT / błąd JSON-RPC / zerwane stdio)
   w środku wywołania efektu innego niż `read`: kroku **nie** zamyka się jako
@@ -96,9 +105,10 @@ perimetr — patrz „Znana dewiacja".
 - `complete` ma strażnik `status='proposed'`: nie wskrzesi `abandoned` i nie
   nadpisze zapisanego wyniku (drugi zapis = błąd, nie ciche kłamstwo).
 - Każde uruchomienie najpierw odzyskuje zadania `running` z krokiem
-  `proposed`: zamyka je jako `abandoned`, wypisuje `UNKNOWN session=… step=…`
-  i dopiero potem robi nowe zadanie. `--resume` raportuje sesję z
-  `.agent/resume` bez wykonywania czegokolwiek (kod 3).
+  `proposed`: zamyka je jako `abandoned` i wypisuje `RETRYABLE session=…`
+  (klasy bezpieczne) albo `UNKNOWN session=…` (reszta), a dopiero potem robi
+  nowe zadanie. `--resume` raportuje sesję z `.agent/resume` bez
+  wykonywania czegokolwiek (kod 3).
 - Wynik `done` jest zapisywany razem z `ok`, `code`, `bytes` i `output`;
   powtórka tego samego kroku w tej samej sesji to replay z stanu, nie efekt.
 
@@ -220,7 +230,10 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
 
 - end-to-end `write` + `read` → `DONE`, plik, wiersze `done`, transkrypt;
 - SIGKILL w środku efektu (`ARNDTAI_TEST_CRASH_AFTER_EFFECT=1` — host zabija
-  siebie po efekcie, przed `done`) → restart daje `UNKNOWN`, brak duplikatu;
+  siebie po efekcie, przed `done`): `fs.append`/`notify.send` → `--resume`
+  daje `UNKNOWN`, brak duplikatu; `fs.write`/`memory.ingest` mają politykę
+  `retryable` w bibliotece (sesja + plan po stronie wywołującego), ale
+  `--resume` i tak raportuje `UNKNOWN` bez powtórki;
 - błąd zapisu `proposed` (m.in. baza read-only) → efekt nie wykonany;
 - `SCHEMA_ERROR` / `DENIED` bez wywołania perimetru;
 - bramka kolejności: atrapa klienta sprawdza, że w chwili `tools/call` wiersz
@@ -242,7 +255,8 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   plik = `CardError`; containment `--persona` (`../`, absolutna, symlink bez
   odpowiednika w repo), a symlink `card.json` spada na kartę z repo (exit 0);
   CLI `--show-context`.
-- **klasy efektów**: `EFFECT_CLASS` hosta jest 1:1 z `app/src/tools.rs`;
+- **klasy efektów**: `EFFECT_CLASS` hosta jest 1:1 z `app/src/tools.rs`, a test
+  parsuje match z tego pliku (nie porównuje dicta z samym sobą);
   `memory.ingest` jest `idempotent` (powtórka bezpieczna), `notify.send`
   `non_idempotent` (bez powtórki), `UNKNOWN` = exit 3.
 - **bezstanowy perimetr**: `--stateless` domyślnie, jeden `session_id`, jeden

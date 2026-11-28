@@ -7,7 +7,7 @@ import unittest
 from util import WorkspaceCase, require_binary
 
 from ardntai_py import mcp
-from ardntai_py.mcp import McpClient, validate_arguments
+from ardntai_py.mcp import McpClient, McpTransport, validate_arguments
 
 
 class ValidationTest(unittest.TestCase):
@@ -74,6 +74,23 @@ class LiveClientTest(WorkspaceCase):
             (self.ws / ".agent" / "state.db").exists(),
             "--stateless nie moze utworzyc state.db po stronie perimetru",
         )
+
+    def test_old_perimeter_without_stateless_fails_with_clear_error(self) -> None:
+        # Perimetr 0.1/0.2 nie zna `--stateless`: ma się to skończyć jednym,
+        # czytelnym komunikatem o wymogu 0.3+, nie cichym wyjątkiem.
+        fake = self.ws / "old-perimeter"
+        fake.write_text(
+            "#!/bin/sh\n"
+            "echo 'error: unexpected argument --stateless' >&2\n"
+            "exit 2\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        with self.assertRaises(McpTransport) as caught:
+            McpClient.spawn(self.ws, fake)
+        message = str(caught.exception)
+        self.assertIn("0.3+", message)
+        self.assertIn("--stateless", message)
 
     def test_missing_file_returns_not_found_without_exception(self) -> None:
         binary = require_binary(self)

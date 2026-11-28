@@ -179,3 +179,7 @@ CI (`.github/workflows/verify.yml`) instaluje `rustfmt` i `clippy` i woła
 `make verify-full`. `make lint` przy braku `rustfmt`/`clippy` kończy się
 **niezerowym kodem** i komunikatem `LINT FAIL` — brak narzędzia nie jest
 „zielonym” wynikiem. Repo jest publiczne, więc minuty Actions są darmowe.
+
+## Licencja
+
+MIT — patrz `LICENSE`.

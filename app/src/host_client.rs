@@ -1,0 +1,369 @@
+//! Klient hosta Pythona dla TUI (T8b, #10).
+//!
+//! Host (`host/run.py`) mówi kontraktem `docs/contracts/events.md` v3:
+//! w trybie `--json-events` każda linia stdout to `{at,kind,data}`, a zadania
+//! przyjmuje liniami na stdin (`--stdin-tasks`). Ten moduł jest jedynym
+//! miejscem, które zna proces hosta: spawn, czytanie stdout w wątku, wysyłka
+//! zadania i sprzątanie dziecka. TUI dostaje te same `serde_json::Value`, co
+//! dziś z `context::set_event_sink`, więc renderer zostaje bez zmian.
+//!
+//! Kolejność: `ARNDTAI_HOST_CMD` (tokeny rozdzielone spacją) →
+//! `python3` i `host/run.py` znaleziony w katalogu bieżącym albo wyżej.
+//! Argumenty dokładamy zawsze: `-w <ws> --json-events --stdin-tasks
+//! --provider <p> --max-steps <n>`.
+
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Zmienna nadpisująca komendę hosta (np. `python3 /tmp/moj-host.py`).
+pub const HOST_ENV: &str = "ARNDTAI_HOST_CMD";
+
+/// Domyślny provider trybu hosta, gdy TUI nie dostało `--provider`.
+pub const DEFAULT_PROVIDER: &str = "openai";
+
+/// Co przychodzi z hosta. `Event` to poprawna linia JSONL kontraktu.
+#[derive(Debug)]
+pub enum HostMessage {
+    Event(Value),
+    InvalidLine(String),
+    Eof,
+    ReadError(String),
+}
+
+/// Uruchomiony host: dziecko + kanał na eventy + zamknięcie stdin.
+pub struct HostClient {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    rx: Receiver<HostMessage>,
+    command_line: String,
+    stderr_tail: Arc<Mutex<Vec<String>>>,
+}
+
+impl HostClient {
+    /// Start hosta dla `workspace`. `host_cmd` to `ARNDTAI_HOST_CMD` albo
+    /// `--host-cmd` z TUI; `None` znaczy domyślne `python3 host/run.py`.
+    pub fn spawn(
+        workspace: &Path,
+        provider: &str,
+        max_steps: usize,
+        host_cmd: Option<&str>,
+    ) -> Result<HostClient, String> {
+        let mut argv = match host_cmd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var(HOST_ENV)
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+            }) {
+            Some(cmd) => split_command(&cmd),
+            None => default_command(),
+        };
+        if argv.is_empty() {
+            return Err("host: pusta komenda (ARNDTAI_HOST_CMD / --host-cmd)".to_string());
+        }
+        let workspace = absolute(workspace);
+        argv.extend([
+            "-w".to_string(),
+            workspace.to_string_lossy().to_string(),
+            "--json-events".to_string(),
+            "--stdin-tasks".to_string(),
+            "--provider".to_string(),
+            provider.to_string(),
+            "--max-steps".to_string(),
+            max_steps.to_string(),
+        ]);
+
+        let mut command = Command::new(&argv[0]);
+        command
+            .args(&argv[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|error| {
+            format!(
+                "nie mozna uruchomic hosta ({}) — sprawdz python3 albo ustaw {}: {}",
+                argv[0], HOST_ENV, error
+            )
+        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "host: brak stdout dziecka".to_string())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "host: brak stderr dziecka".to_string())?;
+        let stdin = child.stdin.take();
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || pump_stdout(stdout, tx));
+        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+        let tail = Arc::clone(&stderr_tail);
+        std::thread::spawn(move || pump_stderr(stderr, tail));
+
+        Ok(HostClient {
+            child,
+            stdin,
+            rx,
+            command_line: argv.join(" "),
+            stderr_tail,
+        })
+    }
+
+    /// Pełna komenda startowa — pokazywana w scrollbacku i diagnostyce.
+    pub fn command_line(&self) -> &str {
+        &self.command_line
+    }
+
+    /// Jedna linia zadania na stdin hosta (bez znaku nowej linii) + flush.
+    pub fn send_task(&mut self, task: &str) -> Result<(), String> {
+        let task = task.trim();
+        if task.is_empty() {
+            return Err("host: puste zadanie".to_string());
+        }
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err("host: stdin zamkniety — nie mozna wyslac zadania".to_string());
+        };
+        writeln!(stdin, "{}", task)
+            .and_then(|_| stdin.flush())
+            .map_err(|error| format!("host: nie mozna wyslac zadania: {}", error))
+    }
+
+    /// Koniec zadań bez zabijania hosta: host wykona ostatnią linię, wyśle
+    /// `summary` i zakończy się sam.
+    pub fn close_stdin(&mut self) {
+        self.stdin = None;
+    }
+
+    pub fn try_recv(&self) -> Option<HostMessage> {
+        self.rx.try_recv().ok()
+    }
+
+    /// Czekanie z terminem (tryb bez TTY i testy). `None` = termin minął.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<HostMessage> {
+        self.rx.recv_timeout(timeout).ok()
+    }
+
+    /// Kod wyjścia po EOF; `None`, gdy proces nie dał się odczekać.
+    pub fn wait_code(&mut self) -> Option<i32> {
+        self.stdin = None;
+        self.child.wait().ok().and_then(|status| status.code())
+    }
+
+    /// Ostatnie linie stderr (logi bramek hosta; przydatne przy błędzie).
+    pub fn stderr_tail(&self) -> Vec<String> {
+        self.stderr_tail
+            .lock()
+            .map(|lines| lines.clone())
+            .unwrap_or_default()
+    }
+
+    /// Zamknięcie dziecka: stdin, kill, wait. Bez tego `/quit` zostawia proces.
+    pub fn shutdown(&mut self) {
+        self.stdin = None;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for HostClient {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn pump_stdout(stdout: ChildStdout, tx: mpsc::Sender<HostMessage>) {
+    let reader = BufReader::new(stdout);
+    for line in reader.lines() {
+        match line {
+            Ok(line) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Value>(&line) {
+                    Ok(value) => {
+                        if tx.send(HostMessage::Event(value)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => {
+                        if tx.send(HostMessage::InvalidLine(line)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = tx.send(HostMessage::ReadError(error.to_string()));
+                break;
+            }
+        }
+    }
+    let _ = tx.send(HostMessage::Eof);
+}
+
+/// Stderr hosta musi być opróżniany, inaczej pełna rura zatrzymuje dziecko.
+/// Trzymamy ostatnie 20 linii do komunikatu błędu.
+fn pump_stderr(stderr: ChildStderr, tail: Arc<Mutex<Vec<String>>>) {
+    let reader = BufReader::new(stderr);
+    for line in reader.lines().map_while(Result::ok) {
+        if let Ok(mut lines) = tail.lock() {
+            lines.push(line);
+            if lines.len() > 20 {
+                lines.remove(0);
+            }
+        }
+    }
+}
+
+fn default_command() -> Vec<String> {
+    vec![
+        "python3".to_string(),
+        host_script().to_string_lossy().to_string(),
+    ]
+}
+
+/// `host/run.py` z katalogu bieżącego albo któregoś z rodziców (`cargo run`
+/// w `app/` też ma działać). Gdy nie ma — zostaje ścieżka względna, a spawn
+/// kończy się czytelnym błędem.
+fn host_script() -> PathBuf {
+    if let Ok(mut dir) = std::env::current_dir() {
+        loop {
+            let candidate = dir.join("host").join("run.py");
+            if candidate.is_file() {
+                return candidate;
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    PathBuf::from("host").join("run.py")
+}
+
+fn split_command(cmd: &str) -> Vec<String> {
+    cmd.split_whitespace()
+        .map(|part| part.to_string())
+        .collect()
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> String {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("fake_host.py")
+            .to_string_lossy()
+            .to_string()
+    }
+
+    fn temp_workspace(tag: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "arndtai-host-client-{}-{}-{}",
+            tag,
+            std::process::id(),
+            stamp
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fake_host_emits_six_kinds_and_echoes_the_task() {
+        let workspace = temp_workspace("echo");
+        let cmd = format!("python3 {}", fixture());
+        let mut client =
+            HostClient::spawn(&workspace, "mock", 3, Some(&cmd)).expect("atrapa startuje");
+        client.send_task("write a.txt :: alfa").unwrap();
+        client.close_stdin();
+
+        let mut kinds: Vec<String> = Vec::new();
+        let mut echoed = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            match client.recv_timeout(Duration::from_millis(500)) {
+                Some(HostMessage::Event(value)) => {
+                    let kind = value
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if kind == "task" {
+                        echoed = value
+                            .get("data")
+                            .and_then(|d| d.get("text"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                    }
+                    kinds.push(kind);
+                }
+                Some(HostMessage::Eof) => break,
+                Some(HostMessage::InvalidLine(line)) => {
+                    panic!("stdout atrapy nie jest JSONL: {}", line)
+                }
+                Some(HostMessage::ReadError(error)) => panic!("blad odczytu: {}", error),
+                None => {}
+            }
+        }
+        for expected in [
+            "store",
+            "thought",
+            "tool_call",
+            "tool_result",
+            "task",
+            "summary",
+        ] {
+            assert!(
+                kinds.iter().any(|kind| kind == expected),
+                "brak eventu {}; dostalem {:?}",
+                expected,
+                kinds
+            );
+        }
+        assert_eq!(
+            echoed.as_deref(),
+            Some("write a.txt :: alfa"),
+            "host musi odeslac zadanie ze stdin jako event task"
+        );
+        assert_eq!(kinds.last().map(String::as_str), Some("summary"));
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn missing_command_is_a_readable_error_not_a_panic() {
+        let workspace = temp_workspace("missing");
+        let error = HostClient::spawn(&workspace, "mock", 3, Some("/nonexistent/ardntai-host-t8b"))
+            .err()
+            .expect("brak programu musi byc bledem");
+        assert!(
+            error.contains("nie mozna uruchomic hosta"),
+            "komunikat ma mowic co sie stalo: {}",
+            error
+        );
+        assert!(
+            error.contains(HOST_ENV),
+            "komunikat wskazuje zmienna: {}",
+            error
+        );
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+}

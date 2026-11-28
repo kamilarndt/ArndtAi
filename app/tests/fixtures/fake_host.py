@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Atrapa hosta dla testów T8b (TUI jako klient hosta).
+
+Czyta zadania liniami ze stdin, ale nie spawnuje perimetru ani modelu.
+Na start emituje cztery kindy kontraktu v3, a na każde zadanie odsyła je
+jako `task` i zamyka turę `summary`. Sześć kindów razem:
+`store`, `thought`, `tool_call`, `tool_result`, `task`, `summary`.
+
+Bez żadnego zadania kończy się `error` + `summary` (exit 2), tak jak host
+przy pustym stdin. Argumenty (`-w`, `--provider`, ...) są akceptowane
+i ignorowane — test sprawdza tylko protokół.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+
+def emit(kind: str, **data: object) -> None:
+    sys.stdout.write(json.dumps({"at": 0, "kind": kind, "data": data}) + "\n")
+    sys.stdout.flush()
+
+
+def main() -> int:
+    emit("store", path="fake", journal_mode="wal", busy_timeout=5000)
+    emit("thought", step=1, thought="atrapa: pisze alfa")
+    emit(
+        "tool_call",
+        step=1,
+        tool="fs.write",
+        args={"path": "a.txt", "content": "alfa"},
+        effect_class="idempotent",
+    )
+    emit(
+        "tool_result",
+        step=1,
+        tool="fs.write",
+        ok=True,
+        code="",
+        bytes=4,
+        output="ok",
+        effect_class="idempotent",
+    )
+
+    executed = 0
+    for raw in sys.stdin:
+        task = raw.strip()
+        if not task:
+            continue
+        executed += 1
+        emit("task", text=task)
+        emit(
+            "summary",
+            status="DONE",
+            host_status="DONE",
+            steps=1,
+            tool_calls=1,
+            denied=0,
+            drift=0,
+            reason="atrapa",
+        )
+
+    if executed == 0:
+        emit("error", message="atrapa: brak zadan na stdin")
+        emit(
+            "summary",
+            status="FAILED_ERROR",
+            host_status="FAILED",
+            steps=0,
+            tool_calls=0,
+            denied=0,
+            drift=0,
+            reason="brak zadan na stdin",
+        )
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

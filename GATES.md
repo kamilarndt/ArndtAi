@@ -690,3 +690,44 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   NOTE: eventy `tool_result_unknown` dla sciezki `store.complete` nie maja
   testu CLI (wymagalby awarii SQLite po efekcie); pokryta jest sciezka
   transportu. TUI jako konsument i rysowanie eventow to T8.
+
+- [x] G50: TUI jako klient hosta — `tui --host` (T8b, #10)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
+  EXPECT: 307 testow unit + 41 integration (0 failed; w tym 2 unit
+          `host_client` i 3 CLI `tui_host_*`), host bez zmian 182 (skip 1);
+          `tui --host --host-cmd "python3 app/tests/fixtures/fake_host.py"
+          "write a.txt :: alfa"` w rurze konczy sie kodem 0, wypisuje
+          `zadanie: write a.txt :: alfa` i `status: DONE` (atrapa odsyla
+          zadanie jako `task`, wiec stdin naprawde dziala); brak hosta
+          (`--host-cmd /nonexistent/...`) daje exit 2 i komunikat
+          „nie mozna uruchomic hosta ... ARNDTAI_HOST_CMD", bez panic;
+          `--screenshot-host app/shots/t8b-host-tui.png` zapisuje PNG
+          960x608 z przebiegu prawdziwego hosta (`--provider mock`,
+          `write a.txt :: alfa; read a.txt`, DONE)
+  CWD: .
+  EVIDENCE: 2026-11-28 — `app/src/host_client.rs`: spawn `host/run.py`
+  (`ARNDTAI_HOST_CMD`/`--host-cmd`; domyslnie `python3 host/run.py`
+  szukany w katalogu biezacym i wyzej), argumenty `-w <abs> --json-events
+  --stdin-tasks --provider <p> --max-steps <n>`, stdout czytany liniami
+  w watku i parsowany do `serde_json::Value`, stderr oprozniany (ostatnie
+  20 linii do diagnostyki), `send_task` pisze linie + flush, `close_stdin`,
+  `shutdown`/`Drop` kill+wait. `app/src/tui.rs`: `--host` (domyslnie off)
+  i `--host-cmd`; `App::poll_host` podaje eventy do tego samego
+  `handle_event` (task pierwszy, `summary` zamyka ture), `submit_host`
+  wysyla zadanie zamiast `agent::run`, `/quit`/Ctrl+C/Ctrl+D i blad
+  terminala wolaja `shutdown_host`; `tool_result_unknown` v3 rysuje sie
+  jako blad z powodem; naglowek mowi `host · <provider>`. Wybor modelu,
+  ustawienia, skille i bramka `ask` zostaja po stronie rdzenia — w trybie
+  hosta ich nie ma (docs/TUI.md). Lista sesji i `/resume` nadal czytaja
+  `.agent/sessions` rdzenia, host pisze `.agent/transcripts` — otwarte
+  w #10. Dowod interaktywny: pty 120x38, `tui --host --provider mock -w
+  /tmp/opencode/t8b-host-pty`, wpisane `write a.txt :: alfa; read a.txt`,
+  `/quit` → exit 0, `a.txt` = `alfa`, w ekranie `DONE`, zero panic.
+  Zrzut `app/shots/t8b-host-tui.png` sha256
+  `eacd626ae1a08354cdcba889d840f0a85702e67d9547d659e2708f7ec7c5bf88`;
+  `make verify-full` zielone, zero nowych zaleznosci (host stdlib,
+  TUI bez nowych crate'ow). Stary tryb TUI bez regresji: 305 dotychczasowych
+  testow unit i 38 integracyjnych przechodzi bez zmian.
+  NOTE: brak hosta nie blokuje startu TUI — spawn jest leniwy, pierwszy
+  `Enter` pokazuje blad w scrollbacku. Sesje hosta na liscie i `/resume`
+  to osobny ticket; `--json-events` i format eventow nietkniete.

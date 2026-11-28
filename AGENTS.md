@@ -16,7 +16,7 @@ Nie jest pluginem Hermesa ani klonem innego agenta. Szczegóły:
 
 ```
 app/                  # JEDYNE miejsce z kodem produkcyjnym
-  src/*.rs            # 26 modułów, m.in. tui.rs, proactive.rs, eval.rs, sandbox.rs
+  src/*.rs            # 27 modułów, m.in. host_client.rs, tui.rs, proactive.rs, eval.rs, sandbox.rs
   tests/cli.rs        # testy integracyjne CLI
   Cargo.toml, Cargo.lock
 docs/                 # dokumenty zamrożone i opisowe
@@ -28,7 +28,7 @@ docs/                 # dokumenty zamrożone i opisowe
 scripts/verify.py     # dowody do checks (exit code, hash wyjścia, hash drzewa)
 scripts/check_docs.py # bramka: stare liczby/frazy nie wracają do dokumentów
 audyty/               # raport audytu 2026-11-13 + paczka zip
-GATES.md              # bramki G1-G48 z dowodami
+GATES.md              # bramki G1-G50 z dowodami
 ```
 
 Kod jest w `app/`, bo projekt prowadzi Craft Anything w trybie „start-from":
@@ -39,7 +39,7 @@ korzeń trzyma dokumenty, aplikacja żyje w `app/`.
 ```sh
 cd app
 cargo build                 # debug
-cargo test                  # 305 unit + 38 integration
+cargo test                  # 307 unit + 41 integration
 cargo run -- demo           # 47 sprawdzeń na realnych artefaktach
 cargo run -- tui            # tryb terminalowy (docs/TUI.md)
 cargo run -- -w /tmp/ws "write a.txt :: tresc; read a.txt"

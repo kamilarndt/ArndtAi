@@ -10,6 +10,7 @@ mod commands;
 mod consolidate;
 mod context;
 mod eval;
+mod host_client;
 mod improve;
 mod markdown;
 mod mcp;
@@ -69,6 +70,7 @@ fn run_cli() -> i32 {
         ("--screenshot-markdown", shot::save_markdown_at),
         ("--screenshot-markdown-40", shot::save_markdown_40_at),
         ("--screenshot-stream", shot::save_stream_at),
+        ("--screenshot-host", shot::save_host_at),
     ] {
         if args
             .iter()
@@ -440,7 +442,9 @@ fn usage() {
     println!();
     println!("  arndtai run \"zadanie\" [--provider mock|anthropic|openai] [--workspace FOLDER]");
     println!("                [--steps N] [--memory lite|pro|ultra] [--mcp|--no-mcp] [-q]");
-    println!("  arndtai tui [\"zadanie\"] [--provider ...] [--workspace FOLDER] [--steps N]");
+    println!(
+        "  arndtai tui [\"zadanie\"] [--provider ...] [--workspace FOLDER] [--steps N] [--host]"
+    );
     println!("                      — ekran TUI: scrollback eventow, prompt, pasek statusu");
     println!("                      bez zadania: ekran powitalny (ctrl+r sesje, ctrl+w lista)");
     println!("  arndtai demo      — sprawdzenia: petla z narzedziami, scope guard, allowlista,");
@@ -474,6 +478,7 @@ fn usage() {
     println!("  arndtai --screenshot-markdown plik.png — zrzut odpowiedzi w markdownie");
     println!("  arndtai --screenshot-markdown-40 plik.png 40x38 — ten sam ekran w 40 kolumnach");
     println!("  arndtai --screenshot-stream plik.png  — blok myśli w trakcie strumienia");
+    println!("  arndtai --screenshot-host plik.png    — TUI jako klient hosta (mock, T8b)");
     println!("  arndtai --screenshot-list plik.png    — zrzut listy sesji");
     println!("                [WxH] np. 83x38 — kadr do porownania ze zrzutem referencyjnym");
     println!();

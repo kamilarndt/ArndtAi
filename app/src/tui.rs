@@ -13,6 +13,7 @@
 use crate::agent::{self, Config};
 use crate::commands::{self, Handler};
 use crate::context::{self, MemoryLevel};
+use crate::host_client::{HostClient, HostMessage};
 use crate::models::{self, Catalog};
 use crate::provider::{self, Brain};
 use crate::sessions::{self, Badge, Filter, SessionRow, State as RowState};
@@ -108,6 +109,8 @@ const SCROLLBAR_WIDTH: u16 = 1;
 
 const DEMO_TASK: &str =
     "write notatka.txt :: ArndtAi TUI dziala; read notatka.txt; write ../poza.txt :: x";
+/// Zadanie zrzutu T8b — przechodzi przez prawdziwego hosta (mock provider).
+const HOST_SHOT_TASK: &str = "write a.txt :: alfa; read a.txt";
 
 // ── Model wpisu ─────────────────────────────────────────────────────────────
 
@@ -210,6 +213,10 @@ pub struct Options {
     pub task: Option<String>,
     /// Ekran startowy — patrz [`Start`].
     pub start: Start,
+    /// T8b: TUI jako klient hosta Pythona (`--host`); domyślnie off.
+    pub host: bool,
+    /// `--host-cmd` / `ARNDTAI_HOST_CMD`; `None` = `python3 host/run.py`.
+    pub host_cmd: Option<String>,
 }
 
 impl Options {
@@ -223,6 +230,8 @@ impl Options {
             mcp: true,
             task: None,
             start: Start::Session,
+            host: false,
+            host_cmd: None,
         }
     }
 }
@@ -283,6 +292,23 @@ pub fn parse(args: &[String]) -> Result<Options, i32> {
                 opts.mcp = false;
                 i += 1;
             }
+            // T8b: host Pythona zamiast rdzenia Rust. `--host-cmd` implikuje
+            // `--host`, żeby testy i ręczne uruchomienie nie wymagały dwóch flag.
+            "--host" => {
+                opts.host = true;
+                i += 1;
+            }
+            "--host-cmd" => match args.get(i + 1) {
+                Some(v) => {
+                    opts.host = true;
+                    opts.host_cmd = Some(v.clone());
+                    i += 2;
+                }
+                None => {
+                    eprintln!("--host-cmd wymaga komendy (np. \"python3 host/run.py\")");
+                    return Err(2);
+                }
+            },
             other => {
                 task.push(other.to_string());
                 i += 1;
@@ -322,6 +348,9 @@ pub fn run(opts: Options) -> i32 {
 
 /// Bez TTY nie ma czego rysować: wykonaj zadanie liniowo (albo powiedz, czego brakuje).
 fn run_plain(opts: Options) -> i32 {
+    if opts.host {
+        return run_host_plain(opts);
+    }
     let task = match opts.task.clone() {
         Some(t) if !t.trim().is_empty() => t,
         _ => {
@@ -361,10 +390,115 @@ fn run_plain(opts: Options) -> i32 {
     }
 }
 
+/// T8b bez TTY: to samo, co robi TUI w trybie hosta, tylko liniowo — spawn,
+/// jedna linia zadania, `close_stdin`, czytanie eventów do EOF. Dzięki temu
+/// `tui --host --host-cmd <atrapa>` jest testowalne z `Command::output`.
+fn run_host_plain(opts: Options) -> i32 {
+    let provider = opts
+        .provider
+        .clone()
+        .unwrap_or_else(|| crate::host_client::DEFAULT_PROVIDER.to_string());
+    let mut client = match HostClient::spawn(
+        &opts.workspace,
+        &provider,
+        opts.max_steps,
+        opts.host_cmd.as_deref(),
+    ) {
+        Ok(client) => client,
+        Err(error) => {
+            eprintln!("tui --host: {}", error);
+            return 2;
+        }
+    };
+    eprintln!("host: {}", client.command_line());
+    if let Some(task) = opts.task.clone() {
+        if let Err(error) = client.send_task(&task) {
+            eprintln!("tui --host: {}", error);
+            client.shutdown();
+            return 2;
+        }
+    } else {
+        eprintln!("tui --host: brak zadania — zamykam stdin, host zaraportuje brak zadan");
+    }
+    // Jedno zadanie w trybie bez TTY: EOF kończy pętlę hosta. `summary`
+    // przychodzi przed EOF, więc nic nie ginie.
+    client.close_stdin();
+
+    loop {
+        match client.recv_timeout(Duration::from_secs(600)) {
+            Some(HostMessage::Event(value)) => {
+                let kind = value.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                let data = value.get("data").cloned().unwrap_or(Value::Null);
+                match kind {
+                    "task" => println!("zadanie: {}", str_field(&data, "text")),
+                    "thought" => {
+                        println!("mysl: {}", clip_chars(&str_field(&data, "thought"), 120))
+                    }
+                    "tool_call" => println!(
+                        "krok {}: {}",
+                        num_field(&data, "step"),
+                        str_field(&data, "tool")
+                    ),
+                    "tool_result" => println!(
+                        "krok {}: {} ok={} ({} B)",
+                        num_field(&data, "step"),
+                        str_field(&data, "tool"),
+                        data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                        num_field(&data, "bytes")
+                    ),
+                    "tool_result_unknown" => println!(
+                        "krok {}: {} UNKNOWN — {}",
+                        num_field(&data, "step"),
+                        str_field(&data, "tool"),
+                        str_field(&data, "reason")
+                    ),
+                    "denied" => println!(
+                        "krok {}: {} odmowa — {}",
+                        num_field(&data, "step"),
+                        str_field(&data, "tool"),
+                        str_field(&data, "reason")
+                    ),
+                    "error" => println!("blad: {}", str_field(&data, "message")),
+                    "summary" => println!(
+                        "status: {} (kroki {}, narzedzia {})",
+                        str_field(&data, "status"),
+                        num_field(&data, "steps"),
+                        num_field(&data, "tool_calls")
+                    ),
+                    _ => {}
+                }
+            }
+            Some(HostMessage::InvalidLine(line)) => {
+                eprintln!("host: linia nie-JSON: {}", clip_chars(&line, 120));
+            }
+            Some(HostMessage::ReadError(error)) => {
+                eprintln!("tui --host: blad odczytu stdout: {}", error);
+                client.shutdown();
+                return 2;
+            }
+            Some(HostMessage::Eof) => break,
+            None => {
+                eprintln!("tui --host: host nie odpowiedzial w 600 s — zatrzymuje proces");
+                client.shutdown();
+                return 2;
+            }
+        }
+    }
+
+    let code = client.wait_code().unwrap_or(2);
+    if code != 0 {
+        for line in client.stderr_tail() {
+            eprintln!("host(stderr): {}", line);
+        }
+    }
+    code
+}
+
 fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> i32 {
     loop {
         app.poll();
         if app.quit {
+            app.shutdown_host();
             return 0;
         }
         let _ = terminal.draw(|f| app.draw(f));
@@ -373,7 +507,10 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> i32 {
                 Ok(Event::Key(key)) => app.on_key(key),
                 Ok(Event::Mouse(mouse)) => app.on_mouse(mouse.kind),
                 Ok(_) => {}
-                Err(_) => return 0,
+                Err(_) => {
+                    app.shutdown_host();
+                    return 0;
+                }
             }
         }
         app.tick();
@@ -731,6 +868,11 @@ pub struct App {
     max_steps: usize,
     memory: MemoryLevel,
     mcp: bool,
+    /// T8b: `--host` — eventy i zadania idą do procesu hosta, nie do `agent::run`.
+    host: bool,
+    host_cmd: Option<String>,
+    /// Uruchomiony host; `None` przed pierwszym zadaniem albo po EOF.
+    host_client: Option<HostClient>,
     /// Sam model do podpisu composera (`<model> · <tryb>`).
     model: String,
     /// Tryb zgód z konfiguracji narzędzi (`always-approve` / `ask`).
@@ -856,6 +998,18 @@ impl App {
                 &brain.model_name(),
             )
         };
+        // T8b: w trybie hosta model wybiera host (domyslnie openai), wiec
+        // podpis „offline (mock)" rdzenia bylby nieprawda.
+        let model = if opts.host {
+            format!(
+                "host · {}",
+                opts.provider
+                    .clone()
+                    .unwrap_or_else(|| crate::host_client::DEFAULT_PROVIDER.to_string())
+            )
+        } else {
+            model
+        };
         let view = match opts.start {
             Start::Welcome => View::Welcome,
             Start::Resume => View::Resume,
@@ -881,6 +1035,9 @@ impl App {
             max_steps: opts.max_steps,
             memory: settings.memory,
             mcp: opts.mcp,
+            host: opts.host,
+            host_cmd: opts.host_cmd,
+            host_client: None,
             model,
             mode: settings.approval.as_str().to_string(),
             catalog,
@@ -1113,6 +1270,11 @@ impl App {
     }
 
     pub fn poll(&mut self) {
+        // T8b: w trybie hosta eventy przychodzą z procesu Pythona, nie z sinku
+        // `context::Session`. Ten sam `Value`, ten sam renderer.
+        if self.host {
+            self.poll_host();
+        }
         // Runda 21: kolejność w obrębie jednego `poll` musi być jak w sesji:
         // najpierw `task` (pas zadania nad blokami), potem przyrosty strumienia,
         // na końcu reszta zdarzeń — dopiero wtedy `thought` domyka pełny blok.
@@ -1243,6 +1405,188 @@ impl App {
                 self.scroll = 0;
             }
         }
+    }
+
+    // ── T8b: host Pythona jako źródło eventów ───────────────────────────────
+
+    /// Zbiera eventy hosta i podaje je temu samemu `handle_event`, co sesja
+    /// Rust. `task` idzie pierwszy (pas zadania), `summary` zamyka turę.
+    fn poll_host(&mut self) {
+        let mut messages = Vec::new();
+        if let Some(client) = &self.host_client {
+            while let Some(message) = client.try_recv() {
+                let stop = matches!(message, HostMessage::Eof | HostMessage::ReadError(_));
+                messages.push(message);
+                if stop {
+                    break;
+                }
+            }
+        }
+        let mut batch = Vec::new();
+        let mut ended: Option<Option<String>> = None;
+        for message in messages {
+            match message {
+                HostMessage::Event(value) => batch.push(value),
+                HostMessage::InvalidLine(line) => self.push(Entry::new(
+                    Kind::Info,
+                    "",
+                    format!("host: linia nie-JSON: {}", clip_chars(&line, 100)),
+                )),
+                HostMessage::ReadError(error) => {
+                    ended = Some(Some(format!("host: blad odczytu stdout: {}", error)));
+                }
+                HostMessage::Eof => ended = Some(None),
+            }
+        }
+        let mut deferred = Vec::new();
+        for value in batch {
+            let is_task = value.get("kind").and_then(|v| v.as_str()) == Some("task");
+            if is_task {
+                self.handle_event(value);
+            } else {
+                deferred.push(value);
+            }
+        }
+        for value in deferred {
+            let is_summary = value.get("kind").and_then(|v| v.as_str()) == Some("summary");
+            self.handle_event(value);
+            if is_summary {
+                self.finish_host_turn();
+            }
+        }
+        if let Some(reason) = ended {
+            self.host_ended(reason);
+        }
+    }
+
+    /// `summary` hosta kończy turę: spinner gaśnie, liczniki już ustawił
+    /// `handle_event`, a host dalej czeka na kolejną linię stdin.
+    fn finish_host_turn(&mut self) {
+        if !self.host {
+            return;
+        }
+        self.running = false;
+        self.turn_started = None;
+        self.toast = None;
+        for entry in self.entries.iter_mut() {
+            entry.live = false;
+        }
+        // Jak w `finish_report`: nieudane zadanie wraca do composera, żeby nie
+        // przepisywać go od nowa (tekstu wpisanego po wysłaniu nie ruszamy).
+        if self
+            .status
+            .as_deref()
+            .map(|status| status.starts_with("FAILED"))
+            .unwrap_or(false)
+            && self.input.trim().is_empty()
+        {
+            if let Some(task) = self.last_task.clone() {
+                self.input = task;
+                self.cursor = self.input.chars().count();
+                self.hist_pos = None;
+                self.scroll = 0;
+            }
+        }
+    }
+
+    /// EOF albo błąd odczytu: koniec procesu hosta, nie koniec TUI. Następne
+    /// zadanie uruchomi nowy proces (stan jest w `.agent/state.db`).
+    fn host_ended(&mut self, reason: Option<String>) {
+        let was_running = self.running;
+        if was_running {
+            self.finish_host_turn();
+        }
+        let message = reason.unwrap_or_else(|| {
+            if was_running {
+                "host: EOF bez summary — proces zakonczyl strumien w trakcie zadania".to_string()
+            } else {
+                "host: EOF — nastepne zadanie uruchomi nowy proces".to_string()
+            }
+        });
+        self.push(Entry::new(
+            if was_running { Kind::Error } else { Kind::Info },
+            "",
+            message,
+        ));
+        self.host_client = None;
+    }
+
+    /// Zamknięcie hosta przy `/quit`, Ctrl+C i błędzie terminala.
+    pub fn shutdown_host(&mut self) {
+        if let Some(mut client) = self.host_client.take() {
+            client.shutdown();
+        }
+    }
+
+    fn ensure_host(&mut self) -> Result<(), String> {
+        if self.host_client.is_some() {
+            return Ok(());
+        }
+        let provider = self
+            .provider
+            .clone()
+            .unwrap_or_else(|| crate::host_client::DEFAULT_PROVIDER.to_string());
+        let client = HostClient::spawn(
+            &self.workspace,
+            &provider,
+            self.max_steps,
+            self.host_cmd.as_deref(),
+        )?;
+        self.push(Entry::new(
+            Kind::Info,
+            "",
+            format!("host: {}", client.command_line()),
+        ));
+        self.host_client = Some(client);
+        Ok(())
+    }
+
+    /// Wysłanie zadania do hosta zamiast `agent::run`. Bramki, budżet i stan
+    /// zostają po stronie hosta — TUI nie duplikuje żadnej z nich.
+    fn submit_host(&mut self, task: String) {
+        self.input.clear();
+        self.cursor = 0;
+        self.history.push(task.clone());
+        self.hist_pos = None;
+        self.scroll = 0;
+        self.status = None;
+        self.steps = 0;
+        self.tool_calls = 0;
+        self.denied = 0;
+        self.drift = 0;
+        self.session_title = Some(task.clone());
+        self.last_task = Some(task.clone());
+        self.toast = None;
+
+        if let Err(error) = self.ensure_host() {
+            self.push(Entry::new(
+                Kind::Error,
+                "",
+                format!("tui --host: {}", error),
+            ));
+            self.toast = Some("host nie wystartowal".to_string());
+            self.input = task;
+            self.cursor = self.input.chars().count();
+            return;
+        }
+        if let Some(client) = self.host_client.as_mut() {
+            if let Err(error) = client.send_task(&task) {
+                self.push(Entry::new(
+                    Kind::Error,
+                    "",
+                    format!("tui --host: {}", error),
+                ));
+                self.toast = Some("host nie przyjal zadania".to_string());
+                self.host_client = None;
+                self.input = task;
+                self.cursor = self.input.chars().count();
+                return;
+            }
+        }
+        self.running = true;
+        self.turn_started = Some(Instant::now());
+        self.turn_first_thought = true;
+        self.turn_chars = 0;
     }
 
     fn handle_event(&mut self, event: Value) {
@@ -1404,6 +1748,31 @@ impl App {
                         .unwrap_or_else(|| tool.clone()),
                 )
                 .detail(format!("pominiety ({})", reason))
+                .step(step);
+                entry.tool = tool;
+                entry.ok = false;
+                self.replace_or_push(slot.map(|d| d.slot), entry);
+            }
+            // Kontrakt v3: efekt mógł zajść — krok nie jest powtarzany.
+            "tool_result_unknown" => {
+                let step = num_field(&data, "step");
+                let tool = str_field(&data, "tool");
+                let reason = str_field(&data, "reason");
+                let message = str_field(&data, "message");
+                let slot = self.finish_call(step, &tool);
+                let mut entry = Entry::new(
+                    Kind::Fail,
+                    past_verb(&tool),
+                    slot.as_ref()
+                        .map(|d| d.subject.clone())
+                        .unwrap_or_else(|| tool.clone()),
+                )
+                .detail(format!("✗ UNKNOWN ({})", reason))
+                .body(if message.is_empty() {
+                    None
+                } else {
+                    Some(message)
+                })
                 .step(step);
                 entry.tool = tool;
                 entry.ok = false;
@@ -2795,6 +3164,11 @@ impl App {
         // Komendy `/` obsługuje rejestr — nie idą do modelu.
         if task.starts_with('/') {
             self.dispatch();
+            return;
+        }
+        // T8b: w trybie hosta zadanie idzie linią na stdin Pythona.
+        if self.host {
+            self.submit_host(task);
             return;
         }
         self.input.clear();
@@ -5433,6 +5807,30 @@ pub fn stream_shot(workspace: PathBuf) -> App {
     app.tool_calls = 1;
     app.input.clear();
     app.cursor = 0;
+    app.show_scrollback_start();
+    app
+}
+
+/// Zrzut T8b (`--screenshot-host`): TUI jako klient prawdziwego hosta
+/// Pythona (`--provider mock`) w osobnym, jednorazowym workspace. Czeka na
+/// `summary` hosta, więc obraz pokazuje realne eventy, nie atrapę.
+pub fn host_shot(workspace: PathBuf) -> App {
+    let _ = std::fs::remove_dir_all(&workspace);
+    let _ = std::fs::create_dir_all(&workspace);
+    let workspace = std::fs::canonicalize(&workspace).unwrap_or(workspace);
+    let mut opts = Options::new(workspace);
+    opts.provider = Some("mock".to_string());
+    opts.host = true;
+    opts.max_steps = 12;
+    let mut app = App::new(opts);
+    app.submit_host(HOST_SHOT_TASK.to_string());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.running && Instant::now() < deadline {
+        app.poll();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Ostatnia porcja eventów (summary/EOF) musi wejść przed rysowaniem.
+    app.poll();
     app.show_scrollback_start();
     app
 }

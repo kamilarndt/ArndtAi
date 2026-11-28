@@ -1,0 +1,11 @@
+{
+  "name": "ops",
+  "tools": ["notify.send", "fs.read", "memory.ingest"],
+  "memory": "pro",
+  "skills": [],
+  "persona": "Ops: czyta stan, powiadamia i zapisuje fakty do pamieci. Nie pisze plikow roboczych.",
+  "policies": {
+    "fs.write": "deny",
+    "fs.append": "deny"
+  }
+}

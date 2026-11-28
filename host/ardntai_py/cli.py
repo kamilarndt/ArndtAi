@@ -5,7 +5,7 @@ Kody wyjścia:
 - 0 — `DONE` (wszystkie kroki wykonane i zapisane),
 - 3 — `UNKNOWN` (efekt mógł zajść; host nie powtarza),
 - 4 — `FAILED`, `FAILED_STORE` albo `FAILED_BUDGET` (efekt nie zaszedł lub krok był błędem),
-- 2 — błąd użycia albo planu (żaden efekt nie powstał).
+- 2 — błąd użycia, planu albo profilu (żaden efekt nie powstał).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from . import loop as loop_mod
+from . import profiles as profiles_mod
 from .mcp import McpClient, McpError
 from .store import StoreError
 
@@ -38,6 +39,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--resume",
         action="store_true",
         help="raportuj przerwana sesje z .agent/resume (bez powtarzania efektu)",
+    )
+    prof = parser.add_mutually_exclusive_group()
+    prof.add_argument(
+        "--profile",
+        default=None,
+        help="profil agenta: profiles/<nazwa>.json w workspace (albo przyklady z repo)",
+    )
+    prof.add_argument(
+        "--profile-file",
+        default=None,
+        help="jawna sciezka do pliku profilu JSON",
     )
     parser.add_argument(
         "--plan-json",
@@ -62,17 +74,35 @@ def main(argv: list[str] | None = None) -> int:
     if not task and not args.resume:
         parser.error("podaj zadanie albo --resume")
 
+    workspace = Path(args.workspace).resolve()
+    if not workspace.is_dir():
+        print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+        return 2
+
+    try:
+        if args.profile_file:
+            profile = profiles_mod.load_profile(Path(args.profile_file))
+        elif args.profile:
+            profile = profiles_mod.load_profile_by_name(args.profile, workspace)
+        else:
+            profile = None
+    except profiles_mod.ProfileError as exc:
+        print("FAILED profile: {}".format(exc), file=sys.stderr)
+        return 2
+    if profile is not None:
+        print(
+            "PROFILE {} tools={} memory={}".format(
+                profile.name, ",".join(profile.tools), profile.memory
+            ),
+            flush=True,
+        )
+
     lines: list[str] = []
 
     def emit(line: str) -> None:
         lines.append(line)
         if not args.quiet:
             print(line, flush=True)
-
-    workspace = Path(args.workspace).resolve()
-    if not workspace.is_dir():
-        print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
-        return 2
 
     try:
         plan = loop_mod.parse_plan_json(args.plan_json) if args.plan_json else None
@@ -101,6 +131,7 @@ def main(argv: list[str] | None = None) -> int:
             plan=plan,
             max_steps=args.max_steps,
             resume=args.resume,
+            profile=profile,
             out=emit,
         )
     except loop_mod.PlanError as exc:

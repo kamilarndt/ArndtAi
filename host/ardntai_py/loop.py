@@ -314,9 +314,15 @@ def run_task(
     max_steps: int = MAX_STEPS_DEFAULT,
     session_id: str | None = None,
     resume: bool = False,
+    profile=None,
     out: Callable[[str], None] = print,
 ) -> Outcome:
-    """Wykonuje zadanie. Wołający odpowiada za `client.shutdown()`."""
+    """Wykonuje zadanie. Wołający odpowiada za `client.shutdown()`.
+
+    `profile` (opcjonalny `profiles.Profile`) jest bramką przed `tools/call`:
+    narzędzie spoza profilu daje `DENIED` i nie jest wołane. `None` znaczy
+    zachowanie sprzed T7 — decyduje wyłącznie `tools/list`.
+    """
     workspace = Path(workspace).resolve()
     store = store or store_mod.Store.for_workspace(workspace)
     store.init()
@@ -388,6 +394,25 @@ def run_task(
             break
 
         effect = EFFECT_CLASS.get(action.tool, "unknown")
+
+        # Bramka profilu (T7): narzędzie spoza profilu nie jest wołane, nawet
+        # jeśli jest w tools/list. Brak profilu = brak tej bramki.
+        if profile is not None and not profile.allows(action.tool):
+            steps.append(
+                StepOutcome(
+                    index, action.tool, "denied", code="DENIED",
+                    effect_class=effect, detail="profil '{}'".format(profile.name),
+                )
+            )
+            status = FAILED
+            reason = "narzedzie '{}' poza profilem '{}'".format(action.tool, profile.name)
+            out("GATE DENIED {} poza profilem {}".format(action.tool, profile.name))
+            log.event(
+                "tool_denied", step=index, tool=action.tool,
+                reason="PROFILE", profile=profile.name,
+            )
+            break
+
         if action.tool not in tools:
             # Bramka allowlisty: narzędzie spoza tools/list nie jest wołane.
             steps.append(

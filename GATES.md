@@ -403,3 +403,22 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `steps`) opisana w ADR-006 jako przejściowa; `--stateless` w T3.
   NOTE: plan deterministyczny, nie realny provider; jeden host na workspace
   jeszcze nie wymuszony.
+
+- [x] G44: profil agenta ogranicza narzedzia (T7, #9)
+  CHECK: cd host && python3 -m unittest discover -s tests -p 'test_profiles.py'
+  EXPECT: 16 testow OK; profil `research` nie moze pisac (DENIED, zero wywolania),
+          nieznane narzedzie/zly poziom pamieci/zepsuty JSON = czytelny blad
+  CWD: .
+  EVIDENCE: 2026-11-28 — `host/ardntai_py/profiles.py`: format
+  `{name, tools, memory, skills, persona, policies}`, walidacja fail-closed
+  (`ProfileError` z nazwa pola i wartoscia), `allows(tool)`; `KNOWN_TOOLS`
+  pilnuje literowek. `loop.run_task(profile=…)` sprawdza profil PRZED
+  `tools/call`: narzedzie spoza profilu daje `DENIED`, `detail="profil '<nazwa>'"`
+  i zero wywolan; brak profilu = dotychczasowa allowlista z `tools/list`.
+  CLI: `--profile` szuka `profiles/<nazwa>.json` w workspace, potem w
+  `profiles/` repo; `--profile-file` bierze jawna sciezke; blad profilu =
+  exit 2 bez `.agent/state.db`. Przyklady `profiles/{research,writer,ops}.json`
+  (research: fs.read+skill.load, writer: fs.read/write/append, ops:
+  notify.send/fs.read/memory.ingest). Testy `test_profiles.py` (16): proby
+  profili, walidacja, bramka w petli, CLI end-to-end. `make verify` 5/5;
+  `make verify-full` zielone.

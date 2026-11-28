@@ -32,6 +32,7 @@ mkdir -p /tmp/ws && cd /tmp/ws
 ardntai "write a.txt :: tresc; read a.txt"     # mock: działa bez klucza
 ardntai "notatka: dodaj linie" --provider openai
 ardntai tui                                    # tryb terminalowy
+ardntai tui --host --provider mock             # TUI jako klient hosta Pythona
 ardntai --resume "dopisz druga linie"           # wznowienie po przerwaniu
 ```
 
@@ -60,6 +61,9 @@ python3 app/web/serve.py --workspace /tmp/ws --port 8766 \
   modelu zależy od niego (format JSON, limity).
 - Jeden writer bazy: dwa procesy na tym samym workspace to nie jest wspierany
   scenariusz (poza perimetrem MCP, który ma własną bramkę).
+- `tui --host` uruchamia `host/run.py` **tylko z katalogu bieżącego**
+  (inna lokalizacja wymaga jawnego `--host-cmd` albo `ARNDTAI_HOST_CMD`);
+  nie szuka skryptu w katalogach nadrzędnych.
 - Bez podpisu binarki i bez auto-update. CI po stronie GitHuba jest aktywne
   (`.github/workflows/verify.yml`) i woła `make verify-full`; bramka jest
   zielona (5/5 + lint 0).
@@ -91,7 +95,7 @@ Kod jest w `app/`, bo projekt jest prowadzony przez Craft Anything w trybie
 ```sh
 cd app
 cargo build
-cargo test                              # 305 unit + 38 integration
+cargo test                              # 309 unit + 43 integration
 cargo run -- demo                       # 47 sprawdzen na realnych artefaktach
 cargo run -- -w /tmp/ws "write a.txt :: tresc; read a.txt"
 cargo run -- -w /tmp/ws "notify gotowe"
@@ -113,6 +117,7 @@ Komendy pomocnicze: `mcp` (serwer MCP na stdin/stdout), `skills`, `status`,
 | `ardntai run "<zadanie>"` | jedno zadanie: pętla, bramki, perimetr MCP |
 | `ardntai run --resume "<dopisek>"` | wznowienie ostatniej sesji (at-most-once) |
 | `ardntai tui` | terminalowy interfejs (historia, `/model`, `/skills`, `/export`) |
+| `ardntai tui --host` | to samo UI, ale eventy i zadania idą do hosta Pythona (`--provider` domyślnie `openai`) |
 | `ardntai demo` | 47 sprawdzeń na realnych artefaktach |
 | `ardntai status` | stan workspace: sesje, pamięć, outbox, model |
 | `ardntai skills` | osobowość, skille i poziom pamięci |

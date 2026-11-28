@@ -2038,3 +2038,188 @@ fn unknown_status_exits_with_3_and_failed_stays_1() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&failed_dir);
 }
+
+/// T8b: `tui --host` na atrapie hosta. Brak TTY => tryb liniowy: spawn,
+/// jedno zadanie, `summary` i EOF. Test pilnuje, że nie ma paniki i że
+/// zadanie naprawdę poszło na stdin hosta (atrapa odsyła je jako `task`).
+#[test]
+fn tui_host_mode_runs_a_fake_host_to_eof_without_panic() {
+    let dir = temp_dir("tui-host-fake");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("fake_host.py");
+    let cmd = format!("python3 {}", script.display());
+    let out = run_env(
+        &dir,
+        &["tui", "--host", "--host-cmd", &cmd, "write a.txt :: alfa"],
+        &[],
+    );
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    assert!(
+        out.stdout.contains("zadanie: write a.txt :: alfa"),
+        "atrapa musi odeslac zadanie z stdin:\n{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("status: DONE"),
+        "summary hosta musi dojsc do CLI:\n{}",
+        out.stdout
+    );
+    assert!(out.stderr.contains("host: python3"), "{}", out.stderr);
+    assert!(
+        !out.stderr.contains("panicked"),
+        "tryb hosta nie moze panikowac na EOF:\n{}",
+        out.stderr
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T8b: `ARNDTAI_HOST_CMD` działa bez `--host-cmd` (i nie wymaga dwóch flag).
+#[test]
+fn tui_host_mode_uses_the_ardntai_host_cmd_env() {
+    let dir = temp_dir("tui-host-env");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("fake_host.py");
+    let cmd = format!("python3 {}", script.display());
+    let out = run_env(
+        &dir,
+        &["tui", "--host", "read a.txt"],
+        &[("ARNDTAI_HOST_CMD", &cmd)],
+    );
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    assert!(
+        out.stdout.contains("zadanie: read a.txt"),
+        "env musi wskazac atrape hosta:\n{}",
+        out.stdout
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T8b: realny host Pythona (offline, mock) musi przyjąć całe argv:
+/// `--provider mock`, `--stdin-tasks`, `--max-steps 3` i zadanie ze stdin.
+#[test]
+fn tui_host_mode_runs_the_real_python_host_with_host_args() {
+    let dir = temp_dir("tui-host-real");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("katalog repo")
+        .join("host")
+        .join("run.py");
+    let cmd = format!("python3 {}", script.display());
+    let out = run_env(
+        &dir,
+        &[
+            "tui",
+            "--host",
+            "--provider",
+            "mock",
+            "--steps",
+            "3",
+            "write a.txt :: alfa; read a.txt",
+        ],
+        &[("ARNDTAI_HOST_CMD", &cmd)],
+    );
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    assert!(
+        out.stdout
+            .contains("zadanie: write a.txt :: alfa; read a.txt"),
+        "host musi przyjac zadanie ze stdin:\n{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("status: DONE (kroki 2, narzedzia 2)"),
+        "host ma wykonac plan mock w dwoch krokach:\n{}",
+        out.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap_or_default(),
+        "alfa",
+        "efekt hosta ma byc na dysku"
+    );
+    for arg in [
+        "--json-events",
+        "--stdin-tasks",
+        "--provider mock",
+        "--max-steps 3",
+    ] {
+        assert!(
+            out.stderr.contains(arg),
+            "argv hosta musi zawierac {}:\n{}",
+            arg,
+            out.stderr
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T8b: `--host-cmd` bez `--host` włącza tryb hosta (jedna flaga wystarczy).
+#[test]
+fn tui_host_cmd_implies_host_mode() {
+    let dir = temp_dir("tui-host-implies");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("fake_host.py");
+    let cmd = format!("python3 {}", script.display());
+    let out = run_env(&dir, &["tui", "--host-cmd", &cmd, "read a.txt"], &[]);
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    assert!(
+        out.stdout.contains("zadanie: read a.txt"),
+        "--host-cmd musi sam wlaczyc tryb hosta:\n{}",
+        out.stdout
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T8b: brak python3/hosta to czytelny komunikat i exit 2, nie panic.
+#[test]
+fn tui_host_mode_without_host_is_a_readable_error() {
+    let dir = temp_dir("tui-host-missing");
+    let out = run_env(
+        &dir,
+        &[
+            "tui",
+            "--host",
+            "--host-cmd",
+            "/nonexistent/ardntai-host-t8b",
+            "cokolwiek",
+        ],
+        &[],
+    );
+    assert_eq!(out.code, 2, "stderr:\n{}", out.stderr);
+    assert!(
+        out.stderr.contains("nie mozna uruchomic hosta"),
+        "komunikat musi mowic, ze host nie wystartowal:\n{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("ARNDTAI_HOST_CMD"),
+        "komunikat wskazuje, jak nadpisac komende:\n{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("panicked"),
+        "brak hosta nie moze panikowac:\n{}",
+        out.stderr
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

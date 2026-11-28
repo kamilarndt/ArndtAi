@@ -8,13 +8,13 @@ i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
 do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
 T1 (walidacja schematów MCP), T3 (effect_class/unknown), T5 (pamięć),
 T6 (companion), T7 (profile), T9 (dokumenty + bramka), T9b (fmt/clippy),
-T3b (`--stateless`, koniec `#core`) i T10 (provider + realna pętla); zostaje T8
-(TUI jako klient hosta).
+T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
+(TUI jako klient hosta); w #10 zostaje podłączenie listy sesji hosta.
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
-- **Pomiar kodu:** 305 testów unit + 38 integration, demo 47/47, 26 plików
-  `app/src/*.rs` (26 567 linii), 6 narzędzi w `tools::NAMES`.
+- **Pomiar kodu:** 309 testów unit + 43 integration, demo 47/47, 27 plików
+  `app/src/*.rs` (27 474 linii), 6 narzędzi w `tools::NAMES`.
 - **ADR-006 przyjęty** (Python host + Rust trust core; zastępuje decyzję
   „rdzeń zostaje w Rust" z ADR-004). Research: `docs/research/2026-11-27/`
   (5 raportów + synteza). Spec i kolejność: `docs/specs/2026-11-27-python-host-trust-core.md`.
@@ -47,13 +47,32 @@ T3b (`--stateless`, koniec `#core`) i T10 (provider + realna pętla); zostaje T8
   (klucz z `~/.local/share/opencode/auth.json` albo `ARNDTAI_API_KEY`; nigdy
   w argv, env dziecka, logach ani transkrypcie), narzędzia z `tools/list`,
   natywne `tool_calls` + ścisły fallback JSON, wspólne bramki/stan/profil.
-  Live: `write`+`read` → DONE, 6778 tokenów, 3 żądania; 172 testy hosta.
+  Live: `write`+`read` → DONE, 6778 tokenów, 3 żądania; 182 testy hosta.
+- **T8b — TUI jako klient hosta (2026-11-28):** `ardntai tui --host` spawnuje
+  `host/run.py` (`ARNDTAI_HOST_CMD` / `--host-cmd` nadpisują komendę), czyta
+  JSONL `{at,kind,data}` v3 w wątku i podaje te same `Value` do `handle_event`,
+  co sesja Rust — bez drugiego renderera i bez duplikowania bramek. Wpisane
+  zadanie idzie linią na stdin, `summary` kończy turę, `/quit` zamyka proces.
+  Brak `python3`/hosta to czytelny błąd (exit 2), nie panic. `host/run.py`
+  jest szukany tylko w katalogu bieżącym (jawne `--host-cmd`/
+  `ARNDTAI_HOST_CMD` dla innej lokalizacji), a pompa stderr czyta bajty
+  `read_until` + `lossy` do EOF, więc nie-UTF8 log nie blokuje hosta; przy
+  EOF/błędzie TUI pokazuje 5 ostatnich linii `host(stderr)`. Nagłówek i
+  stopka w trybie hosta nie pokazują `always-approve` ani `skille N`.
+  Testy: 4 unit (2 `host_client` z atrapą `tests/fixtures/fake_host.py`
+  + 2 TUI: flagi hosta i render `tool_result_unknown`) + 5 CLI (w tym
+  realny host `--provider mock`); razem **309 unit + 43 integration**,
+  host bez zmian **182**. Zrzut realnego przebiegu (mock provider,
+  `write`+`read`, DONE): `app/shots/t8b-host-tui.png` (G50; snapshot,
+  nie bramka).
+  Lista sesji i `/resume` nadal czytają `.agent/sessions` rdzenia — host pisze
+  transkrypty do `.agent/transcripts`, więc to zostaje otwarte w #10.
 
 ## Co działa (z dowodem)
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **305 unit + 38 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **309 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 6: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
@@ -68,7 +87,7 @@ T3b (`--stateless`, koniec `#core`) i T10 (provider + realna pętla); zostaje T8
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
 | kontrakty | `mcp.md` v0.3 i `CONTRACT_VERSION = "0.3"` (T3), `events.md` v2 (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G48 z hashami |
+| bramki | `GATES.md` G1–G50 z hashami |
 
 ## Co pozostaje (M1)
 
@@ -79,8 +98,9 @@ T3b (`--stateless`, koniec `#core`) i T10 (provider + realna pętla); zostaje T8
    `POST /api/run`, `POST /api/stop`) są w środku.
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
-3. Python host (ADR-006 Accepted): T0–T7, T9, T3b i T10 zamknięte; przed nami
-   tylko T8 (TUI jako klient hosta). Parytet: G34, G39, G41–G48. Host: 172 testy.
+3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10 i T8b zamknięte;
+   w #10 zostaje lista sesji/`/resume` dla transkryptów hosta. Parytet: G34,
+   G39, G41–G50. Host: 182 testy.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

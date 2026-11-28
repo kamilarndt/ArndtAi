@@ -121,6 +121,51 @@ konsumentem. Lista sesji tylko czyta te pliki.
 
 Dlatego działają bez zmian: bramki (allowlista, scope guard, dryf), budżet
 kroków, SQLite + recovery, outbox `notify.send` i `--provider mock`.
+Tryb `--host` (T8b, poniżej) podmienia źródło eventów na hosta Pythona.
+
+## Tryb `--host`: TUI jako klient hosta Pythona (T8b)
+
+`ardntai tui --host` uruchamia hosta (`host/run.py`) i rysuje jego eventy
+w tym samym UI. Bez `--host` zostaje domyślny rdzeń Rust — nic się nie zmienia.
+
+```sh
+ardntai tui --host --provider mock -w /tmp/ws   # offline, plan deterministyczny
+ardntai tui --host                              # host domyślnie --provider openai
+ARNDTAI_HOST_CMD="python3 /tmp/moj-host.py" ardntai tui --host
+```
+
+Komenda: `--host-cmd "<komenda>"` albo `ARNDTAI_HOST_CMD` (tokeny rozdzielone
+spacją) → domyślnie `python3 host/run.py` **tylko z katalogu bieżącego**
+(inne położenie wymaga jawnej komendy). Host dostaje
+`-w <workspace> --json-events --stdin-tasks --provider <p> --max-steps <n>`;
+brak `--provider` znaczy `openai` (mock: `--provider mock`).
+`--host-cmd`/`ARNDTAI_HOST_CMD` dzieli komendę po spacjach, bez shella i
+cudzysłowów — ścieżka ze spacją wymaga wrappera (np. skryptu `.sh`).
+
+TUI czyta stdout liniami jako `{at,kind,data}` — ten sam format co
+`docs/contracts/events.md` v3 i ten sam `handle_event`, który rysuje sesję
+Rust. Dlatego bloki, markdown i liczniki działają bez drugiego renderera,
+a bramki zostają wyłącznie po stronie hosta (TUI ich nie duplikuje).
+
+- `Enter` w composerze wysyła linię zadania na stdin hosta; `summary` kończy
+  turę, a host czeka na kolejne zadanie w tym samym workspace.
+- `/quit`, `Ctrl+C` i koniec terminala zamykają stdin i zabijają proces.
+- Brak `python3`/hosta to wpis `Error` w scrollbacku i komunikat w toaście,
+  nie panic. EOF w trakcie zadania kończy turę błędem; następne zadanie
+  uruchamia nowy proces (stan jest w `.agent/state.db`).
+- `tool_result_unknown` (v3) rysuje się jak błąd z powodem
+  (`crash_before_result` / `effect_may_have_happened`), bez powtórki kroku.
+
+Ograniczenia trybu hosta:
+
+- lista sesji i `/resume` czytają `.agent/sessions/*.jsonl` rdzenia; host pisze
+  transkrypty do `.agent/transcripts/`, więc nie ma ich na liście (otwarte
+  w #10),
+- `/model`, `/settings` (tryb zgód), `/skills` i `/skill` dotyczą rdzenia;
+  host bierze profil/personę z własnej konfiguracji (`--profile`, `--persona`),
+- bramka zgód `ask` nie jest podłączona do hosta — host ma własne bramki,
+- nagłówek pokazuje `host · <provider>` zamiast modelu; `/export` i `/copy`
+  działają z tego, co widać w scrollbacku.
 
 Narzędzia perimeteru: `fs.read`, `fs.write`, `fs.append`, `notify.send`.
 Detektor dryfu liczy tylko mutacje (`fs.write`, `fs.append`, `notify.send`);
@@ -132,6 +177,10 @@ daje wyłącznie scope guard.
 - `ardntai --screenshot plik.png` — ekran sesji (demo, 120 klatek) → 960×608.
 - `ardntai --screenshot-list plik.png` — ekran listy na prawdziwych sesjach
   z `.agent/sessions` bieżącego workspace'u → 960×608.
+- `ardntai --screenshot-host plik.png` — snapshot kontrolny trybu `--host`:
+  prawdziwy proces hosta Pythona z `--provider mock`, zadanie `write a.txt ::
+  alfa; read a.txt`, workspace jednorazowy (`app/shots/t8b-host-tui.png`).
+  To dowód wizualny, nie bramka — nie jest uruchamiany w `CHECK` G50.
 
 Oba rysują do bufora, zamieniają znaki na piksele i zapisują PNG. Nie dotykają
 terminala, nie otwierają okna i nie zabierają fokusu; kończą się po zapisie.

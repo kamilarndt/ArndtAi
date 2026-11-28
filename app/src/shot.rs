@@ -151,6 +151,16 @@ pub fn save_stream_at(path: &str, cols: u16, rows: u16) -> i32 {
     code
 }
 
+/// T8b: TUI jako klient hosta Pythona (`--screenshot-host`). Workspace jest
+/// jednorazowy; host dostaje `--provider mock`, więc zrzut nie potrzebuje
+/// sieci ani klucza, ale przechodzi przez prawdziwy proces i MCP.
+pub fn save_host_at(path: &str, cols: u16, rows: u16) -> i32 {
+    let workspace = PathBuf::from(".agent").join("screenshot-host-ws");
+    let code = render_png(tui::host_shot(workspace.clone()), path, cols, rows);
+    let _ = fs::remove_dir_all(&workspace);
+    code
+}
+
 /// Ekran startowy (lista sesji) na prawdziwych transkryptach z `.agent/sessions`
 /// bieżącego workspace'u. Niczego nie tworzy i nie kasuje.
 pub fn save_list_at(path: &str, cols: u16, rows: u16) -> i32 {

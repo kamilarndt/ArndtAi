@@ -183,3 +183,14 @@ CI (`.github/workflows/verify.yml`) instaluje `rustfmt` i `clippy` i woła
 ## Licencja
 
 MIT — patrz `LICENSE`.
+
+## Launcher `arndtai`
+
+```sh
+ln -s "$PWD/scripts/arndtai" ~/.local/bin/arndtai
+arndtai                 # TUI jako klient hosta Python (--host)
+arndtai --legacy        # stary TUI w rdzeniu Rust
+arndtai run "zadanie"   # reszta komend przechodzi do binarki
+```
+
+Domyślny workspace to `~/agent-ws` (nadpisz `-w` albo `ARNDTAI_WORKSPACE`).

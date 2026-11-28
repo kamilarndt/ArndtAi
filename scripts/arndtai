@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Launcher: bare `arndtai` opens the TUI as a client of the Python host.
+# Other commands pass through to the Rust binary; `--legacy` uses the old
+# in-process Rust TUI. Install with:
+#   ln -s "$PWD/scripts/arndtai" ~/.local/bin/arndtai
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+BIN="$ROOT/app/target/release/ardntai"
+[ -x "$BIN" ] || BIN="$ROOT/app/target/debug/ardntai"
+if [ ! -x "$BIN" ]; then
+  echo "brak binarki ardntai; zbuduj: cd $ROOT/app && cargo build --release" >&2
+  exit 2
+fi
+
+case "${1:-}" in
+  run|demo|tui|status|skills|tick|consolidate|ingest|improve|eval|tools|mcp|--version|-V|--screenshot|--screenshot-host)
+    exec "$BIN" "$@" ;;
+  --legacy)
+    shift
+    exec "$BIN" tui "$@" ;;
+esac
+
+has_ws=0
+for a in "$@"; do
+  case "$a" in -w|--workspace) has_ws=1 ;; esac
+done
+if [ "$has_ws" -eq 0 ]; then
+  WS="${ARNDTAI_WORKSPACE:-$HOME/agent-ws}"
+  mkdir -p "$WS"
+  set -- -w "$WS" "$@"
+fi
+
+exec "$BIN" tui --host --host-cmd "python3 $ROOT/host/run.py" "$@"

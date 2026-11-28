@@ -546,8 +546,9 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G47: host bez `#core` — `--stateless`, klasy efektów i jeden wiersz `steps` (T3b, #12)
   CHECK: cd host && python3 -m unittest discover -s tests
-  EXPECT: 120 testow OK (e2e 3, crash 2, gates 24, mcp 12, profiles 22,
-          memory 24, persona 33); zero sesji `task='mcp'`, jeden wiersz
+  EXPECT: 158 testow OK (stan po T10: e2e 3, crash 2, gates 24, mcp 12,
+          profiles 22, memory 24, persona 33, provider 38; w T3b bylo 120);
+          zero sesji `task='mcp'`, jeden wiersz
           `steps` na krok, `--stateless` bez `state.db` po stronie perimetru,
           crash `fs.append` → `UNKNOWN` (exit 3) bez duplikatu, retry
           `fs.write`/`memory.ingest` bez duplikatu, `notify.send` bez efektu,

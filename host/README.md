@@ -1,4 +1,4 @@
-# Host w Pythonie — walking skeleton (T2), profile (T7), pamięć (T5), persona (T6)
+# Host w Pythonie — walking skeleton (T2), profile (T7), pamięć (T5), persona (T6), provider (T10)
 
 Minimalny, ale prawdziwy host: **pętla + bramki + stan** w Pythonie (stdlib),
 narzędzia i sandbox w istniejącym trust core (Rust, `ardntai mcp`, stdio
@@ -43,15 +43,59 @@ cd .. && python3 host/run.py -w /tmp/ws "write a.txt :: alfa; read a.txt"
 Binarkę można wskazać inaczej: `--bin <ścieżka>` albo `ARNDTAI_BIN=<ścieżka>`
 (kolejność: `--bin` → `ARNDTAI_BIN` → `app/target/debug/ardntai`).
 
-Opcje: `--workspace/-w`, `--max-steps` (budżet, domyślnie 8), `--resume`,
-`--plan-json` (jawny plan, używany przez testy i bench), `--json`, `--quiet`,
+Opcje: `--workspace/-w`, `--provider mock|openai` (domyślnie `mock`),
+`--max-steps` (budżet, domyślnie 8), `--resume`, `--plan-json` (jawny plan,
+używany przez testy i bench; tylko z `mock`), `--json`, `--quiet`,
 `--profile <nazwa>`, `--profile-file <ścieżka>`, `--persona <nazwa|ścieżka>`,
 `--persona-file <ścieżka>`, `--persona-budget <tokeny>`, `--show-context`,
 `--memory-budget <tokeny>`.
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
-FAILED_BUDGET, `2` błąd użycia, planu, profilu, persony albo pamięci (żaden
-efekt nie powstał).
+FAILED_BUDGET, `2` błąd użycia, planu, profilu, persony, pamięci albo
+providera (brak klucza, 401/403; żaden efekt nie powstał).
+
+## Provider OpenAI-compatible (T10)
+
+`--provider openai` zamienia deterministyczny plan na prawdziwą pętlę decyzji:
+model dostaje personę, pamięć, profil i listę narzędzi z `tools/list`, wybiera
+`tool_calls[0]`, host wykonuje je przez MCP (te same bramki i stan co `mock`),
+a wynik wraca jako observation do kolejnego kroku. Pętla kończy `DONE`, gdy
+model odpowie bez `tool_calls` (finish) albo tekstem z JSON-em
+`{"thought","tool","args"}` z `tool: "finish"`. `--max-steps` ogranicza liczbę
+decyzji; brak finish w budżecie to `FAILED_BUDGET`.
+
+Konfiguracja (klucz **nigdy** w argv):
+
+| zmienna | domyślnie |
+|---|---|
+| `ARNDTAI_API_KEY` | — (pierwszeństwo) |
+| `ARNDTAI_AUTH_FILE` | `~/.local/share/opencode/auth.json` → `["opencode-go"]["key"]` |
+| `ARNDTAI_BASE_URL` | `https://opencode.ai/inference/go/openai/v1` |
+| `ARNDTAI_MODEL` | `deepseek-v4.1-flash` |
+
+HTTP idzie przez `urllib.request` (stdlib), timeout 120 s, nagłówek
+`Authorization: Bearer <klucz>`. Narzędzia z `tools/list` są konwertowane do
+`{type:"function",function:{name,description,parameters}}`. Provider bez
+natywnych `tool_calls` może zwrócić decyzję jako JSON w treści (także w bloku
+```` ```json ````); zwykły tekst to finish.
+
+Błędy: 401/403 → `FAILED provider` i exit 2 **przed** efektem; timeout, sieć,
+HTTP 5xx, zły JSON odpowiedzi albo złe `arguments` → `FAILED` (exit 4), bez
+powtórki efektu. Historia rozmowy niesie `assistant.tool_calls` i `role: tool`
+(observation); fallback JSON używa `assistant` + `user [OBSERVATION]`.
+
+Bezpieczeństwo: klucz nie trafia do argv ani do env dziecka — `mcp.child_env()`
+usuwa `ARNDTAI_API_KEY` przed spawnem perimetru, a `provider.redact()` czyści
+komunikaty błędów. Transkrypt zawiera decyzje i `usage`, nigdy klucz.
+Test `test_openai_mode_writes_file_and_never_logs_key` sprawdza to na
+stdout/stderr/transkrypcie.
+
+Koszt: jedno żądanie HTTP na krok (plus ewentualny finish), więc `--max-steps`
+jest także limitem kosztu. `usage` z odpowiedzi jest sumowane w
+`Outcome.usage` i zapisywane w transkrypcie (`task_end`); `--json` pokazuje je
+w raporcie. Retry nie istnieje: błąd providera przed efektem to `FAILED`,
+a przerwany efekt nadal kończy się `UNKNOWN` bez powtórki.
+
 
 ## Gramatyka planu (deterministyczna, bez modelu)
 
@@ -262,6 +306,11 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
 - **bezstanowy perimetr**: `--stateless` domyślnie, jeden `session_id`, jeden
   wiersz `steps` na krok, zero sesji `task='mcp'` i zero `state.db` po stronie
   perimetru.
+- **provider**: wire format (model, messages, tools), `tool_calls`, fallback
+  JSON w treści, 401/403, zły JSON, sieć, brak klucza z ENV/auth file,
+  redakcja klucza, pętla `fs.write` → finish = `DONE`, budżet kroków oraz
+  brak klucza w env dziecka, stdout, stderr i transkrypcie (mock HTTP przez
+  `http.server`, bez sieci).
 
 ## Pomiar
 
@@ -275,8 +324,8 @@ round-tripu przez stdio, koszt zapisu stanu).
 
 ## Poza zakresem T2 (świadomie)
 
-- **Provider realny** (HTTP/httpx/curl) — plan jest deterministyczny; model
-  wchodzi w kolejnym tickecie.
+- **Provider realny** — zrobiony w T10 (`--provider openai`, sekcja wyżej);
+  T2 zostaje deterministyczny, żeby testy i CI nie wołały sieci.
 - **Persona w realnym prompcie modelu** — T6 składa sekcje persony i pokazuje
   je w `--show-context`; pętla jest deterministyczna, więc nie ma jeszcze
   providera, do którego te sekcje trafiają. Skille w prompcie zostają później.
@@ -303,6 +352,7 @@ host/
     profiles.py       # profil: walidacja, podzbiór narzędzi, allows()
     memory.py         # sekcje, budżet, fakty/supersede, FTS5
     persona.py        # karta: pola, character_book, budżet, containment
+    provider.py       # OpenAI-compatible: klucz, tools, tool_calls, redact
     cli.py            # argumenty, kody wyjścia, raport
   tests/              # unittest (stdlib)
 profiles/             # przykłady: research, writer, ops

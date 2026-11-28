@@ -5,13 +5,15 @@ Kody wyjścia:
 - 0 — `DONE` (wszystkie kroki wykonane i zapisane),
 - 3 — `UNKNOWN` (efekt mógł zajść; host nie powtarza),
 - 4 — `FAILED`, `FAILED_STORE` albo `FAILED_BUDGET` (efekt nie zaszedł lub krok był błędem),
-- 2 — błąd użycia, planu, profilu albo pamięci (żaden efekt nie powstał).
+- 2 — błąd użycia, planu, profilu, pamięci albo providera (brak klucza,
+  401/403; żaden efekt nie powstał).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,6 +21,7 @@ from . import loop as loop_mod
 from . import memory as memory_mod
 from . import persona as persona_mod
 from . import profiles as profiles_mod
+from . import provider as provider_mod
 from .mcp import McpClient, McpError
 from .store import StoreError
 
@@ -36,6 +39,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-steps", type=int, default=loop_mod.MAX_STEPS_DEFAULT, help="budzet krokow"
+    )
+    parser.add_argument(
+        "--provider",
+        choices=("mock", "openai"),
+        default="mock",
+        help="mock = plan deterministyczny (domyslnie); openai = realny model",
     )
     parser.add_argument(
         "--resume",
@@ -213,6 +222,27 @@ def main(argv: list[str] | None = None) -> int:
         if not args.quiet:
             print(line, flush=True)
 
+    if args.provider == "openai" and args.plan_json:
+        print(
+            "FAILED plan: --plan-json nie laczy sie z --provider openai",
+            file=sys.stderr,
+        )
+        return 2
+
+    chat_provider = None
+    if args.provider == "openai" and not args.resume:
+        try:
+            config = provider_mod.ProviderConfig.from_env()
+        except provider_mod.ProviderConfigError as exc:
+            print("FAILED provider: {}".format(exc), file=sys.stderr)
+            return 2
+        # Klucz nie moze trafic do env dziecka (perimetr MCP). Auth file i tak
+        # nie jest w env; zmienna z kluczem jest usuwana tu i w mcp.py.
+        os.environ.pop(provider_mod.ENV_KEY, None)
+        chat_provider = provider_mod.ChatProvider(config)
+        chat_provider.profile = profile
+        emit("PROVIDER openai model={} base={}".format(config.model, config.base_url))
+
     if card is not None:
         try:
             persona_sections = card.sections(
@@ -236,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         print("FAILED plan: {}".format(exc), file=sys.stderr)
         return 2
 
-    if plan is None and not args.resume:
+    if plan is None and not args.resume and chat_provider is None:
         try:
             plan = loop_mod.compile_plan(task)
         except loop_mod.PlanError as exc:
@@ -258,10 +288,25 @@ def main(argv: list[str] | None = None) -> int:
             max_steps=args.max_steps,
             resume=args.resume,
             profile=profile,
+            provider=chat_provider,
+            card=card,
+            memory_level=profile.memory if profile is not None else "lite",
+            memory_budget=(
+                args.memory_budget
+                if args.memory_budget is not None
+                else memory_mod.DEFAULT_BUDGET_TOKENS
+            ),
+            persona_budget=args.persona_budget,
             out=emit,
         )
     except loop_mod.PlanError as exc:
         print("FAILED plan: {}".format(exc), file=sys.stderr)
+        return 2
+    except provider_mod.ProviderAuthError as exc:
+        print(
+            "FAILED provider: {}".format(provider_mod.redact(str(exc))),
+            file=sys.stderr,
+        )
         return 2
     except StoreError as exc:
         print("FAILED_STORE {}".format(exc), file=sys.stderr)

@@ -94,6 +94,8 @@ weryfikowalny sam i mieści się w jednej sesji. „Blokuje" = krawędź zależn
 | T7 | Profile: konfiguracja, podzbiór narzędzi, 3 profile przykładowe | T2 | profil `research` nie może pisać | 2 dni |
 | T8 | TUI jako klient hosta (eventy + komendy) | T2, T3 | TUI pokazuje przebieg z hosta; brak regresji starego trybu | 3–4 dni |
 | T9 | Prawda dokumentów + `fmt`/`clippy` w bramce | — | liczby = kod; CI czerwony na formacie | 1–2 dni |
+| T10 | Provider OpenAI-compatible + realna pętla decyzji hosta | T2, T3b | live: plik powstaje, transkrypt bez klucza | 3–4 dni |
+| T3b | `--stateless` w hoście, koniec `#core`, wyrównanie klas | T3 | jeden wiersz `steps`, zero fantomów | 1 dzień |
 
 Kolejność: T0 → T1 → T2 → (T3, T5, T7 równolegle) → T6; T4 i T9 równolegle od startu;
 T8 po T3. T0 idzie pierwszy, bo stary rdzeń zostaje domyślny do parytetu — nie

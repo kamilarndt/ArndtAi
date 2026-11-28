@@ -99,14 +99,21 @@ Kolejność: T0 → T1 → T2 → (T3, T5, T7 równolegle) → T6; T4 i T9 równ
 T8 po T3. T0 idzie pierwszy, bo stary rdzeń zostaje domyślny do parytetu — nie
 można zostawić w nim cichych błędów, które podważają flagową gwarancję.
 
-## Bramki akceptacji (do wpisania w `GATES.md` po implementacji)
+## Bramki akceptacji
 
-- G32: host wykonuje zadanie end-to-end przez MCP (`write` + `read`).
-- G33: SIGKILL w środku efektu → `unknown`, bez duplikatu.
-- G34: Landlock odmawia poza workspace.
-- G35: pamięć — sonda 20 faktów, budżet, proweniencja.
-- G36: profil ogranicza narzędzia.
-- G37: TUI czyta eventy hosta bez regresji.
+Numeracja jest nadawana **w kolejności wdrożenia**, od G39 w górę (T0 = G39,
+T4 = G34, T1 = G41). Mapowanie ticket → bramka żyje w `GATES.md`; ten spec nie
+rezerwuje numerów z góry, bo kolejność merge'y bywa inna niż kolejność ticketów.
+
+- T0: błąd stanu zatrzymuje efekt; `unknown` nie mówi `DONE` — G39.
+- T4: Landlock odmawia poza workspace — G34 (numer z pierwotnej rezerwacji).
+- T1: klient odrzuca argumenty niezgodne ze schematem z `tools/list` — G41.
+- T2: host wykonuje zadanie end-to-end przez MCP.
+- T3: SIGKILL w środku efektu → `unknown`, bez duplikatu.
+- T5: pamięć — sonda 20 faktów, budżet, proweniencja.
+- T7: profil ogranicza narzędzia.
+- T8: TUI czyta eventy hosta bez regresji.
+- T9: dokumenty zgodne z kodem; `fmt`/`clippy` w bramce.
 
 ## Ryzyka
 

@@ -16,6 +16,7 @@ mod mcp;
 mod models;
 mod proactive;
 mod provider;
+mod sandbox;
 mod schema;
 mod sessions;
 mod settings;
@@ -124,6 +125,10 @@ fn run_cli() -> i32 {
             Err(code) => code,
         },
         "mcp" => serve_mcp(&args[1..]),
+        // Ukryta sonda bramki G34 (nie w `usage`): nakłada Landlock na cwd
+        // i probuje otworzyc sciezke. 0 = dozwolone, 3 = odmowa, 77 = brak
+        // Landlocka w jadrze. Tylko ta komenda i `mcp` dostaja sandbox.
+        "sandbox-probe" => sandbox_probe(&args[1..]),
         "tools" => {
             list_tools();
             0
@@ -486,7 +491,128 @@ fn serve_mcp(args: &[String]) -> i32 {
             }
         }
     }
+    // T4 (#6): perimetr zyje w granicy jadra, nie tylko w walidacji sciezek
+    // w `tools.rs`. Landlock nalozony tutaj obejmuje caly proces `mcp` i jego
+    // przyszle dzieci; workspace jest jedynym drzewem rw. Brak Landlocka to
+    // glosna odmowa startu (77), a nie cichy powrot do samego path jaila.
+    // Workspace moze jeszcze nie istniec (mcp tworzy `.agent` leniwie), wiec
+    // tworzymy go przed kanonizacja — inaczej restrict odrzucilby poprawna
+    // sciezke tylko dlatego, ze nikt jej wczesniej nie zalozyl.
+    if let Err(error) = std::fs::create_dir_all(&workspace) {
+        eprintln!(
+            "mcp: nie mozna utworzyc workspace {}: {}",
+            workspace.display(),
+            error
+        );
+        return sandbox::EXIT_BAD_WORKSPACE;
+    }
+    let restriction = match sandbox::restrict(&workspace) {
+        Ok(restriction) => restriction,
+        Err(sandbox::Error::Unsupported(why)) => {
+            eprintln!(
+                "mcp: brak Landlocka, perimetr nie wystartuje (exit {}): {}",
+                sandbox::EXIT_UNSUPPORTED,
+                why
+            );
+            return sandbox::EXIT_UNSUPPORTED;
+        }
+        Err(sandbox::Error::Workspace(why)) => {
+            eprintln!("mcp: {}", sandbox::Error::Workspace(why));
+            return sandbox::EXIT_BAD_WORKSPACE;
+        }
+        Err(error) => {
+            eprintln!("mcp: {}", error);
+            return 1;
+        }
+    };
+    eprintln!(
+        "mcp: Landlock ABI {} — rw tylko w {}",
+        restriction.abi,
+        restriction.workspace.display()
+    );
     mcp::serve(workspace)
+}
+
+/// Sonda bramki G34. Nakłada Landlock na katalog biezacy, sprawdza zapis
+/// w workspace i probuje otworzyc podana sciezke; rozstrzyga jadro, nie
+/// walidacja aplikacji.
+///
+/// Kody: 0 dozwolone, 3 `EACCES`, 4 `ENOENT`, 5 inny blad IO / nieudany
+/// test zapisu, 77 brak Landlocka, 2 zly workspace.
+fn sandbox_probe(args: &[String]) -> i32 {
+    let Some(target) = args.first() else {
+        eprintln!("sandbox-probe wymaga sciezki");
+        return 2;
+    };
+    let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let restriction = match sandbox::restrict(&workspace) {
+        Ok(restriction) => restriction,
+        Err(sandbox::Error::Unsupported(why)) => {
+            eprintln!("sandbox-probe: brak Landlocka: {}", why);
+            return sandbox::EXIT_UNSUPPORTED;
+        }
+        Err(sandbox::Error::Workspace(why)) => {
+            eprintln!("sandbox-probe: {}", sandbox::Error::Workspace(why));
+            return sandbox::EXIT_BAD_WORKSPACE;
+        }
+        Err(error) => {
+            eprintln!("sandbox-probe: {}", error);
+            return 1;
+        }
+    };
+    // G34 obiecuje workspace rw, nie tylko ro. Sprawdzamy to na tej samej
+    // granicy jadra: create+write+unlink pliku tymczasowego w korzeniu
+    // workspace. Plik jest usuwany od razu, wiec probe nie zostawia sladu.
+    if let Err(error) = probe_write_check(&restriction.workspace) {
+        eprintln!(
+            "sandbox-probe: workspace write check failed w {} ({})",
+            restriction.workspace.display(),
+            error
+        );
+        return sandbox::EXIT_IO_ERROR;
+    }
+    match std::fs::File::open(target) {
+        Ok(_) => {
+            println!(
+                "sandbox-probe: allowed target={} workspace={} abi={}",
+                target,
+                restriction.workspace.display(),
+                restriction.abi
+            );
+            sandbox::EXIT_ALLOWED
+        }
+        Err(error) => {
+            let (code, label) = match error.kind() {
+                std::io::ErrorKind::PermissionDenied => (sandbox::EXIT_DENIED, "denied"),
+                std::io::ErrorKind::NotFound => (sandbox::EXIT_NOT_FOUND, "not found"),
+                _ => (sandbox::EXIT_IO_ERROR, "io error"),
+            };
+            eprintln!(
+                "sandbox-probe: {} target={} workspace={} ({})",
+                label,
+                target,
+                restriction.workspace.display(),
+                error
+            );
+            code
+        }
+    }
+}
+
+/// Zapis kontrolny sondy: dowod, ze workspace jest rw po nalozeniu Landlocka.
+fn probe_write_check(workspace: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = workspace.join(format!(".sandbox-probe-{}.tmp", std::process::id()));
+    let attempt = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(b"landlock rw\n")?;
+        file.sync_all()
+    })();
+    let _ = std::fs::remove_file(&path);
+    attempt
 }
 
 /// Wskaznik ostatniej sesji w `.agent/resume` — jedyny sposob, by po restarcie
@@ -817,6 +943,24 @@ fn demo() -> i32 {
     println!("== DEMO ArndtAi ==");
     let mut results: Vec<(String, bool)> = Vec::new();
 
+    // G34: bez Landlocka `mcp` jest fail-closed (exit 77). Demo nie moze
+    // wtedy udawac, ze perimetr zadzialal — sekcje MCP sa jawne SKIP, a reszta
+    // sprawdzen leci w procesie (`mcp: false`). Na jadrze z Landlockiem bez zmian.
+    let perimetr = match sandbox::kernel_abi() {
+        Ok(abi) => {
+            println!("Perimetr MCP: Landlock ABI {abi}");
+            true
+        }
+        Err(sandbox::Error::Unsupported(why)) => {
+            println!("SKIP mcp: jadro bez Landlocka (exit {}) — {}", sandbox::EXIT_UNSUPPORTED, why);
+            false
+        }
+        Err(error) => {
+            println!("SKIP mcp: {}", error);
+            false
+        }
+    };
+
     // --- 1. petla z narzedziami przez MCP ---
     let ws1 = base.join("run1");
     let _ = std::fs::create_dir_all(&ws1);
@@ -826,7 +970,7 @@ fn demo() -> i32 {
         allowlist: tools::NAMES.iter().map(|n| n.to_string()).collect(),
         provider: Some("mock".to_string()),
         quiet: true,
-        mcp: true,
+        mcp: perimetr,
         memory: context::MemoryLevel::Lite,
         resume: false,
         model: None,
@@ -864,7 +1008,7 @@ fn demo() -> i32 {
         allowlist: tools::NAMES.iter().map(|n| n.to_string()).collect(),
         provider: Some("mock".to_string()),
         quiet: true,
-        mcp: true,
+        mcp: perimetr,
         memory: context::MemoryLevel::Lite,
         resume: false,
         model: None,
@@ -909,65 +1053,69 @@ fn demo() -> i32 {
     check(&mut results, "run3: sesja konczy sie czysto", r3.status == "DONE");
 
     // --- 4. MCP bezposrednio: handshake, tools/list, tools/call ---
-    let ws4 = base.join("run4");
-    let _ = std::fs::create_dir_all(&ws4);
-    match mcp::McpClient::spawn(&ws4) {
-        Ok(mut client) => {
-            let listed = client.list_tools().unwrap_or_default();
-            check(
-                &mut results,
-                &format!("mcp: tools/list zwraca {} narzedzia", tools::NAMES.len()),
-                listed.len() == tools::NAMES.len(),
-            );
-            // Kontrakt mcp.md: kazde wywolanie niesie wlasny `step_id`.
-            let ctxw = tools::CallCtx {
-                task_id: "demo".to_string(),
-                session_id: "demo".to_string(),
-                step_id: 1,
-            };
-            let wrote = client.call(
-                "fs.write",
-                &json!({"path": "mcp.txt", "content": "przez mcp"}),
-                &ctxw,
-            );
-            check(
-                &mut results,
-                "mcp: fs.write zadzialal",
-                matches!(&wrote, Ok(r) if r.ok),
-            );
-            check(
-                &mut results,
-                "mcp: plik z fs.write istnieje",
-                read_text(&ws4.join("mcp.txt")) == "przez mcp",
-            );
-            let ctx_read = tools::CallCtx { step_id: 2, ..ctxw.clone() };
-            let read = client.call("fs.read", &json!({"path": "mcp.txt"}), &ctx_read);
-            check(
-                &mut results,
-                "mcp: fs.read zwraca tresc",
-                matches!(
-                    &read,
-                    Ok(r) if r.ok
-                        && r.output.get("content").and_then(|v| v.as_str()) == Some("przez mcp")
-                ),
-            );
-            let ctx_notify = tools::CallCtx { step_id: 3, ..ctxw.clone() };
-            let notified = client.call("notify.send", &json!({"message": "mcp ok"}), &ctx_notify);
-            check(
-                &mut results,
-                "mcp: notify.send zwraca status queued",
-                matches!(
-                    &notified,
-                    Ok(r) if r.ok
-                        && r.output.get("status").and_then(|v| v.as_str()) == Some("queued")
-                ),
-            );
-            client.shutdown();
+    if perimetr {
+        let ws4 = base.join("run4");
+        let _ = std::fs::create_dir_all(&ws4);
+        match mcp::McpClient::spawn(&ws4) {
+            Ok(mut client) => {
+                let listed = client.list_tools().unwrap_or_default();
+                check(
+                    &mut results,
+                    &format!("mcp: tools/list zwraca {} narzedzia", tools::NAMES.len()),
+                    listed.len() == tools::NAMES.len(),
+                );
+                // Kontrakt mcp.md: kazde wywolanie niesie wlasny `step_id`.
+                let ctxw = tools::CallCtx {
+                    task_id: "demo".to_string(),
+                    session_id: "demo".to_string(),
+                    step_id: 1,
+                };
+                let wrote = client.call(
+                    "fs.write",
+                    &json!({"path": "mcp.txt", "content": "przez mcp"}),
+                    &ctxw,
+                );
+                check(
+                    &mut results,
+                    "mcp: fs.write zadzialal",
+                    matches!(&wrote, Ok(r) if r.ok),
+                );
+                check(
+                    &mut results,
+                    "mcp: plik z fs.write istnieje",
+                    read_text(&ws4.join("mcp.txt")) == "przez mcp",
+                );
+                let ctx_read = tools::CallCtx { step_id: 2, ..ctxw.clone() };
+                let read = client.call("fs.read", &json!({"path": "mcp.txt"}), &ctx_read);
+                check(
+                    &mut results,
+                    "mcp: fs.read zwraca tresc",
+                    matches!(
+                        &read,
+                        Ok(r) if r.ok
+                            && r.output.get("content").and_then(|v| v.as_str()) == Some("przez mcp")
+                    ),
+                );
+                let ctx_notify = tools::CallCtx { step_id: 3, ..ctxw.clone() };
+                let notified = client.call("notify.send", &json!({"message": "mcp ok"}), &ctx_notify);
+                check(
+                    &mut results,
+                    "mcp: notify.send zwraca status queued",
+                    matches!(
+                        &notified,
+                        Ok(r) if r.ok
+                            && r.output.get("status").and_then(|v| v.as_str()) == Some("queued")
+                    ),
+                );
+                client.shutdown();
+            }
+            Err(e) => {
+                eprintln!("  mcp nie wystartowal: {}", e);
+                check(&mut results, "mcp: serwer wystartowal", false);
+            }
         }
-        Err(e) => {
-            eprintln!("  mcp nie wystartowal: {}", e);
-            check(&mut results, "mcp: serwer wystartowal", false);
-        }
+    } else {
+        println!("SKIP mcp: handshake i tools/call pominiete — brak Landlocka");
     }
 
     // --- 5. kontrakt narzedzi: kody bledow i zapis atomowy ---

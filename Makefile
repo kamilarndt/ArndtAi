@@ -9,28 +9,31 @@ verify:
 	python3 scripts/verify.py --assert
 	@echo "VERIFY OK"
 
-# fmt + clippy. Lokalny toolchain 1.99.1 nie ma tych komponentow — wtedy LINT
-# jest jawnie pomijany, zeby `make verify` (pre-commit) dzialal bez nich.
+# fmt + clippy. Brak komponentu = blad (exit 1), bo nie da sie potwierdzic
+# bramki; dlatego lint NIE jest w `verify` (pre-commit musi dzialac lokalnie
+# bez komponentow). `verify-full` jest bramka docelowa i moze byc czerwona.
 lint:
 	@set -e; missing=0; \
 	if cargo fmt --version >/dev/null 2>&1; then \
 		cd app && cargo fmt --check; \
 		cd ..; \
 	else \
-		echo "LINT SKIPPED: brak rustfmt w toolchainie $$(rustc --version 2>/dev/null | cut -d' ' -f2)"; \
+		echo "LINT FAIL: brak rustfmt w toolchainie $$(rustc --version 2>/dev/null | cut -d' ' -f2)"; \
 		missing=1; \
 	fi; \
 	if cargo clippy --version >/dev/null 2>&1; then \
 		cd app && cargo clippy --all-targets -- -D warnings; \
 	else \
-		echo "LINT SKIPPED: brak clippy w toolchainie $$(rustc --version 2>/dev/null | cut -d' ' -f2)"; \
+		echo "LINT FAIL: brak clippy w toolchainie $$(rustc --version 2>/dev/null | cut -d' ' -f2)"; \
 		missing=1; \
 	fi; \
-	if [ $$missing -eq 1 ]; then \
-		echo "  Zainstaluj: rustup component add rustfmt clippy"; \
+	if [ $$missing -ne 0 ]; then \
+		echo "  To bramka docelowa, nie zielony wynik: rustup component add rustfmt clippy"; \
+		exit 1; \
 	fi
 
-# Pelna bramka: verify + lint. CI instaluje komponenty i wola wlasnie to.
+# Bramka docelowa: verify + lint. CI instaluje komponenty i wola wlasnie to;
+# lokalnie moze byc czerwona, gdy brakuje rustfmt/clippy albo kod ma dlug.
 verify-full: verify lint
 	@echo "VERIFY-FULL OK"
 

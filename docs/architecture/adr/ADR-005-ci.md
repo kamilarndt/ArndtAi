@@ -27,9 +27,12 @@ Hooki lokalne zostają — łapią błąd przed pushem i nie kosztują kolejki.
 Workflow instaluje `rustfmt` i `clippy` (`dtolnay/rust-toolchain` z
 `components`) i woła `make verify-full` = `make verify` + `make lint`.
 `lint` **nie** wchodzi do `make verify`, bo lokalny toolchain 1.99.1 nie ma
-tych komponentów, a hook `pre-commit` musi działać bez nich; `make lint`
-w takim wypadku kończy się jawnym komunikatem „LINT SKIPPED”. `make verify`
-pilnuje dodatkowo `scripts/check_docs.py` (stare liczby i frazy w dokumentach).
+tych komponentów, a hook `pre-commit` musi działać bez nich. `make lint` przy
+braku komponentu kończy się **niezerowym kodem** i komunikatem `LINT FAIL` —
+brak narzędzia nie jest zielonym wynikiem. `make verify-full` jest więc
+bramką **docelową** i może być czerwona do czasu przejścia fmt/clippy.
+`make verify` pilnuje dodatkowo `scripts/check_docs.py` (stare liczby i frazy
+w dokumentach).
 
 ## Konsekwencje
 

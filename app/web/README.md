@@ -21,15 +21,16 @@ i otwórz <http://127.0.0.1:8765/app/web/>.
 Inny port jest w porządku — ważne, żeby serwer startował z korzenia workspace'u,
 bo strona pobiera `/.agent/sessions/<id>.jsonl` z tego samego originu.
 
-## Sesja testowa z 12 typami eventów
+## Sesja testowa z 13 typami eventów
 
 ```sh
 python3 app/web/fixture_events.py --out .agent/sessions
 ```
 
-tworzy `.agent/sessions/fixture-12.jsonl` — 12 linii, po jednym evencie każdego
-typu (`.agent/` jest w `.gitignore`, więc repo zostaje czyste). Odśwież stronę:
-sesja pojawi się na liście i pokaże wszystkie 12 wariantów.
+tworzy `.agent/sessions/fixture-12.jsonl` (nazwa historyczna) — 13 linii,
+po jednym evencie każdego typu (`.agent/` jest w `.gitignore`, więc repo
+zostaje czyste). Odśwież stronę: sesja pojawi się na liście i pokaże wszystkie
+13 wariantów.
 
 Wariant z 100+ eventami (filtr i szukanie):
 
@@ -85,7 +86,7 @@ Endpointy: `GET /api/sessions`, `GET /api/sessions/<id>?since=N`,
 - **Lista sesji** z `.agent/sessions/*.jsonl`, najnowsze pierwsze: id pliku,
   pierwsze zdanie `task`, status z ostatniego `summary` (albo `brak`), czas
   ostatniego eventu.
-- **Widok sesji**: chronologiczna lista eventów; każdy z 12 typów ma własny
+- **Widok sesji**: chronologiczna lista eventów; każdy z 13 typów ma własny
   wygląd — `task` jako ramka zadania, `thought` przygaszony, `tool_call`
   z narzędziem i argumentami, `tool_result` zielony przy `ok:true` i czerwony
   przy `ok:false`, `tool_result_cached` / `tool_result_skipped` jako warianty
@@ -198,7 +199,7 @@ Różnice świadome względem TUI (poza wyglądem samych znaków ramki):
 | plik | rola |
 |---|---|
 | `index.html` | szkielet: pasek górny, lista sesji, widok sesji, pasek stanu |
-| `app.js` | pobieranie spisu, tail po offsecie, render 12 typów, filtr i szukanie |
+| `app.js` | pobieranie spisu, tail po offsecie, render 13 typów, filtr i szukanie |
 | `markdown.js` | render markdownu w treści asystenta (nagłówki, listy, kod, cytat, tabela) |
 | `style.css` | paleta, układ, wygląd markdownu (w tym wąski wariant ramek) |
-| `fixture_events.py` | generator sesji testowej (12 typów; `--pad N` dokłada eventy, `--markdown` daje próbkę markdownu) |
+| `fixture_events.py` | generator sesji testowej (13 typów; `--pad N` dokłada eventy, `--markdown` daje próbkę markdownu) |

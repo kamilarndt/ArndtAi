@@ -134,7 +134,7 @@ pętlę uczenia (opisy w `docs/STATUS.md`).
 ## 8. Web i sterowanie (`app/web/`)
 
 - `index.html` + `app.js` + `markdown.js` + `style.css` — bez frameworka i bez
-  build-stepu. Strona czyta `.agent/sessions/*.jsonl` (12 typów eventów), ma
+  build-stepu. Strona czyta `.agent/sessions/*.jsonl` (13 typów eventów), ma
   filtr, szukanie i tail po pełnych liniach.
 - `serve.py` (stdlib) — `GET /api/sessions`, `GET /api/sessions/<id>?since=N`,
   `GET /api/status`, `POST /api/run`, `POST /api/stop`; serwuje też pliki

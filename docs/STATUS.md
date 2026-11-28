@@ -20,7 +20,8 @@ T1–T9 według `docs/specs/2026-11-27-python-host-trust-core.md`.
 - **Dokumenty przestały kłamać:** `README.md`, ten plik i `ARCHITECTURE.md`
   podają zmierzone liczby; `scripts/check_docs.py` w `make verify` odrzuca
   powrót starych fraz i liczb (pełna lista w skrypcie). `make lint`
-  (fmt + clippy) jest osobną bramką; CI woła `make verify-full`.
+  (fmt + clippy) jest osobną bramką; CI woła `make verify-full`, który jest
+  **bramką docelową** i do czasu przejścia fmt/clippy może być czerwony.
 
 ## Co działa (z dowodem)
 
@@ -40,15 +41,16 @@ T1–T9 według `docs/specs/2026-11-27-python-host-trust-core.md`.
 | zrzut `--screenshot` | dwa testy w `app/tests/cli.rs` (PNG 960×608, rozmiar `83x38`, brak ścieżki → exit 2) — dodane przez CA w rundzie 19 |
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
-| kontrakty | `mcp.md` v0.2 (+`fs.append`), `events.md` (+`repair`, tabele M1) |
+| kontrakty | `mcp.md` v0.2 (dokument; kod nadal `CONTRACT_VERSION = 0.1` — do podniesienia w T1), `events.md` (+`repair`, tabele M1) |
 | bramki | `GATES.md` G1–G31 z hashami |
 
 ## Co pozostaje (M1)
 
 1. ~~Faza C — web UI (MVP)~~ — `app/web/` (HTML+JS, bez zależności): lista sesji,
-   12 typów eventów, filtr `kind`, szukanie, tail po pełnych liniach; sprawdzone
-   w Orca browser (commit `d52a675`, zrzut `app/shots/faza-c-sesja.png`). Zostaje
-   przeniesienie renderu markdown z TUI i sterowanie zadaniami (poza MVP).
+   13 typów eventów, filtr `kind`, szukanie, tail po pełnych liniach; sprawdzone
+   w Orca browser (commit `d52a675`, zrzut `app/shots/faza-c-sesja.png`).
+   Render markdown (`markdown.js`) i sterowanie zadaniami (`serve.py`:
+   `POST /api/run`, `POST /api/stop`) są w środku.
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): ticket T0 domyka ciche błędy starego rdzenia,

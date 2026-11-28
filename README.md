@@ -61,7 +61,8 @@ python3 app/web/serve.py --workspace /tmp/ws --port 8766 \
 - Jeden writer bazy: dwa procesy na tym samym workspace to nie jest wspierany
   scenariusz (poza perimetrem MCP, który ma własną bramkę).
 - Bez podpisu binarki i bez auto-update. CI po stronie GitHuba jest aktywne
-  (`.github/workflows/verify.yml`).
+  (`.github/workflows/verify.yml`); `make verify-full` jest bramką docelową
+  i do czasu przejścia fmt/clippy może być czerwona.
 
 Stan szczegółowy: `docs/STATUS.md`; bramki i dowody: `GATES.md`.
 
@@ -166,10 +167,10 @@ wykonaniu krok jest `done` w `.agent/state.db`. Odmowa kończy się wpisem
 
 ## CI
 
-`make verify` (build, testy, demo, dowody, spójność dokumentów) uruchamia się
-w trzech miejscach: hook `pre-commit`, hook `pre-push` i GitHub Actions
-(`.github/workflows/verify.yml`). CI instaluje `rustfmt` i `clippy` oraz woła
-`make verify-full` (= `verify` + `lint`); lokalnie `make lint` kończy się
-czytelnym komunikatem, gdy toolchain nie ma tych komponentów. Repo jest
-publiczne, więc minuty Actions są darmowe — pierwszy przebieg: `success`
-([44702648228](https://github.com/kamilarndt/ArndtAi/actions/runs/44702648228)).
+`make verify` (build, testy, demo, dowody, spójność dokumentów) jest zielone
+lokalnie i w hookach. CI (`.github/workflows/verify.yml`) od T9 woła
+`make verify-full` (= `verify` + `lint`), ale to **bramka docelowa**: dziś może
+być czerwona, dopóki kod nie przejdzie `cargo fmt --check` i `clippy -D warnings`.
+`make lint` przy braku `rustfmt`/`clippy` kończy się **niezerowym kodem**
+i komunikatem `LINT FAIL` — brak narzędzia nie jest „zielonym” wynikiem.
+Repo jest publiczne, więc minuty Actions są darmowe.

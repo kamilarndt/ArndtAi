@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Generator sesji testowej dla web UI (Faza C).
 
-Tworzy plik JSONL zgodny z kontraktem `docs/contracts/events.md` (v1) z
-dokładnie jednym eventem każdego z 12 typów:
+Tworzy plik JSONL zgodny z kontraktem `docs/contracts/events.md` (v2) z
+dokładnie jednym eventem każdego z 13 typów:
 
     python3 app/web/fixture_events.py --out /tmp/fx
 
-daje `/tmp/fx/fixture-12.jsonl` (12 linii). `--pad N` dokłada N dodatkowych
-eventów (thought / tool_call / tool_result), żeby sprawdzić filtr i szukanie
-na sesji z 100+ wpisami; domyślnie plik ma dokładnie 12 linii.
+daje `/tmp/fx/fixture-12.jsonl` (nazwa historyczna, 13 linii). `--pad N` dokłada
+N dodatkowych eventów (thought / tool_call / tool_result), żeby sprawdzić filtr
+i szukanie na sesji z 100+ wpisami; domyślnie plik ma dokładnie 13 linii.
 
 Skrypt tylko pisze plik wzorcowy — nie dotyka `.agent/` ani niczego w repo.
 """
@@ -200,7 +200,7 @@ def markdown_events(base: int) -> list[dict[str, Any]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sesja JSONL z 12 typami eventów (kontrakt v1).")
+    parser = argparse.ArgumentParser(description="Sesja JSONL z 13 typami eventów (kontrakt v2).")
     parser.add_argument("--out", required=True, help="katalog docelowy (powstanie, jeśli go nie ma)")
     parser.add_argument("--pad", type=int, default=0, help="ile dodatkowych eventów dołożyć (domyślnie 0)")
     parser.add_argument("--name", default=None, help="nazwa pliku bez .jsonl (domyślnie fixture-12 / fixture-md)")

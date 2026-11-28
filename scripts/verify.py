@@ -61,6 +61,12 @@ def run_check(name: str, argv: list[str], cwd: Path, at_ms: int) -> dict:
     CHECKS_DIR.mkdir(exist_ok=True)
     log = CHECKS_DIR / f"{at_ms}-{name}.log"
     log.write_text(output)
+    if proc.returncode != 0:
+        # CI pokazuje tylko stdout verify.py; bez tego ogon nie trafia do logu
+        # Actions i nie wiadomo, ktory test padl.
+        print(f"--- {name} FAILED (exit {proc.returncode}); ostatnie linie:")
+        for line in output.strip().splitlines()[-60:]:
+            print(line)
     return {
         "check": name,
         "passed": proc.returncode == 0,

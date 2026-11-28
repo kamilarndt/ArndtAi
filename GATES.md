@@ -275,33 +275,56 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G34: Landlock w trust core — granica jadra, nie walidacja aplikacji
   CHECK: cd app && cargo test --quiet; target/debug/ardntai sandbox-probe <sciezka> (cwd = workspace)
-  EXPECT: 268 unit + 32 integration, exit 0; probe: plik w workspace = 0,
-          /etc/hostname = 3, symlink poza workspace = 3; jadro bez Landlocka = 77
+  EXPECT: 270 unit + 36 integration, exit 0; probe: plik w workspace = 0,
+          /etc/hostname = 3, brak pliku = 4, inny blad IO = 5, symlink poza
+          workspace = 3; jadro bez Landlocka = 77; zly workspace (`/`, `$HOME`,
+          przodek `$HOME`) = 2 przed nalozeniem reguly
   CWD: app
-  EVIDENCE: 2026-11-27 — `app/src/sandbox.rs` wykrywa ABI przez
-  `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)` i nakłada
-  ruleset (crate `landlock 0.4.4`, przypiety) na wlasny proces: `workspace` jako
-  jedyne drzewo rw, zero dodatkowych sciezek ro. `restrict()` jest wolane tylko
-  dla `ardntai mcp` (przed pierwszym wywolaniem narzedzia) i ukrytej sondy
-  `sandbox-probe`; TUI, demo i testy jednostkowe nie dostaja Landlocka.
-  Wymuszony status musi byc `FullyEnforced` + `no_new_privs`; czesciowe
-  wymuszenie to blad, nie cichy sandbox. Na tej maszynie (kernel 7.0.0-44)
-  ABI = 8; crate 0.4.4 zna do ABI 6, wiec prawa plikowe sa te z V6 — ABI 7/8
-  dodaje prawa, ktorych perimetr nie uzywa (`crate_abi(8) == ABI::V6`).
-  Zmierzone exit code (2026-11-27, `a.txt` w workspace, `/etc/hostname`,
-  symlink -> `/etc/hostname`): 0 / 3 / 3, kazda odmowa to `EACCES` jadra;
-  `~/.bashrc` i `/proc/self/status` tez 3 (poza workspace).
-  sha256 sumy kontrolnej tych trzech kodow (`allow_workspace=0`,
-  `deny_etc_hostname=3`, `deny_symlink_outside=3`) =
-  `339f8fdcbd085c8ae55cd23b1602d7d65203080e0f05c0392728541bc5d27b73`.
-  `make verify`: 5/5 checkow, exit 0 (build, own-tests, demo, security,
-  durability); pelny dowod przebiegu w `checks/evidence.json`. Testy: `sandbox_probe_allows_a_file_in_the_workspace`,
+  EVIDENCE: 2026-11-27, poprawki po review 2026-11-28 — `app/src/sandbox.rs`
+  wykrywa ABI przez `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`
+  i nakłada ruleset (crate `landlock 0.4.4`, przypiety) na wlasny proces:
+  `workspace` jako jedyne drzewo rw, zero dodatkowych sciezek ro. `restrict()`
+  jest wolane tylko dla `ardntai mcp` (przed pierwszym wywolaniem narzedzia)
+  i ukrytej sondy `sandbox-probe`; TUI, demo i testy jednostkowe nie dostaja
+  Landlocka. Wymuszony status musi byc `FullyEnforced` + `no_new_privs`;
+  czesciowe wymuszenie to blad, nie cichy sandbox.
+  **Walidacja workspace (review, wysoka):** po kanonizacji `restrict` odrzuca
+  `Error::Workspace` dla `/`, `/etc`, `/usr`, `/bin`, `/lib`, `/proc`, `/dev`,
+  `/sys`, `$HOME` i kazdego przodka `$HOME` (np. `/home`) — exit 2, zanim
+  powstanie ruleset; `mcp -w $HOME` nie przepuszcza juz `~/.ssh`. `mcp`
+  tworzy brakujacy workspace (`create_dir_all`) przed walidacja, wiec
+  `mcp -w <nowy katalog>` startuje jak wczesniej.
+  **Probe (review, srednie):** exit 3 tylko dla `PermissionDenied`/`EACCES`;
+  `ENOENT` = 4, inny blad (np. `ENOTDIR`) = 5. Probe robi tez create+write+unlink
+  pliku `.sandbox-probe-<pid>.tmp` w workspace — dowod, ze granica jest rw,
+  nie tylko ro; po sukcesie nie zostaje plik kontrolny.
+  **Bez Landlocka (review, srednie):** `mcp` wypisuje na stderr przyczyne
+  (ENOSYS/EOPNOTSUPP/EINVAL) i konczy 77; `sandbox-probe` = 77; testy
+  integracyjne drukuja `SKIP ... jadro bez Landlock`; `demo` jawnie SKIP-uje
+  sekcje MCP (`SKIP mcp: jadro bez Landlocka ...`) i nie liczy ich jako FAIL —
+  reszta sprawdzen idzie w procesie z `mcp: false`.
+  Na tej maszynie (kernel 7.0.0-44) ABI = 8; crate 0.4.4 zna do ABI 6, wiec
+  prawa plikowe sa te z V6 — ABI 7/8 dodaje prawa, ktorych perimetr nie uzywa
+  (`crate_abi(8) == ABI::V6`).
+  **Dowod reczny (surowy stdout+stderr, workspace `/tmp/arndtai-g34-ws`,
+  2026-11-28):** `a.txt` -> 0, `/etc/hostname` -> 3, symlink -> `/etc/hostname`
+  -> 3; kazda odmowa to `EACCES` jadra. sha256 calego strumienia (trzy komendy,
+  w tej kolejnosci) = `ca482af9382db22182a806a4153149933d147d8d998b5af280bc24db90480bdc`.
+  Dodatkowo `~/.bashrc` i `/proc/self/status` -> 3; `brak.txt` -> 4;
+  `a.txt/x` -> 5. Reprodukcja: `cd /tmp/arndtai-g34-ws && /home/karndt/projects/ArndtAi-t4/app/target/debug/ardntai sandbox-probe a.txt`.
+  `make verify` (2026-11-28): 5/5 checkow, exit 0 (build, own-tests, demo,
+  security, durability); pelny dowod w `checks/evidence.json`. Testy:
+  `sandbox_probe_allows_a_file_in_the_workspace`,
+  `sandbox_probe_reports_a_missing_file_as_4`,
+  `sandbox_probe_reports_other_io_errors_as_5`,
   `sandbox_probe_denies_etc_hostname`,
   `sandbox_probe_denies_a_symlink_pointing_outside_the_workspace`,
+  `mcp_refuses_home_and_root_workspace`,
+  `mcp_creates_a_missing_workspace_and_starts`,
   `kernel_abi_is_reported_or_explicitly_unsupported`,
   `crate_abi_caps_newer_kernels_at_the_known_set`,
+  `workspace_validation_rejects_system_and_home_directories`,
+  `workspace_validation_accepts_a_project_directory`,
   `canonicalization_failure_is_a_loud_error_not_a_panic`.
-  **Jadro bez Landlocka (ENOSYS/EOPNOTSUPP/EINVAL):** `sandbox-probe` konczy
-  sie kodem 77, `mcp` odmawia startu z jawnym komunikatem (tez 77) zamiast
-  udawac sandbox, a testy integracyjne drukuja `SKIP ... jadro bez Landlock`
-  i przechodza bez twierdzenia, ze granica istnieje.
+  **Ograniczenie dowodu:** jadra bez Landlocka nie ma na tej maszynie, wiec
+  sciezka 77/SKIP jest pokryta testami kodu, nie pomiarem na takim jadrze.

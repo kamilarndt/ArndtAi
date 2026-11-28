@@ -25,13 +25,23 @@ use std::path::{Path, PathBuf};
 pub const EXIT_ALLOWED: i32 = 0;
 /// Probe: jadro odmowilo dostepu (`EACCES`).
 pub const EXIT_DENIED: i32 = 3;
+/// Probe: plik nie istnieje (`ENOENT`) — to nie jest odmowa sandboxa.
+pub const EXIT_NOT_FOUND: i32 = 4;
+/// Probe: inny blad wejscia/wyjscia (np. `ENOTDIR`) albo nieudany test zapisu.
+pub const EXIT_IO_ERROR: i32 = 5;
 /// Probe / `mcp`: jadro nie wspiera Landlock (albo ma go wylaczonego).
 pub const EXIT_UNSUPPORTED: i32 = 77;
+/// `mcp` / probe: workspace jest katalogiem systemowym albo domowym (blad uzycia).
+pub const EXIT_BAD_WORKSPACE: i32 = 2;
 
 const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
 /// Ostatni ABI znany crate'owi `landlock` 0.4.4. Nowsze jadra (tu: 8) obsluguja
 /// ten zestaw praw; roznica ABI 7/8 dotyczy praw, ktorych perimetr nie uzywa.
 const CRATE_MAX_ABI: ABI = ABI::V6;
+
+/// Katalogi, ktorych nie wolno podac jako workspace: sandbox na nich nie jest
+/// sandboxem (caly system albo dane uzytkownika bylyby "w workspace").
+const SYSTEM_DIRS: [&str; 8] = ["/", "/etc", "/usr", "/bin", "/lib", "/proc", "/dev", "/sys"];
 
 #[derive(Debug)]
 pub enum Error {
@@ -39,6 +49,8 @@ pub enum Error {
     Unsupported(String),
     /// Landlock jest, ale nie udalo sie go nalozyc albo nie jest w pelni wymuszony.
     Failed(String),
+    /// Workspace jest zbyt szeroki, zeby cokolwiek znaczyl (np. `/`, `$HOME`).
+    Workspace(String),
 }
 
 impl fmt::Display for Error {
@@ -46,6 +58,7 @@ impl fmt::Display for Error {
         match self {
             Error::Unsupported(why) => write!(f, "Landlock niedostepny: {}", why),
             Error::Failed(why) => write!(f, "Landlock nie nalozony: {}", why),
+            Error::Workspace(why) => write!(f, "niedozwolony workspace: {}", why),
         }
     }
 }
@@ -99,16 +112,51 @@ fn crate_abi(abi: i32) -> ABI {
     }
 }
 
-/// Nalaya Landlock na biezacy proces: `workspace` rw, wszystko inne odciete.
+/// `$HOME` w formie kanonicznej, jesli da sie go odczytac.
+fn home_dir() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(std::fs::canonicalize(&home).unwrap_or(home))
+}
+
+/// Odrzuca workspace, na ktorym sandbox nie znaczylby nic: katalog systemowy,
+/// katalog domowy albo jego przodek (np. `/home`). Sprawdzamy po kanonizacji,
+/// zeby `-w $HOME/..` nie omijalo reguly.
+fn validate_workspace(workspace: &Path) -> Result<(), Error> {
+    if SYSTEM_DIRS.iter().any(|dir| workspace == Path::new(dir)) {
+        return Err(Error::Workspace(format!(
+            "{} jest katalogiem systemowym; wybierz katalog projektu",
+            workspace.display()
+        )));
+    }
+    if let Some(home) = home_dir() {
+        if workspace == home {
+            return Err(Error::Workspace(format!(
+                "{} jest katalogiem domowym (~); wybierz katalog projektu",
+                workspace.display()
+            )));
+        }
+        if home.starts_with(workspace) {
+            return Err(Error::Workspace(format!(
+                "{} jest nadrzedny nad katalogiem domowym ({}); wybierz katalog projektu",
+                workspace.display(),
+                home.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Nakłada Landlock na biezacy proces: `workspace` rw, wszystko inne odciete.
 ///
 /// Wywoluj raz, po sparsowaniu argumentow, a przed pierwsza operacja na
 /// plikach. Regula jest nieodwracalna — nie da sie jej zdjac w tym procesie.
 pub fn restrict(workspace: &Path) -> Result<Restriction, Error> {
-    let abi = kernel_abi()?;
     // Regula dziala na hierarchii, wiec sciezka musi byc kanoniczna: inaczej
     // wpis przez symlink wskazywalby inne drzewo niz to, ktore widzi jadro.
     let workspace = std::fs::canonicalize(workspace)
         .map_err(|e| Error::Failed(format!("workspace {}: {}", workspace.display(), e)))?;
+    validate_workspace(&workspace)?;
+    let abi = kernel_abi()?;
     let access = AccessFs::from_all(crate_abi(abi));
 
     // Best-effort jest tu celowe: jadro z ABI < 6 nie zna czesci praw
@@ -160,6 +208,10 @@ mod tests {
         assert_eq!(crate_abi(8), ABI::V6, "ABI 7/8 nie dodaje praw plikowych, ktorych uzywamy");
     }
 
+    /// Uwaga: `restrict()` jest **nieodwracalne** — po `restrict_self` proces
+    /// traci dostep do wszystkiego poza workspace i nie da sie tego cofnac.
+    /// Dlatego ten test podaje nieistniejacy katalog: wywolanie konczy sie
+    /// przed `restrict_self`, wiec nie naklada Landlocka na proces testowy.
     #[test]
     fn canonicalization_failure_is_a_loud_error_not_a_panic() {
         let missing = std::env::temp_dir().join("arndtai-sandbox-nie-ma-takiego-katalogu");
@@ -167,6 +219,54 @@ mod tests {
             Err(Error::Failed(why)) => assert!(why.contains("workspace")),
             Ok(_) => panic!("restrict nie moze przyjac nieistniejacego workspace"),
             Err(Error::Unsupported(_)) => {}
+            Err(Error::Workspace(_)) => {}
         }
+    }
+
+    #[test]
+    fn workspace_validation_rejects_system_and_home_directories() {
+        assert!(matches!(validate_workspace(Path::new("/")), Err(Error::Workspace(_))));
+        assert!(matches!(
+            validate_workspace(Path::new("/etc")),
+            Err(Error::Workspace(_))
+        ));
+        assert!(matches!(
+            validate_workspace(Path::new("/proc")),
+            Err(Error::Workspace(_))
+        ));
+        if let Some(home) = home_dir() {
+            assert!(
+                matches!(validate_workspace(&home), Err(Error::Workspace(_))),
+                "katalog domowy {} musi byc odrzucony",
+                home.display()
+            );
+            if let Some(parent) = home.parent() {
+                assert!(
+                    matches!(validate_workspace(parent), Err(Error::Workspace(_))),
+                    "przodek katalogu domowego {} musi byc odrzucony",
+                    parent.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_validation_accepts_a_project_directory() {
+        let dir = std::env::temp_dir().join(format!(
+            "arndtai-sandbox-ws-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        assert!(
+            validate_workspace(&canonical).is_ok(),
+            "zwykly katalog projektu ma byc dozwolony: {}",
+            canonical.display()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

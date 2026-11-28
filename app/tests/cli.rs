@@ -1621,6 +1621,92 @@ fn sandbox_probe_allows_a_file_in_the_workspace() {
         return;
     }
     assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+    // G34 obiecuje rw: probe robi create+write+unlink w workspace, więc po
+    // sukcesie nie ma prawa zostać plik kontrolny.
+    let leftovers: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with(".sandbox-probe-"))
+        .collect();
+    assert!(leftovers.is_empty(), "probe zostawil pliki kontrolne: {:?}", leftovers);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sandbox_probe_reports_a_missing_file_as_4() {
+    let dir = temp_dir("sandbox-missing");
+    let out = run(&dir, &["sandbox-probe", "nie-ma.txt"]);
+    if skip_without_landlock(&out, "sandbox_probe_reports_a_missing_file_as_4") {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert_eq!(out.code, 4, "stderr: {} stdout: {}", out.stderr, out.stdout);
+    assert!(out.stderr.contains("not found"), "stderr: {}", out.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sandbox_probe_reports_other_io_errors_as_5() {
+    let dir = temp_dir("sandbox-io");
+    std::fs::write(dir.join("w.txt"), "ok").unwrap();
+    // ENOTDIR: komponent sciezki jest plikiem, nie katalogiem.
+    let out = run(&dir, &["sandbox-probe", "w.txt/x"]);
+    if skip_without_landlock(&out, "sandbox_probe_reports_other_io_errors_as_5") {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert_eq!(out.code, 5, "stderr: {} stdout: {}", out.stderr, out.stdout);
+    assert!(out.stderr.contains("io error"), "stderr: {}", out.stderr);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_refuses_home_and_root_workspace() {
+    let dir = temp_dir("sandbox-ws");
+    let root = run(&dir, &["mcp", "-w", "/"]);
+    assert_eq!(root.code, 2, "stderr: {}", root.stderr);
+    assert!(
+        root.stderr.contains("niedozwolony workspace")
+            && root.stderr.contains("katalogiem systemowym"),
+        "stderr: {}",
+        root.stderr
+    );
+
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            let out = run(&dir, &["mcp", "-w", &home]);
+            assert_eq!(out.code, 2, "stderr: {}", out.stderr);
+            assert!(
+                out.stderr.contains("niedozwolony workspace")
+                    && out.stderr.contains("katalogiem domowym"),
+                "stderr: {}",
+                out.stderr
+            );
+            // Probe ma te sama bramke: cwd = $HOME to tez odmowa (exit 2).
+            let home_dir = std::path::Path::new(&home);
+            if home_dir.is_dir() {
+                let probe = run(home_dir, &["sandbox-probe", "x"]);
+                assert_eq!(probe.code, 2, "stderr: {}", probe.stderr);
+                assert!(probe.stderr.contains("katalogiem domowym"));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_creates_a_missing_workspace_and_starts() {
+    let dir = temp_dir("sandbox-mkws");
+    let ws = dir.join("nowy");
+    let out = run(&dir, &["mcp", "-w", ws.to_str().unwrap()]);
+    assert!(ws.is_dir(), "mcp ma utworzyc brakujacy workspace");
+    if skip_without_landlock(&out, "mcp_creates_a_missing_workspace_and_starts") {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("Landlock ABI"), "stderr: {}", out.stderr);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1633,6 +1719,7 @@ fn sandbox_probe_denies_etc_hostname() {
         return;
     }
     assert_eq!(out.code, 3, "stderr: {} stdout: {}", out.stderr, out.stdout);
+    assert!(out.stderr.contains("denied"), "stderr: {}", out.stderr);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1648,6 +1735,7 @@ fn sandbox_probe_denies_a_symlink_pointing_outside_the_workspace() {
         return;
     }
     assert_eq!(out.code, 3, "stderr: {} stdout: {}", out.stderr, out.stdout);
+    assert!(out.stderr.contains("denied"), "stderr: {}", out.stderr);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -14,8 +14,9 @@ Bramki w T2:
   powtórki (at-most-once).
 
 Plan jest deterministyczny (ta sama gramatyka co mock w Rust: `write a.txt :: x;
-read a.txt`), więc walking skeleton nie potrzebuje modelu. Provider jest poza
-zakresem T2.
+read a.txt`), więc walking skeleton nie potrzebuje modelu. Provider realny
+(T10) wchodzi przez `provider=`, ale korzysta z tego samego `StepRunner`:
+te same bramki, `proposed` przed efektem i polityka crashu.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+from . import memory as memory_mod
+from . import provider as provider_mod
 from . import store as store_mod
 from .mcp import ToolResult, validate_arguments
 
@@ -132,6 +135,7 @@ class Outcome:
     steps: list[StepOutcome] = field(default_factory=list)
     recovered: list[StepOutcome] = field(default_factory=list)
     contract_version: str | None = None
+    usage: dict = field(default_factory=dict)
 
     @property
     def exit_code(self) -> int:
@@ -147,6 +151,7 @@ class Outcome:
             "contract_version": self.contract_version,
             "steps": [step.as_dict() for step in self.steps],
             "recovered": [step.as_dict() for step in self.recovered],
+            "usage": self.usage,
         }
 
 
@@ -341,6 +346,560 @@ def _crash_requested() -> bool:
     return os.environ.get(CRASH_ENV, "").strip() in ("1", "yes", "true")
 
 
+@dataclass
+class _Attempt:
+    """Wynik jednej próby kroku: bramki, stan, `tools/call` albo replay."""
+
+    outcome: StepOutcome | None = None
+    status: str | None = None
+    reason: str = ""
+    observation: dict | None = None
+    replay: bool = False
+
+
+class StepRunner:
+    """Wykonanie jednego kroku z bramkami i stanem.
+
+    Wspólne dla planu deterministycznego i pętli providera: dzięki temu oba
+    tryby mają identyczną allowlistę, profil, schemat, `proposed` przed
+    efektem i politykę crashu.
+    """
+
+    def __init__(
+        self, client, store, session, task_id, log, out, profile, tools, *, secret=None
+    ):
+        self.client = client
+        self.store = store
+        self.session = session
+        self.task_id = task_id
+        self.log = log
+        self.out = out
+        self.profile = profile
+        self.tools = tools
+        self.secret = secret
+
+    def _safe(self, text):
+        return provider_mod.redact(str(text), self.secret)
+
+    def _out(self, text):
+        self.out(self._safe(text))
+
+    def _event(self, kind, **payload):
+        self.log.event(kind, **provider_mod.redact_obj(payload, self.secret))
+
+    def attempt(self, index: int, tool: str, args: dict) -> _Attempt:
+        effect = EFFECT_CLASS.get(tool, "irreversible")
+
+        # Bramka profilu (T7): narzędzie spoza profilu nie jest wołane, nawet
+        # jeśli jest w tools/list. Brak profilu = brak tej bramki.
+        if self.profile is not None and not self.profile.allows(tool):
+            self._out("GATE DENIED {} poza profilem {}".format(tool, self.profile.name))
+            self._event(
+                "tool_denied", step=index, tool=tool,
+                reason="PROFILE", profile=self.profile.name,
+            )
+            return _Attempt(
+                outcome=StepOutcome(
+                    index, tool, "denied", code="DENIED",
+                    effect_class=effect, detail="profil '{}'".format(self.profile.name),
+                ),
+                status=FAILED,
+                reason="narzedzie '{}' poza profilem '{}'".format(tool, self.profile.name),
+            )
+
+        if tool not in self.tools:
+            # Bramka allowlisty: narzędzie spoza tools/list nie jest wołane.
+            self._out("GATE DENIED {} poza allowlista z tools/list".format(tool))
+            self._event("tool_denied", step=index, tool=tool, reason="ALLOWLIST")
+            return _Attempt(
+                outcome=StepOutcome(index, tool, "denied", code="DENIED", effect_class=effect),
+                status=FAILED,
+                reason="narzedzie '{}' poza allowlista".format(tool),
+            )
+
+        schema = self.tools[tool]["inputSchema"]
+        problems = validate_arguments(schema, args)
+        if problems:
+            detail = "; ".join(problems)
+            self._out("GATE SCHEMA_ERROR {}: {}".format(tool, detail))
+            self._event("store_error", step=index, stage="schema", message=detail)
+            return _Attempt(
+                outcome=StepOutcome(
+                    index, tool, "failed", code="SCHEMA_ERROR",
+                    effect_class=effect, detail=detail,
+                ),
+                status=FAILED,
+                reason="SCHEMA_ERROR: {}".format(detail),
+            )
+
+        args_json = json.dumps(args, ensure_ascii=False, sort_keys=True)
+
+        # Bramka stanu: wiersz `proposed` musi powstać PRZED efektem.
+        try:
+            prior = self.store.fetch_step(self.session, index)
+        except store_mod.StoreError as exc:
+            self._out("FAILED_STORE stan niedostepny: {}".format(exc))
+            self._event("store_error", step=index, stage="fetch", message=str(exc))
+            return _Attempt(status=FAILED_STORE, reason="stan niedostepny: {}".format(exc))
+
+        if prior is not None:
+            same = prior.tool == tool and prior.args_json == args_json
+            # Klasa należy do ZAPISANEGO kroku: to jego efekt jest niepewny.
+            effect = EFFECT_CLASS.get(prior.tool, "irreversible")
+            if same and prior.status == "done":
+                self._out("STEP {} {} replay (krok juz wykonany)".format(index, tool))
+                observation = None
+                try:
+                    if prior.result_json:
+                        observation = json.loads(prior.result_json)
+                except (TypeError, json.JSONDecodeError):
+                    observation = None
+                return _Attempt(
+                    outcome=StepOutcome(
+                        index,
+                        tool,
+                        "done",
+                        effect_class=effect,
+                        detail="wynik z zapisanego kroku (replay)",
+                    ),
+                    replay=True,
+                    observation=observation,
+                )
+            if prior.status in ("proposed", "abandoned"):
+                if not same:
+                    reason = (
+                        "step {} jest juz uzyty z innymi argumentami (tool={})".format(
+                            index, prior.tool
+                        )
+                    )
+                    self._out("FAILED {}".format(reason))
+                    return _Attempt(status=FAILED, reason=reason)
+                if effect in RETRY_AFTER_CRASH:
+                    # At-least-once dla read/idempotent: powtórka z tą samą
+                    # treścią daje ten sam stan, więc krok wolno wykonać.
+                    if prior.status == "abandoned":
+                        try:
+                            self.store.reopen(self.session, index)
+                        except store_mod.StoreError as exc:
+                            reason = "nie mozna otworzyc kroku do powtorki: {}".format(exc)
+                            self._out("FAILED_STORE {}".format(reason))
+                            self._event(
+                                "store_error", step=index, stage="reopen",
+                                message=str(exc),
+                            )
+                            return _Attempt(status=FAILED_STORE, reason=reason)
+                    self._out(
+                        "STEP {} {} retry ({}) — wczesniej przerwany".format(
+                            index, tool, effect
+                        )
+                    )
+                    self._event(
+                        "tool_retry", step=index, tool=tool,
+                        effect_class=effect,
+                    )
+                else:
+                    # At-most-once: efekt mógł zajść, więc `unknown`, nigdy
+                    # powtórka (append/notify mogłyby zdublować efekt).
+                    if prior.status == "proposed":
+                        try:
+                            self.store.mark_abandoned(
+                                self.session, index, store_mod.crash_note()
+                            )
+                        except store_mod.StoreError as exc:
+                            self._out("STORE_ERROR abandoned: {}".format(exc))
+                    self._out(
+                        "UNKNOWN step {} {} — proposed bez wyniku, nie powtarzam".format(
+                            index, tool
+                        )
+                    )
+                    self._event(
+                        "tool_result_skipped", step=index, tool=tool,
+                        reason="crash_before_result",
+                    )
+                    return _Attempt(
+                        outcome=StepOutcome(
+                            index, tool, "unknown", effect_class=effect,
+                            detail="krok proposed przed wynikiem; nie powtarzam",
+                        ),
+                        status=UNKNOWN,
+                        reason="krok {} przerwany przed wynikiem".format(index),
+                    )
+            else:
+                reason = "step {} jest juz uzyty ze statusem '{}'".format(
+                    index, prior.status
+                )
+                self._out("FAILED {}".format(reason))
+                return _Attempt(status=FAILED, reason=reason)
+        else:
+            effect = EFFECT_CLASS.get(tool, "irreversible")
+
+        try:
+            self.store.proposed(self.session, index, tool, args_json)
+        except store_mod.StoreError as exc:
+            # Bez wiersza `proposed` nie ma dowodu — efekt NIE wykonany.
+            reason = "nie zapisano kroku proposed: {}".format(exc)
+            self._out("FAILED_STORE {} — efekt nie wykonany".format(reason))
+            self._event("store_error", step=index, stage="proposed", message=str(exc))
+            return _Attempt(status=FAILED_STORE, reason=reason)
+
+        self._out("STEP {} {} proposed".format(index, tool))
+        self._out("GATE EXECUTING {}".format(tool))
+        self._event("tool_call", step=index, tool=tool, args=args)
+
+        result: ToolResult = self.client.call(
+            tool,
+            args,
+            task_id=self.task_id,
+            session_id=self.session,
+            step_id=index,
+        )
+        self._event(
+            "tool_result",
+            step=index,
+            tool=tool,
+            ok=result.ok,
+            code=result.code,
+            bytes=result.bytes,
+            output=result.output,
+        )
+        observation = {
+            "ok": result.ok,
+            "code": result.code,
+            "bytes": result.bytes,
+            "output": result.output,
+        }
+
+        if _crash_requested() and effect != "read" and result.ok:
+            # Test-only: efekt zaszedl, ale host ginie przed `done`.
+            # SIGKILL, bo SIGTERM dałby szansę na sprzątanie stanu.
+            os.kill(os.getpid(), signal.SIGKILL)
+
+        # Efekt mógł zajść, a wynik nie dotarł: perimetr mówi "unknown", albo
+        # padł transport (timeout, zerwane stdio, błąd JSON-RPC) w środku
+        # wywołania efektu. Wtedy `done` byłoby kłamstwem, a `FAILED` też
+        # (efekt mógł zajść) — zostaje `proposed` i `UNKNOWN`, exit 3.
+        if not result.ok and effect != "read" and _may_be_unknown(result):
+            reason = "efekt mogl zajsc, wynik nie dotarl (unknown): {}".format(
+                self._safe(result.summary(400))
+            )
+            self._out("UNKNOWN step {} {} — {}".format(index, tool, reason))
+            self._event(
+                "tool_result_unknown",
+                step=index,
+                tool=tool,
+                code=result.code,
+                transport=result.transport,
+            )
+            return _Attempt(
+                outcome=StepOutcome(
+                    index,
+                    tool,
+                    "unknown",
+                    code=result.code,
+                    effect_class=effect,
+                    detail="efekt mogl zajsc, wynik nie dotarl: {}".format(
+                        self._safe(result.summary(400))
+                    ),
+                ),
+                status=UNKNOWN,
+                reason=reason,
+                observation=observation,
+            )
+
+        result_json = json.dumps(
+            {"ok": result.ok, "code": result.code, "bytes": result.bytes,
+             "output": result.output},
+            ensure_ascii=False,
+        )
+        try:
+            self.store.complete(self.session, index, result_json)
+        except store_mod.StoreError as exc:
+            reason = "efekt wykonany, wynik niezapisany (unknown): {}".format(exc)
+            self._out("UNKNOWN step {} — {}".format(index, reason))
+            self._event("store_error", step=index, stage="complete", message=str(exc))
+            return _Attempt(
+                outcome=StepOutcome(
+                    index, tool, "unknown", code=result.code,
+                    effect_class=effect,
+                    detail=reason,
+                ),
+                status=UNKNOWN,
+                reason=reason,
+                observation=observation,
+            )
+
+        self._out(
+            "STEP {} {} ok={} bytes={} effect={}{}".format(
+                index,
+                tool,
+                result.ok,
+                result.bytes,
+                effect,
+                "" if result.ok else " -> " + self._safe(result.summary(400)),
+            )
+        )
+        outcome = StepOutcome(
+            index,
+            tool,
+            "done" if result.ok else "failed",
+            code=result.code,
+            bytes=result.bytes,
+            effect_class=effect,
+            detail="" if result.ok else self._safe(result.summary(400)),
+        )
+        if not result.ok:
+            return _Attempt(
+                outcome=outcome,
+                status=FAILED,
+                reason="krok {} {}: {}".format(index, tool, self._safe(result.summary(400))),
+                observation=observation,
+            )
+        return _Attempt(outcome=outcome, observation=observation)
+
+
+# ---------------------------------------------------------------------------
+# Pętla providera (T10)
+# ---------------------------------------------------------------------------
+
+
+def build_system_prompt(
+    task: str,
+    tools: dict[str, dict],
+    *,
+    card=None,
+    persona_budget: int = 600,
+    memory_sections: list | None = None,
+    profile=None,
+) -> str:
+    """Persona + pamięć + profil/skille + lista narzędzi z `tools/list`."""
+    parts = [
+        "Jestes ArndtAi — agent wykonawczy. Jedno narzedzie na krok; "
+        "gdy zadanie jest wykonane, odpowiedz bez tool_calls (finish). "
+        "Nie wymyslaj narzedzi ani pol spoza schematu."
+    ]
+    if card is not None:
+        for section in card.sections(task, persona_budget):
+            parts.append("[PERSONA {}]\n{}".format(section.name, section.text))
+    for section in memory_sections or []:
+        parts.append("[PAMIEC {}]\n{}".format(section.name, section.text))
+    if profile is not None:
+        line = "[PROFIL {}] narzedzia: {}".format(profile.name, ", ".join(profile.tools))
+        if getattr(profile, "skills", ()):
+            line += "; skille: {}".format(", ".join(profile.skills))
+        parts.append(line)
+    lines = ["[NARZEDZIA]"]
+    for name, spec in tools.items():
+        lines.append(
+            "{} — {}; parameters={}".format(
+                name,
+                spec.get("description") or "bez opisu",
+                json.dumps(spec.get("inputSchema") or {}, ensure_ascii=False),
+            )
+        )
+    parts.append("\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def _observation_text(observation: dict | None) -> str:
+    return json.dumps(observation or {"ok": True, "replayed": True}, ensure_ascii=False)
+
+
+def _run_agent(
+    task: str,
+    workspace: Path,
+    *,
+    store: store_mod.Store,
+    client,
+    provider,
+    card,
+    profile,
+    memory_level: str,
+    memory_budget: int,
+    persona_budget: int,
+    max_steps: int,
+    session: str,
+    task_id: str,
+    log: SessionLog,
+    tools: dict[str, dict],
+    recovered: list[StepOutcome],
+    out: Callable[[str], None],
+) -> Outcome:
+    """Pętla decyzji: model → bramki → `tools/call` → observation → model."""
+    secret = getattr(getattr(provider, "config", None), "api_key", None)
+    try:
+        memory_sections = memory_mod.context_sections(
+            task, workspace, level=memory_level, budget=memory_budget
+        )
+    except memory_mod.MemoryError as exc:
+        store.set_task_status(task_id, "failed")
+        log.event("task_end", status=FAILED, reason="memory: {}".format(exc))
+        out("FAILED memory: {}".format(exc))
+        return Outcome(
+            task=task,
+            status=FAILED,
+            reason="memory: {}".format(exc),
+            session_id=session,
+            task_id=task_id,
+            recovered=recovered,
+            contract_version=client.contract_version,
+        )
+
+    system = build_system_prompt(
+        task,
+        tools,
+        card=card,
+        persona_budget=persona_budget,
+        memory_sections=memory_sections,
+        profile=profile,
+    )
+    messages: list[dict] = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": task},
+    ]
+    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=secret)
+    steps: list[StepOutcome] = []
+    usage_total: dict = {}
+    status = DONE
+    reason = "model zakonczyl zadanie"
+    finished = False
+
+    for index in range(1, max_steps + 1):
+        try:
+            decision = provider.chat(messages, tools)
+        except provider_mod.ProviderAuthError as exc:
+            message = provider_mod.redact(str(exc), secret)
+            log.event("provider_error", step=index, code="AUTH", message=message)
+            if not steps:
+                store.set_task_status(task_id, "failed")
+                log.event("task_end", status=FAILED, reason="provider: " + message)
+                raise
+            status, reason = FAILED, "provider: " + message
+            break
+        except provider_mod.ProviderError as exc:
+            message = provider_mod.redact(str(exc), secret)
+            log.event("provider_error", step=index, code="FAILED", message=message)
+            status, reason = FAILED, "provider: " + message
+            out("FAILED provider: {}".format(message))
+            break
+
+        usage = decision.usage if isinstance(decision.usage, dict) else {}
+        for key, value in usage.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                usage_total[key] = usage_total.get(key, 0) + value
+        log.event(
+            "provider_decision",
+            step=index,
+            tool=provider_mod.redact(str(decision.tool or ""), secret),
+            args=provider_mod.redact_obj(decision.args, secret),
+            finish=decision.finish,
+            thought=provider_mod.redact(decision.thought, secret),
+            usage=usage,
+        )
+
+        if decision.finish:
+            text = (decision.content or "").strip()
+            if not steps and not text:
+                status = FAILED
+                reason = "provider zakonczyl bez tresci (0 krokow)"
+                out("FAILED provider: {}".format(reason))
+                break
+            finished = True
+            status = DONE
+            reason = "model zakonczyl zadanie"
+            if text:
+                reason += ": " + provider_mod.redact(text[:200], secret)
+            out("PROVIDER finish step={} usage={}".format(index, json.dumps(usage)))
+            break
+
+        out(
+            "PROVIDER step={} tool={} args={}".format(
+                index,
+                provider_mod.redact(str(decision.tool or ""), secret),
+                provider_mod.redact(
+                    json.dumps(decision.args, ensure_ascii=False), secret
+                ),
+            )
+        )
+
+        # Historia dla providera: assistant z tool_calls + observation jako
+        # `tool` (natywne tool_calls) albo `user` (fallback JSON w treści).
+        native_call = decision.tool_call_id is not None
+        if native_call:
+            call_id = decision.tool_call_id
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": decision.thought or "",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": decision.tool,
+                                "arguments": json.dumps(decision.args, ensure_ascii=False),
+                            },
+                        }
+                    ],
+                }
+            )
+        else:
+            call_id = None
+            messages.append(
+                {"role": "assistant", "content": decision.content or decision.thought or ""}
+            )
+
+        attempt = runner.attempt(index, decision.tool, decision.args)
+        if attempt.outcome is not None:
+            steps.append(attempt.outcome)
+        observation = _observation_text(attempt.observation)
+        if attempt.replay:
+            log.event(
+                "tool_replay",
+                step=index,
+                tool=provider_mod.redact(str(decision.tool or ""), secret),
+            )
+        if native_call:
+            messages.append(
+                {"role": "tool", "tool_call_id": call_id, "content": observation}
+            )
+        else:
+            messages.append(
+                {"role": "user", "content": "[OBSERVATION]\n" + observation}
+            )
+
+        if attempt.status is not None:
+            status, reason = attempt.status, attempt.reason
+            break
+    else:
+        status = FAILED_BUDGET
+        reason = "budzet krokow {} wyczerpany".format(max_steps)
+        out("GATE BUDGET przekroczony: brak finish w {} krokach".format(max_steps))
+
+    if not finished and status == DONE:
+        status, reason = FAILED_BUDGET, "model nie zakonczyl zadania"
+    reason = provider_mod.redact(reason, secret)
+    try:
+        store.set_task_status(task_id, status.lower())
+    except store_mod.StoreError as exc:
+        out("STORE_ERROR task status: {}".format(exc))
+    log.event("task_end", status=status, reason=reason, usage=usage_total)
+    outcome = Outcome(
+        task=task,
+        status=status,
+        reason=reason,
+        session_id=session,
+        task_id=task_id,
+        steps=steps,
+        recovered=recovered,
+        contract_version=client.contract_version,
+        usage=usage_total,
+    )
+    out("{} session={} kroki={}{}".format(
+        status, session, len(steps), "" if status == DONE else " — " + reason
+    ))
+    return outcome
+
+
 def run_task(
     task: str,
     workspace: Path,
@@ -352,6 +911,11 @@ def run_task(
     session_id: str | None = None,
     resume: bool = False,
     profile=None,
+    provider=None,
+    card=None,
+    memory_level: str = "lite",
+    memory_budget: int = memory_mod.DEFAULT_BUDGET_TOKENS,
+    persona_budget: int = 600,
     out: Callable[[str], None] = print,
 ) -> Outcome:
     """Wykonuje zadanie. Wołający odpowiada za `client.shutdown()`.
@@ -359,6 +923,10 @@ def run_task(
     `profile` (opcjonalny `profiles.Profile`) jest bramką przed `tools/call`:
     narzędzie spoza profilu daje `DENIED` i nie jest wołane. `None` znaczy
     zachowanie sprzed T7 — decyduje wyłącznie `tools/list`.
+
+    `provider` (obiekt z `.chat(messages, tools)`) włącza pętlę decyzji T10:
+    plan jest wtedy ignorowany, a model wybiera kolejne narzędzia. `None` to
+    dotychczasowy plan deterministyczny (mock).
     """
     workspace = Path(workspace).resolve()
     store = store or store_mod.Store.for_workspace(workspace)
@@ -422,6 +990,27 @@ def run_task(
             contract_version=client.contract_version,
         )
 
+    if provider is not None:
+        return _run_agent(
+            task,
+            workspace,
+            store=store,
+            client=client,
+            provider=provider,
+            card=card,
+            profile=profile,
+            memory_level=memory_level,
+            memory_budget=memory_budget,
+            persona_budget=persona_budget,
+            max_steps=max_steps,
+            session=session,
+            task_id=task_id,
+            log=log,
+            tools=tools,
+            recovered=recovered,
+            out=out,
+        )
+
     if plan is None:
         plan = compile_plan(task)
     plan = list(plan)
@@ -429,6 +1018,7 @@ def run_task(
     steps: list[StepOutcome] = []
     status = DONE
     reason = "wszystkie kroki zakonczone"
+    runner = StepRunner(client, store, session, task_id, log, out, profile, tools)
 
     for index, action in enumerate(plan, start=1):
         if index > max_steps:
@@ -437,254 +1027,11 @@ def run_task(
             out("GATE BUDGET przekroczony: {} > {}".format(index, max_steps))
             break
 
-        effect = EFFECT_CLASS.get(action.tool, "irreversible")
-
-        # Bramka profilu (T7): narzędzie spoza profilu nie jest wołane, nawet
-        # jeśli jest w tools/list. Brak profilu = brak tej bramki.
-        if profile is not None and not profile.allows(action.tool):
-            steps.append(
-                StepOutcome(
-                    index, action.tool, "denied", code="DENIED",
-                    effect_class=effect, detail="profil '{}'".format(profile.name),
-                )
-            )
-            status = FAILED
-            reason = "narzedzie '{}' poza profilem '{}'".format(action.tool, profile.name)
-            out("GATE DENIED {} poza profilem {}".format(action.tool, profile.name))
-            log.event(
-                "tool_denied", step=index, tool=action.tool,
-                reason="PROFILE", profile=profile.name,
-            )
-            break
-
-        if action.tool not in tools:
-            # Bramka allowlisty: narzędzie spoza tools/list nie jest wołane.
-            steps.append(
-                StepOutcome(index, action.tool, "denied", code="DENIED", effect_class=effect)
-            )
-            status, reason = FAILED, "narzedzie '{}' poza allowlista".format(action.tool)
-            out("GATE DENIED {} poza allowlista z tools/list".format(action.tool))
-            log.event("tool_denied", step=index, tool=action.tool, reason="ALLOWLIST")
-            break
-
-        schema = tools[action.tool]["inputSchema"]
-        problems = validate_arguments(schema, action.args)
-        if problems:
-            detail = "; ".join(problems)
-            steps.append(
-                StepOutcome(
-                    index, action.tool, "failed", code="SCHEMA_ERROR",
-                    effect_class=effect, detail=detail,
-                )
-            )
-            status, reason = FAILED, "SCHEMA_ERROR: {}".format(detail)
-            out("GATE SCHEMA_ERROR {}: {}".format(action.tool, detail))
-            log.event("store_error", step=index, stage="schema", message=detail)
-            break
-
-        args_json = json.dumps(action.args, ensure_ascii=False, sort_keys=True)
-
-        # Bramka stanu: wiersz `proposed` musi powstać PRZED efektem.
-        try:
-            prior = store.fetch_step(session, index)
-        except store_mod.StoreError as exc:
-            status, reason = FAILED_STORE, "stan niedostepny: {}".format(exc)
-            out("FAILED_STORE {}".format(reason))
-            log.event("store_error", step=index, stage="fetch", message=str(exc))
-            break
-
-        if prior is not None:
-            same = prior.tool == action.tool and prior.args_json == args_json
-            # Klasa należy do ZAPISANEGO kroku: to jego efekt jest niepewny.
-            effect = EFFECT_CLASS.get(prior.tool, "irreversible")
-            if same and prior.status == "done":
-                steps.append(
-                    StepOutcome(
-                        index, action.tool, "done", effect_class=effect,
-                        detail="wynik z zapisanego kroku (replay)",
-                    )
-                )
-                out("STEP {} {} replay (krok juz wykonany)".format(index, action.tool))
-                continue
-            if prior.status in ("proposed", "abandoned"):
-                if not same:
-                    status, reason = FAILED, (
-                        "step {} jest juz uzyty z innymi argumentami (tool={})".format(
-                            index, prior.tool
-                        )
-                    )
-                    out("FAILED {}".format(reason))
-                    break
-                if effect in RETRY_AFTER_CRASH:
-                    # At-least-once dla read/idempotent: powtórka z tą samą
-                    # treścią daje ten sam stan, więc krok wolno wykonać.
-                    if prior.status == "abandoned":
-                        try:
-                            store.reopen(session, index)
-                        except store_mod.StoreError as exc:
-                            status, reason = FAILED_STORE, (
-                                "nie mozna otworzyc kroku do powtorki: {}".format(exc)
-                            )
-                            out("FAILED_STORE {}".format(reason))
-                            log.event(
-                                "store_error", step=index, stage="reopen",
-                                message=str(exc),
-                            )
-                            break
-                    out(
-                        "STEP {} {} retry ({}) — wczesniej przerwany".format(
-                            index, action.tool, effect
-                        )
-                    )
-                    log.event(
-                        "tool_retry", step=index, tool=action.tool,
-                        effect_class=effect,
-                    )
-                else:
-                    # At-most-once: efekt mógł zajść, więc `unknown`, nigdy
-                    # powtórka (append/notify mogłyby zdublować efekt).
-                    if prior.status == "proposed":
-                        try:
-                            store.mark_abandoned(session, index, store_mod.crash_note())
-                        except store_mod.StoreError as exc:
-                            out("STORE_ERROR abandoned: {}".format(exc))
-                    steps.append(
-                        StepOutcome(
-                            index, action.tool, "unknown", effect_class=effect,
-                            detail="krok proposed przed wynikiem; nie powtarzam",
-                        )
-                    )
-                    status, reason = UNKNOWN, (
-                        "krok {} przerwany przed wynikiem".format(index)
-                    )
-                    out(
-                        "UNKNOWN step {} {} — proposed bez wyniku, nie powtarzam".format(
-                            index, action.tool
-                        )
-                    )
-                    log.event("tool_result_skipped", step=index, tool=action.tool,
-                              reason="crash_before_result")
-                    break
-            else:
-                status, reason = FAILED, "step {} jest juz uzyty ze statusem '{}'".format(
-                    index, prior.status
-                )
-                out("FAILED {}".format(reason))
-                break
-        else:
-            effect = EFFECT_CLASS.get(action.tool, "irreversible")
-
-        try:
-            store.proposed(session, index, action.tool, args_json)
-        except store_mod.StoreError as exc:
-            # Bez wiersza `proposed` nie ma dowodu — efekt NIE wykonany.
-            status, reason = FAILED_STORE, "nie zapisano kroku proposed: {}".format(exc)
-            out("FAILED_STORE {} — efekt nie wykonany".format(reason))
-            log.event("store_error", step=index, stage="proposed", message=str(exc))
-            break
-
-        out("STEP {} {} proposed".format(index, action.tool))
-        out("GATE EXECUTING {}".format(action.tool))
-        log.event("tool_call", step=index, tool=action.tool, args=action.args)
-
-        result: ToolResult = client.call(
-            action.tool,
-            action.args,
-            task_id=task_id,
-            session_id=session,
-            step_id=index,
-        )
-        log.event(
-            "tool_result",
-            step=index,
-            tool=action.tool,
-            ok=result.ok,
-            code=result.code,
-            bytes=result.bytes,
-            output=result.output,
-        )
-
-        if _crash_requested() and effect != "read" and result.ok:
-            # Test-only: efekt zaszedl, ale host ginie przed `done`.
-            # SIGKILL, bo SIGTERM dałby szansę na sprzątanie stanu.
-            os.kill(os.getpid(), signal.SIGKILL)
-
-        # Efekt mógł zajść, a wynik nie dotarł: perimetr mówi "unknown", albo
-        # padł transport (timeout, zerwane stdio, błąd JSON-RPC) w środku
-        # wywołania efektu. Wtedy `done` byłoby kłamstwem, a `FAILED` też
-        # (efekt mógł zajść) — zostaje `proposed` i `UNKNOWN`, exit 3.
-        if not result.ok and effect != "read" and _may_be_unknown(result):
-            steps.append(
-                StepOutcome(
-                    index,
-                    action.tool,
-                    "unknown",
-                    code=result.code,
-                    effect_class=effect,
-                    detail="efekt mogl zajsc, wynik nie dotarl: {}".format(
-                        result.summary(400)
-                    ),
-                )
-            )
-            status = UNKNOWN
-            reason = "efekt mogl zajsc, wynik nie dotarl (unknown): {}".format(
-                result.summary(400)
-            )
-            out("UNKNOWN step {} {} — {}".format(index, action.tool, reason))
-            log.event(
-                "tool_result_unknown",
-                step=index,
-                tool=action.tool,
-                code=result.code,
-                transport=result.transport,
-            )
-            break
-
-        result_json = json.dumps(
-            {"ok": result.ok, "code": result.code, "bytes": result.bytes,
-             "output": result.output},
-            ensure_ascii=False,
-        )
-        try:
-            store.complete(session, index, result_json)
-        except store_mod.StoreError as exc:
-            steps.append(
-                StepOutcome(
-                    index, action.tool, "unknown", code=result.code,
-                    effect_class=effect,
-                    detail="efekt wykonany, wynik niezapisany (unknown): {}".format(exc),
-                )
-            )
-            status, reason = UNKNOWN, "efekt wykonany, wynik niezapisany (unknown): {}".format(exc)
-            out("UNKNOWN step {} — {}".format(index, reason))
-            log.event("store_error", step=index, stage="complete", message=str(exc))
-            break
-
-        steps.append(
-            StepOutcome(
-                index,
-                action.tool,
-                "done" if result.ok else "failed",
-                code=result.code,
-                bytes=result.bytes,
-                effect_class=effect,
-                detail="" if result.ok else result.summary(400),
-            )
-        )
-        out(
-            "STEP {} {} ok={} bytes={} effect={}{}".format(
-                index,
-                action.tool,
-                result.ok,
-                result.bytes,
-                effect,
-                "" if result.ok else " -> " + result.summary(400),
-            )
-        )
-        if not result.ok:
-            status, reason = FAILED, "krok {} {}: {}".format(
-                index, action.tool, result.summary(400)
-            )
+        attempt = runner.attempt(index, action.tool, action.args)
+        if attempt.outcome is not None:
+            steps.append(attempt.outcome)
+        if attempt.status is not None:
+            status, reason = attempt.status, attempt.reason
             break
 
     final_status = status

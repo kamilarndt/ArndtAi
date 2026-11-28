@@ -546,8 +546,10 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G47: host bez `#core` — `--stateless`, klasy efektów i jeden wiersz `steps` (T3b, #12)
   CHECK: cd host && python3 -m unittest discover -s tests
-  EXPECT: 120 testow OK (e2e 3, crash 2, gates 24, mcp 12, profiles 22,
-          memory 24, persona 33); zero sesji `task='mcp'`, jeden wiersz
+  EXPECT: 172 testow OK (stan po T10: e2e 3, crash 2, gates 24, mcp 12,
+          profiles 22, memory 24, persona 33, provider 51, live 1 skipped;
+          w T3b bylo 120);
+          zero sesji `task='mcp'`, jeden wiersz
           `steps` na krok, `--stateless` bez `state.db` po stronie perimetru,
           crash `fs.append` → `UNKNOWN` (exit 3) bez duplikatu, retry
           `fs.write`/`memory.ingest` bez duplikatu, `notify.send` bez efektu,
@@ -579,3 +581,61 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `test_crash.py` (bez wiersza perimetru). `UNKNOWN` = exit 3
   (`loop.EXIT_CODES`). Host 120 testow (+12), `make verify-full` zielone;
   `app/` nietkniete (drzewo kodu bez zmian).
+
+- [x] G48: provider OpenAI-compatible i realna petla decyzji (T10, #13)
+  CHECK: cd host && python3 -m unittest discover -s tests
+  EXPECT: 172 testow OK (provider 51, reszta bez zmian: e2e 3, crash 2,
+          gates 24, mcp 12, profiles 22, memory 24, persona 33, live 1
+          skipped); opcjonalny `test_live.py` z `ARNDTAI_LIVE=1` robi
+          **jedno** żądanie (skip bez flagi/klucza); pełny live smoke (plik,
+          transkrypt bez klucza) jest w `host/T10-EVIDENCE.md`
+  CWD: .
+  EVIDENCE: 2026-11-28 — `host/ardntai_py/provider.py`: klucz z
+  `ARNDTAI_API_KEY` albo `~/.local/share/opencode/auth.json`
+  (`["opencode-go"]["key"]`, sciezka nadpisywalna `ARNDTAI_AUTH_FILE`); base
+  URL `ARNDTAI_BASE_URL` (domyslnie
+  `https://opencode.ai/inference/go/openai/v1`), model `ARNDTAI_MODEL`
+  (domyslnie `deepseek-v4.1-flash`), `urllib.request`, timeout 120 s,
+  `Authorization: Bearer`. Narzedzia z `tools/list` ida jako
+  `{type:"function",function:{name,description,parameters}}`; odpowiedz:
+  `tool_calls[0]` albo fallback JSON `{"thought","tool","args"}` w tresci
+  (takze blok ```json), inaczej finish. 401/403 → `ProviderAuthError`
+  (CLI exit 2 przed efektem); timeout/siec/HTTP 5xx/zly JSON/zle
+  `arguments` → `ProviderError` (FAILED, bez retry efektu).
+  `loop.StepRunner` wydzielil wspolne bramki i stan z planu, wiec
+  `--provider openai` ma te same `proposed`→efekt→`done`, allowliste,
+  profil, schemat i polityke crashu; `_run_agent` dokłada personę, pamięć,
+  profil/skille i listę narzędzi do system promptu, wysyła historię
+  `assistant.tool_calls` + `role:tool` (fallback: `user [OBSERVATION]`),
+  sumuje `usage`, a `--max-steps` bez finish daje `FAILED_BUDGET`.
+  `mcp.child_env()` usuwa `ARNDTAI_API_KEY` z env perimetru;
+  `provider.redact()` czysci błędy i myśl modelu przed logiem/transkryptem.
+  Live (2026-11-28, auth file, bez ENV): `env -u ARNDTAI_API_KEY python3
+  host/run.py -w /tmp/opencode/ardntai-t10-live --provider openai
+  --max-steps 3 "write a.txt :: alfa; read a.txt"` → exit 0, `DONE`,
+  `fs.write` + `fs.read` (natywne `tool_calls`), finish w 3. decyzji, plik
+  `alfa` (4 B). Usage sumaryczny: 6581 prompt + 197 completion = 6778
+  tokenów, `cost=0` (Go allowance), `list_cost` ~0.00049 USD, 3 żądania,
+  zero retry. Klucz nie wystąpił w stdout/stderr/transkrypcie
+  (`host/T10-LIVE-TRANSCRIPT.jsonl`, `host/T10-EVIDENCE.md`). Live ujawnił
+  dwa wymagania opencode.ai: `User-Agent: ardntai/1.0` (Cloudflare blokuje
+  domyslny UA Pythona, error 1010) i `x-opencode-session` (bez niego 400
+  `MissingSessionID`); provider wysyła oba. Testy mock HTTP przez
+  `http.server` (bez sieci): wire format, UA/session, tool_calls, fallback,
+  401/403, zly JSON, `finish_reason=length`, siec, brak klucza, auth file,
+  redakcja; petla `fs.write`+finish = DONE, budżet, błąd providera bez
+  efektu, DENIED. Po review T10 fallback jest scisly: decyzja tylko jako
+  cala tresc-JSON albo blok ```json na poczatku/koncu; JSON w srodku prozy to
+  finish bez efektu. Wiecej niz jeden `tool_calls` daje `ProviderError`
+  (jeden krok na zadanie, zaden cichy finish). Redakcja obejmuje `tool`,
+  `args`, `output`, `thought`, `finish` i `reason` w stdout oraz transkrypcie;
+  `cli.py` przekazuje klucz do `redact` takze po usunieciu go z ENV. Pusta
+  odpowiedz bez `tool_calls` przy 0 krokach to `FAILED`, nie `DONE`. Plik auth
+  musi byc regularny i ≤ 1 MB, uprawnienia szersze niz `0600` daja
+  `RuntimeWarning`; `http://` w `ARNDTAI_BASE_URL` tylko dla localhost.
+  Replay w trybie providera dopisuje `role:tool` z observation. 401/403 po
+  pierwszym kroku to `FAILED` (exit 4), nie exit 2 — udokumentowane w README.
+  `make verify-full` zielone; `app/` nietkniete.
+  NOTE: live pokrył natywne `tool_calls`; fallback JSON ma tylko dowód
+  testowy. `cost=0` wynika z allowance Go — `list_cost` to wartość
+  katalogowa, nie obciążenie. Streaming i inni providerzy poza zakresem.

@@ -225,6 +225,16 @@ def resolve_binary(explicit: str | None = None, repo_root: Path | None = None) -
     )
 
 
+SECRET_ENV = "ARNDTAI_API_KEY"
+
+
+def child_env(environ: dict | None = None) -> dict:
+    """Env procesu perimetru bez klucza providera (nigdy do dziecka)."""
+    env = dict(os.environ if environ is None else environ)
+    env.pop(SECRET_ENV, None)
+    return env
+
+
 class McpClient:
     """Jeden proces trust core, jedno stdio, sekwencyjne wywołania."""
 
@@ -272,6 +282,7 @@ class McpClient:
                 text=True,
                 encoding="utf-8",
                 bufsize=1,
+                env=child_env(),
             )
         except OSError as exc:
             raise McpTransport(

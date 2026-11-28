@@ -1,4 +1,4 @@
-# Host w Pythonie — walking skeleton (T2), profile (T7), pamięć (T5), persona (T6)
+# Host w Pythonie — walking skeleton (T2), profile (T7), pamięć (T5), persona (T6), provider (T10)
 
 Minimalny, ale prawdziwy host: **pętla + bramki + stan** w Pythonie (stdlib),
 narzędzia i sandbox w istniejącym trust core (Rust, `ardntai mcp`, stdio
@@ -43,15 +43,75 @@ cd .. && python3 host/run.py -w /tmp/ws "write a.txt :: alfa; read a.txt"
 Binarkę można wskazać inaczej: `--bin <ścieżka>` albo `ARNDTAI_BIN=<ścieżka>`
 (kolejność: `--bin` → `ARNDTAI_BIN` → `app/target/debug/ardntai`).
 
-Opcje: `--workspace/-w`, `--max-steps` (budżet, domyślnie 8), `--resume`,
-`--plan-json` (jawny plan, używany przez testy i bench), `--json`, `--quiet`,
+Opcje: `--workspace/-w`, `--provider mock|openai` (domyślnie `mock`),
+`--max-steps` (budżet, domyślnie 8), `--resume`, `--plan-json` (jawny plan,
+używany przez testy i bench; tylko z `mock`), `--json`, `--quiet`,
 `--profile <nazwa>`, `--profile-file <ścieżka>`, `--persona <nazwa|ścieżka>`,
 `--persona-file <ścieżka>`, `--persona-budget <tokeny>`, `--show-context`,
 `--memory-budget <tokeny>`.
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
-FAILED_BUDGET, `2` błąd użycia, planu, profilu, persony albo pamięci (żaden
-efekt nie powstał).
+FAILED_BUDGET, `2` błąd użycia, planu, profilu, persony, pamięci albo
+providera (brak klucza, 401/403; żaden efekt nie powstał).
+
+## Provider OpenAI-compatible (T10)
+
+`--provider openai` zamienia deterministyczny plan na prawdziwą pętlę decyzji:
+model dostaje personę, pamięć, profil i listę narzędzi z `tools/list`, wybiera
+`tool_calls[0]`, host wykonuje je przez MCP (te same bramki i stan co `mock`),
+a wynik wraca jako observation do kolejnego kroku. Pętla kończy `DONE`, gdy
+model odpowie bez `tool_calls` (finish) albo tekstem z JSON-em
+`{"thought","tool","args"}` z `tool: "finish"`. `--max-steps` ogranicza liczbę
+decyzji; brak finish w budżecie to `FAILED_BUDGET`.
+
+Konfiguracja (klucz **nigdy** w argv):
+
+| zmienna | domyślnie |
+|---|---|
+| `ARNDTAI_API_KEY` | — (pierwszeństwo) |
+| `ARNDTAI_AUTH_FILE` | `~/.local/share/opencode/auth.json` → `["opencode-go"]["key"]` |
+| `ARNDTAI_BASE_URL` | `https://opencode.ai/inference/go/openai/v1` |
+| `ARNDTAI_MODEL` | `deepseek-v4.1-flash` |
+
+HTTP idzie przez `urllib.request` (stdlib), timeout 120 s, nagłówek
+`Authorization: Bearer <klucz>`. OpenCode Go wymaga dodatkowo
+`User-Agent: ardntai/1.0` (Cloudflare blokuje domyślny UA Pythona) i
+`x-opencode-session` (routing; bez niego 400 `MissingSessionID`). Narzędzia
+z `tools/list` są konwertowane do
+`{type:"function",function:{name,description,parameters}}`. Provider bez
+natywnych `tool_calls` może zwrócić decyzję tylko jako **całą** treść będącą
+JSON-em obiektu albo blok ```` ```json ```` na początku/końcu; JSON decyzji
+w środku prozy jest traktowany jak zwykły tekst (finish, zero efektu). Więcej
+niż jeden `tool_calls` w odpowiedzi to `ProviderError` — host wykonuje jeden
+krok na żądanie, nigdy cichy finish po pierwszym z dwóch.
+
+Błędy: 401/403 **przed pierwszym efektem** → `FAILED provider` i exit 2.
+401/403 po wykonanym kroku → `FAILED` (exit 4), bo efekt już zaszedł i exit 2
+kłamałby „zero efektu”. Timeout, sieć, HTTP 5xx, zły/pusty JSON odpowiedzi
+albo złe `arguments` → `FAILED` (exit 4), bez powtórki efektu. Historia rozmowy niesie `assistant.tool_calls` i `role: tool`
+(observation); fallback JSON używa `assistant` + `user [OBSERVATION]`.
+
+Bezpieczeństwo: klucz nie trafia do argv ani do env dziecka — `mcp.child_env()`
+usuwa `ARNDTAI_API_KEY` przed spawnem perimetru, a `provider.redact()` czyści
+komunikaty błędów, myśl, `tool`, `args`, wynik i `finish`/`reason` przed
+stdout i transkryptem. Plik auth musi być regularny i ≤ 1 MB; uprawnienia
+szersze niż `0600` dają `RuntimeWarning`. `ARNDTAI_BASE_URL` po `http://`
+działa tylko dla localhost (`127.0.0.1`, `localhost`, `::1`), zdalny host
+wymaga `https://`. Transkrypt zawiera decyzje i `usage`, nigdy klucz.
+Test `test_openai_mode_writes_file_and_never_logs_key` sprawdza to na
+stdout/stderr/transkrypcie.
+
+Koszt: jedno żądanie HTTP na krok (plus ewentualny finish), więc `--max-steps`
+jest także limitem kosztu. `usage` z odpowiedzi jest sumowane w
+`Outcome.usage` i zapisywane w transkrypcie (`task_end`); `--json` pokazuje je
+w raporcie. Retry nie istnieje: błąd providera przed efektem to `FAILED`,
+a przerwany efekt nadal kończy się `UNKNOWN` bez powtórki.
+
+Dowód live (2026-11-28, `deepseek-v4.1-flash`, natywne `tool_calls`, 3
+decyzje, plik `alfa`, 6778 tokenów, klucz poza stdout/stderr/transkryptem):
+`host/T10-EVIDENCE.md` i `host/T10-LIVE-TRANSCRIPT.jsonl`.
+
+
 
 ## Gramatyka planu (deterministyczna, bez modelu)
 
@@ -262,6 +322,12 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
 - **bezstanowy perimetr**: `--stateless` domyślnie, jeden `session_id`, jeden
   wiersz `steps` na krok, zero sesji `task='mcp'` i zero `state.db` po stronie
   perimetru.
+- **provider**: wire format (model, messages, tools), `tool_calls`, fallback
+  JSON w treści, 401/403, zły JSON, sieć, brak klucza z ENV/auth file,
+  redakcja klucza, pętla `fs.write` → finish = `DONE`, budżet kroków oraz
+  brak klucza w env dziecka, stdout, stderr i transkrypcie (mock HTTP przez
+  `http.server`, bez sieci). Opcjonalny `test_live.py` robi jedno żądanie
+  tylko z `ARNDTAI_LIVE=1` (skip bez flagi/klucza).
 
 ## Pomiar
 
@@ -275,8 +341,8 @@ round-tripu przez stdio, koszt zapisu stanu).
 
 ## Poza zakresem T2 (świadomie)
 
-- **Provider realny** (HTTP/httpx/curl) — plan jest deterministyczny; model
-  wchodzi w kolejnym tickecie.
+- **Provider realny** — zrobiony w T10 (`--provider openai`, sekcja wyżej);
+  T2 zostaje deterministyczny, żeby testy i CI nie wołały sieci.
 - **Persona w realnym prompcie modelu** — T6 składa sekcje persony i pokazuje
   je w `--show-context`; pętla jest deterministyczna, więc nie ma jeszcze
   providera, do którego te sekcje trafiają. Skille w prompcie zostają później.
@@ -303,6 +369,7 @@ host/
     profiles.py       # profil: walidacja, podzbiór narzędzi, allows()
     memory.py         # sekcje, budżet, fakty/supersede, FTS5
     persona.py        # karta: pola, character_book, budżet, containment
+    provider.py       # OpenAI-compatible: klucz, tools, tool_calls, redact
     cli.py            # argumenty, kody wyjścia, raport
   tests/              # unittest (stdlib)
 profiles/             # przykłady: research, writer, ops

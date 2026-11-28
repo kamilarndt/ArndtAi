@@ -280,6 +280,71 @@ Testy pilnują trzech rzeczy: brak sufiksów w bazie (`test_e2e.py`), brak
 oraz crash `fs.append` → `UNKNOWN` bez duplikatu i bez wiersza perimetru
 (`test_crash.py`).
 
+## Strumień eventów i zadania ze stdin (T8a, #10)
+
+TUI (Rust) i przyszły web są **klientami hosta**: nie czytają transkryptu
+z dysku, tylko strumień na stdout. Włączasz go `--json-events`:
+
+```sh
+python3 host/run.py --json-events -w /tmp/ws "write a.txt :: alfa; read a.txt"
+```
+
+Stdout to wtedy wyłącznie JSONL — jedna linia = jeden event, bez logów
+(logi `SESSION`/`STEP`/`GATE …` idą na stderr):
+
+```json
+{"at": 1795831421, "kind": "tool_call", "data": {"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "alfa"}, "effect_class": "idempotent"}}
+```
+
+Zgodnie z `docs/contracts/events.md` v3:
+
+| `kind` | `data` |
+|---|---|
+| `task` | `text` |
+| `store` | `path`, `journal_mode`, `busy_timeout` (stan na starcie) |
+| `store_error` | `stage`, `message` (+ `step`, gdy dotyczy kroku) |
+| `gate` | `stage` (`RECEIVED`, `PLANNING`, `STEP_PROPOSED`, `SCOPE_CHECK`, `POLICY_CHECK`, `EXECUTING`, `OBSERVE`, `STOP_CHECK`), `detail` |
+| `thought` | `step`, `thought` (w trybie mock: `plan: <tool>`) |
+| `tool_call` | `step`, `tool`, `args`, `effect_class` |
+| `tool_result` | `step`, `tool`, `ok`, `code`, `bytes`, `output`, `effect_class` |
+| `tool_result_cached` | `step`, `tool`, `result` (replay gotowego kroku) |
+| `tool_result_unknown` | `step`, `tool`, `effect_class`, `reason`, `message`, opcjonalnie `code` |
+| `denied` | `step`, `tool`, `reason`, `drift` |
+| `error` | `message`, opcjonalnie `code` |
+| `summary` | `status`, `host_status`, `steps`, `tool_calls`, `denied`, `drift`, `reason` |
+
+`summary` jest zawsze ostatnim eventem zadania. `steps` to liczba wierszy
+kroków, a `tool_calls` i `denied` liczą realne eventy `tool_call`/`denied`
+(nie statusy wierszy). `status` używa słownika kontraktu (`DONE`, `UNKNOWN`,
+`FAILED_BUDGET`, `FAILED_ERROR`), a `host_status` niesie surowy status hosta
+(`FAILED`, `FAILED_STORE`) — kody wyjścia się nie zmieniają. Konsument
+ignoruje nieznane `kind` i nieznane pola w `data` (v3 jest przyrostowe wobec
+v2).
+
+Każdy event przechodzi przez `provider.redact_obj`: klucz providera nie
+pojawia się w `thought`, `args`, `output` ani w `reason`. Błąd providera lub
+MCP daje `error`, potem `summary` ze statusem błędu — konsument nie musi
+zgadywać z exit code.
+
+### Zadania interaktywne
+
+`--stdin-tasks` czyta **jedno zadanie na linię** i wykonuje je po kolei w tym
+samym workspace i z tym samym perimetrem; pustą linię pomija, a po każdym
+zadaniu flushuje `summary`. Zadanie startuje po swojej linii, bez czekania na
+EOF — TUI może wysłać kolejne, gdy poprzednie się skończy:
+
+```sh
+printf 'write a.txt :: alfa\nread a.txt\n' | \
+  python3 host/run.py --json-events --stdin-tasks -w /tmp/ws
+```
+
+`--once` (domyślne, gdy zadanie jest w argv) wykonuje jedno zadanie i kończy
+proces; **nie czyta stdin**, nawet gdy jest podłączony. W trybie stdin exit
+code to ostatni niezerowy kod zadań (0, gdy wszystkie `DONE`); błąd jednej
+linii nie zabija pętli, chyba że to błąd providera, stanu albo perimetru.
+`--json-events` nie łączy się z `--json` (oba piszą raport na stdout) ani
+z `--show-context`.
+
 ## Testy
 
 ```sh
@@ -328,6 +393,13 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   brak klucza w env dziecka, stdout, stderr i transkrypcie (mock HTTP przez
   `http.server`, bez sieci). Opcjonalny `test_live.py` robi jedno żądanie
   tylko z `ARNDTAI_LIVE=1` (skip bez flagi/klucza).
+- **eventy i stdin (T8a)**: każda linia `--json-events` to poprawny JSON
+  `{at,kind,data}`, kolejność `task` → bramki/`thought`/`tool_call`/
+  `tool_result` → `summary`, logi tylko na stderr; `--stdin-tasks` wykonuje
+  dwa zadania i wysyła pierwsze `summary` **przed** EOF (flush po linii);
+  `tool_result_unknown` dla append z błędem transportu; błąd providera
+  i 401 dają `error` + `summary` bez klucza na żadnym strumieniu
+  (`test_events.py`, deadline na każdym odczycie).
 
 ## Pomiar
 
@@ -346,7 +418,8 @@ round-tripu przez stdio, koszt zapisu stanu).
 - **Persona w realnym prompcie modelu** — T6 składa sekcje persony i pokazuje
   je w `--show-context`; pętla jest deterministyczna, więc nie ma jeszcze
   providera, do którego te sekcje trafiają. Skille w prompcie zostają później.
-- **TUI i eventy v3** — T8; host pisze tylko transkrypt JSONL.
+- **TUI i eventy v3** — T8a: host wystawia `--json-events` i `--stdin-tasks`
+  (sekcja wyżej); TUI jako klient i rysowanie eventów zostaje w T8.
 - **`done`/`failed`/`unknown` + `effect_class` jako pełna semantyka** — T3;
   tutaj jest zalążek (`EFFECT_CLASS` w `loop.py`, `UNKNOWN` przy crashu).
 - **Dryf** (te same mutacje w kółko) i ponawianie kroków — świadomie nie ma:
@@ -363,6 +436,7 @@ host/
   bench.py            # pomiar startu i p99 przez stdio
   T2-EVIDENCE.md      # wynik pomiaru + dowody testów
   ardntai_py/
+    events.py         # strumień eventów v3 na stdout (--json-events)
     mcp.py            # klient stdio JSON-RPC, handshake, walidacja schematem
     store.py          # SQLite: sessions/steps/tasks, proposed/complete/abandoned
     loop.py           # plan, bramki, pętla, odzyskiwanie po crashu

@@ -7,6 +7,14 @@ Kody wyjścia:
 - 4 — `FAILED`, `FAILED_STORE` albo `FAILED_BUDGET` (efekt nie zaszedł lub krok był błędem),
 - 2 — błąd użycia, planu, profilu, pamięci albo providera (brak klucza,
   401/403; żaden efekt nie powstał).
+
+Tryby pracy (T8a):
+
+- jedno zadanie z argv (domyślnie, `--once` jawnie),
+- `--stdin-tasks`: linia = zadanie, wykonywane po kolei w tym samym
+  workspace i z tym samym perimetrem; po każdym zadaniu `summary`,
+- `--json-events`: stdout wyłącznie eventy kontraktu v3
+  (`docs/contracts/events.md`), logi postępu na stderr.
 """
 
 from __future__ import annotations
@@ -17,6 +25,7 @@ import os
 import sys
 from pathlib import Path
 
+from . import events as events_mod
 from . import loop as loop_mod
 from . import memory as memory_mod
 from . import persona as persona_mod
@@ -103,8 +112,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="raport JSON zamiast linii tekstu"
     )
     parser.add_argument(
-        "--quiet", action="store_true", help="bez linii postepu (zostaje raport koncowy)"
+        "--json-events",
+        action="store_true",
+        help="stdout: jedna linia JSON {at,kind,data} na event; logi na stderr",
     )
+    parser.add_argument(
+        "--stdin-tasks",
+        action="store_true",
+        help="czytaj zadania liniami ze stdin i wykonuj po kolei (ten sam workspace)",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="jedno zadanie z argv i wyjdz; nie czyta stdin (domyslne)",
+    )
+    parser.add_argument("--quiet", action="store_true", help="bez linii postepu (zostaje raport koncowy)")
     parser.add_argument("task", nargs="*", help="zadanie (gramatyka planu offline)")
     return parser
 
@@ -114,13 +136,36 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     task = " ".join(args.task).strip()
-    if not task and not args.resume and not args.show_context:
-        parser.error("podaj zadanie albo --resume")
+    if not task and not args.resume and not args.show_context and not args.stdin_tasks:
+        parser.error("podaj zadanie, --stdin-tasks albo --resume")
+    if args.stdin_tasks and task:
+        parser.error("--stdin-tasks czyta zadania ze stdin; nie podawaj zadania w argv")
+    if args.stdin_tasks and args.resume:
+        parser.error("--stdin-tasks nie laczy sie z --resume")
+    if args.json_events and args.json:
+        parser.error("--json i --json-events wykluczaja sie (oba pisza raport na stdout)")
+    if args.json_events and args.show_context:
+        parser.error("--json-events nie laczy sie z --show-context")
+    if args.once and args.stdin_tasks:
+        parser.error("--once i --stdin-tasks wykluczaja sie")
+
+    # Strumien eventow powstaje PRZED walidacja workspace: nawet blad startu
+    # musi byc czytelny dla klienta (error + summary), a nie pusty stdout.
+    events = events_mod.EventStream(
+        (lambda line: print(line, flush=True)) if args.json_events else None
+    )
 
     workspace = Path(args.workspace).resolve()
     if not workspace.is_dir():
-        print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+        message = "workspace nie istnieje: {}".format(workspace)
+        print("blad: {}".format(message), file=sys.stderr)
+        events.failure(message)
         return 2
+
+    def emit(line: str) -> None:
+        if not args.quiet:
+            # W trybie eventow stdout jest zarezerwowany na JSON; logi na stderr.
+            print(line, file=sys.stderr if args.json_events else sys.stdout, flush=True)
 
     try:
         if args.profile_file:
@@ -131,13 +176,13 @@ def main(argv: list[str] | None = None) -> int:
             profile = None
     except profiles_mod.ProfileError as exc:
         print("FAILED profile: {}".format(exc), file=sys.stderr)
+        events.failure("profile: {}".format(exc))
         return 2
     if profile is not None:
-        print(
+        emit(
             "PROFILE {} tools={} memory={}".format(
                 profile.name, ",".join(profile.tools), profile.memory
-            ),
-            flush=True,
+            )
         )
 
     # Karta persony (T6). `--persona` jest zawierana w personality/;
@@ -158,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
                 card = persona_mod.load_card(card_path)
     except persona_mod.CardError as exc:
         print("FAILED persona: {}".format(exc), file=sys.stderr)
+        events.failure("persona: {}".format(exc))
         return 2
 
     # Dowod pamieci bez zadnego efektu: sekcje + licznik tokenow. Zadna
@@ -215,13 +261,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(section.text)
         return 0
 
-    lines: list[str] = []
-
-    def emit(line: str) -> None:
-        lines.append(line)
-        if not args.quiet:
-            print(line, flush=True)
-
     if args.provider == "openai" and args.plan_json:
         print(
             "FAILED plan: --plan-json nie laczy sie z --provider openai",
@@ -236,16 +275,18 @@ def main(argv: list[str] | None = None) -> int:
             config = provider_mod.ProviderConfig.from_env()
         except provider_mod.ProviderConfigError as exc:
             print("FAILED provider: {}".format(exc), file=sys.stderr)
+            events.failure("provider: {}".format(exc))
             return 2
         # Klucz nie moze trafic do env dziecka (perimetr MCP). Auth file i tak
         # nie jest w env; zmienna z kluczem jest usuwana tu i w mcp.py.
         provider_secret = config.api_key
+        events.secret = provider_secret
         os.environ.pop(provider_mod.ENV_KEY, None)
         chat_provider = provider_mod.ChatProvider(config)
         chat_provider.profile = profile
         emit("PROVIDER openai model={} base={}".format(config.model, config.base_url))
 
-    if card is not None:
+    if card is not None and not args.stdin_tasks:
         try:
             persona_sections = card.sections(
                 task,
@@ -253,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         except persona_mod.CardError as exc:
             print("FAILED persona: {}".format(exc), file=sys.stderr)
+            events.failure("persona: {}".format(exc))
             return 2
         emit(
             "PERSONA card={} sections={} tokens={}".format(
@@ -266,61 +308,116 @@ def main(argv: list[str] | None = None) -> int:
         plan = loop_mod.parse_plan_json(args.plan_json) if args.plan_json else None
     except loop_mod.PlanError as exc:
         print("FAILED plan: {}".format(exc), file=sys.stderr)
+        events.failure("plan: {}".format(exc))
         return 2
 
-    if plan is None and not args.resume and chat_provider is None:
+    # W trybie jednego zadania plan powstaje PRZED startem perimetru: zly plan
+    # nie tworzy `.agent/state.db`. W trybie stdin linia jest walidowana po
+    # kolei, bo zadania przychodza w trakcie pracy.
+    if (
+        plan is None
+        and not args.resume
+        and chat_provider is None
+        and not args.stdin_tasks
+    ):
         try:
             plan = loop_mod.compile_plan(task)
         except loop_mod.PlanError as exc:
             print("FAILED plan: {}".format(exc), file=sys.stderr)
+            events.failure("plan: {}".format(exc))
             return 2
 
     try:
         client = McpClient.spawn(workspace, Path(args.bin) if args.bin else None)
     except McpError as exc:
-        print("FAILED {}: {}".format(exc.code, exc.message), file=sys.stderr)
+        message = "{}: {}".format(exc.code, exc.message)
+        print("FAILED {}".format(message), file=sys.stderr)
+        events.failure(message)
         return 4
 
+    def task_lines():
+        """Zadania w kolejnosci: argv (jedno) albo linie stdin (na zywo)."""
+        if not args.stdin_tasks:
+            yield task
+            return
+        for raw in sys.stdin:
+            text = raw.strip()
+            if text:
+                yield text
+
+    exit_code = 0
+    executed = 0
     try:
-        outcome = loop_mod.run_task(
-            task,
-            workspace,
-            client=client,
-            plan=plan,
-            max_steps=args.max_steps,
-            resume=args.resume,
-            profile=profile,
-            provider=chat_provider,
-            card=card,
-            memory_level=profile.memory if profile is not None else "lite",
-            memory_budget=(
-                args.memory_budget
-                if args.memory_budget is not None
-                else memory_mod.DEFAULT_BUDGET_TOKENS
-            ),
-            persona_budget=args.persona_budget,
-            out=emit,
-        )
-    except loop_mod.PlanError as exc:
-        print("FAILED plan: {}".format(exc), file=sys.stderr)
-        return 2
-    except provider_mod.ProviderAuthError as exc:
-        print(
-            "FAILED provider: {}".format(
-                provider_mod.redact(str(exc), provider_secret)
-            ),
-            file=sys.stderr,
-        )
-        return 2
-    except StoreError as exc:
-        print("FAILED_STORE {}".format(exc), file=sys.stderr)
-        return 4
+        # Stdin jest czytany leniwie: zadanie startuje po swojej linii, bez
+        # czekania na EOF. Kazde zadanie konczy sie `summary` (T8a).
+        for current in task_lines():
+            executed += 1
+            task_plan = plan
+            if task_plan is None and not args.resume and chat_provider is None:
+                try:
+                    task_plan = loop_mod.compile_plan(current)
+                except loop_mod.PlanError as exc:
+                    print("FAILED plan: {}".format(exc), file=sys.stderr)
+                    events.failure("plan: {}".format(exc))
+                    exit_code = 2
+                    continue
+
+            events.start_task()
+            try:
+                outcome = loop_mod.run_task(
+                    current,
+                    workspace,
+                    client=client,
+                    plan=task_plan,
+                    max_steps=args.max_steps,
+                    resume=args.resume,
+                    profile=profile,
+                    provider=chat_provider,
+                    card=card,
+                    memory_level=profile.memory if profile is not None else "lite",
+                    memory_budget=(
+                        args.memory_budget
+                        if args.memory_budget is not None
+                        else memory_mod.DEFAULT_BUDGET_TOKENS
+                    ),
+                    persona_budget=args.persona_budget,
+                    out=emit,
+                    events=events,
+                )
+            except loop_mod.PlanError as exc:
+                print("FAILED plan: {}".format(exc), file=sys.stderr)
+                events.failure("plan: {}".format(exc))
+                return 2
+            except provider_mod.ProviderAuthError as exc:
+                message = provider_mod.redact(str(exc), provider_secret)
+                print("FAILED provider: {}".format(message), file=sys.stderr)
+                events.failure("provider: {}".format(message))
+                return 2
+            except StoreError as exc:
+                message = "FAILED_STORE {}".format(exc)
+                print(message, file=sys.stderr)
+                events.failure(message, "FAILED_STORE")
+                return 4
+            except McpError as exc:
+                message = "{}: {}".format(exc.code, exc.message)
+                print("FAILED {}".format(message), file=sys.stderr)
+                events.failure(message)
+                return 4
+
+            events.summary(outcome)
+            if args.json and not args.json_events:
+                print(json.dumps(outcome.as_dict(), ensure_ascii=False, indent=2))
+            if outcome.exit_code != 0:
+                exit_code = outcome.exit_code
+
+        if args.stdin_tasks and executed == 0:
+            print("FAILED plan: brak zadan na stdin", file=sys.stderr)
+            events.failure("plan: brak zadan na stdin")
+            return 2
     finally:
         client.shutdown()
 
-    if args.json:
-        print(json.dumps(outcome.as_dict(), ensure_ascii=False, indent=2))
-    return outcome.exit_code
+    return exit_code
 
 
 if __name__ == "__main__":

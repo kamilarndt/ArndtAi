@@ -225,14 +225,18 @@ class Store:
         return [StepRow(*row) for row in rows]
 
     def complete(self, session_id: str, step_id: int, result_json: str) -> None:
+        # Strażnik statusu: wynik wolno dopisać tylko do kroku, który jest
+        # `proposed`. `abandoned` nie wraca do `done`, a zapisanego wyniku nie
+        # da się nadpisać drugim — inaczej replay po crashu kłamałby.
         changed = self._exec(
-            "UPDATE steps SET status='done', result_json=? WHERE session_id=? AND step_id=?",
+            "UPDATE steps SET status='done', result_json=?"
+            " WHERE session_id=? AND step_id=? AND status='proposed'",
             (result_json, session_id, step_id),
             "complete",
         )
         if changed == 0:
             raise StoreError(
-                "sqlite complete: krok {} nie istnieje w tabeli steps".format(step_id)
+                "sqlite complete: krok {} nie byl w stanie proposed".format(step_id)
             )
 
     def mark_abandoned(self, session_id: str, step_id: int, note_json: str) -> None:

@@ -44,6 +44,10 @@ class ToolResult:
     code: str | None = None
     output: dict = field(default_factory=dict)
     bytes: int = 0
+    #: Prawda, gdy wynik powstał z awarii transportu (timeout, zerwane stdio,
+    #: błąd JSON-RPC), a nie z odpowiedzi narzędzia. Wtedy host nie wie, czy
+    #: efekt zaszedł — dla efektów innych niż `read` to `unknown`.
+    transport: bool = False
 
     def summary(self, limit: int | None = None) -> str:
         if self.ok:
@@ -56,8 +60,16 @@ class ToolResult:
         return text
 
     @classmethod
-    def error(cls, code: str, message: str) -> "ToolResult":
-        return cls(ok=False, code=code, output={"error": code, "message": message}, bytes=0)
+    def error(
+        cls, code: str, message: str, *, transport: bool = False
+    ) -> "ToolResult":
+        return cls(
+            ok=False,
+            code=code,
+            output={"error": code, "message": message},
+            bytes=0,
+            transport=transport,
+        )
 
 
 class McpError(Exception):
@@ -71,7 +83,8 @@ class McpError(Exception):
         self.code = code or self.code_name
 
     def into_tool_result(self) -> ToolResult:
-        return ToolResult.error(self.code, self.message)
+        # Awaria transportu: narzędzie mogło zdążyć wykonać efekt.
+        return ToolResult.error(self.code, self.message, transport=True)
 
 
 class McpTimeout(McpError):

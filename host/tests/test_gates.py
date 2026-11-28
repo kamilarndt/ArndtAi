@@ -210,6 +210,101 @@ class GateTest(WorkspaceCase):
         self.assertEqual(len(outcome.recovered), 1)
 
 
+class UnknownAfterEffectTest(WorkspaceCase):
+    """Efekt zaszedł, wynik nie dotarł → `UNKNOWN`, nie `FAILED`."""
+
+    def _run(self, result: ToolResult):
+        calls: list[tuple] = []
+
+        def call(name, args, *, task_id, session_id, step_id, timeout=None):
+            calls.append((name, session_id, step_id))
+            (self.ws / "a.txt").write_text("a", encoding="utf-8")
+            return result
+
+        client = FakeClient(self.ws)
+        client.call = call
+        outcome = loop_mod.run_task(
+            "test",
+            self.ws,
+            client=client,
+            plan=[loop_mod.Action("fs.write", {"path": "a.txt", "content": "a"})],
+            session_id="s-test",
+            out=lambda line: None,
+        )
+        return outcome, calls
+
+    def test_core_unknown_after_effect_keeps_proposed_and_exits_unknown(self) -> None:
+        outcome, calls = self._run(
+            ToolResult.error(
+                "IO_ERROR",
+                "efekt wykonany, ale wynik niezapisany (unknown): test",
+            )
+        )
+        self.assertEqual(outcome.status, loop_mod.UNKNOWN)
+        self.assertEqual(outcome.exit_code, 3)
+        self.assertEqual(len(calls), 1, "kroku nie wolno powtarzac")
+        self.assertTrue((self.ws / "a.txt").exists(), "efekt zaszedl")
+        self.assertEqual([r[3] for r in self.steps("s-test")], ["proposed"])
+        self.assertEqual(self.task_status("s-test"), "unknown")
+        self.assertEqual(outcome.steps[0].effect_class, "idempotent")
+
+    def test_transport_timeout_after_effect_is_unknown(self) -> None:
+        outcome, calls = self._run(
+            ToolResult.error("TIMEOUT", "TIMEOUT: serwer MCP nie odpowiedzial w 30 s", transport=True)
+        )
+        self.assertEqual(outcome.status, loop_mod.UNKNOWN)
+        self.assertEqual(outcome.exit_code, 3)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([r[3] for r in self.steps("s-test")], ["proposed"])
+        self.assertEqual(self.task_status("s-test"), "unknown")
+
+    def test_tool_error_stays_failed(self) -> None:
+        outcome, calls = self._run(
+            ToolResult.error("DENIED", "odmowa: sciezka poza workspace")
+        )
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+        self.assertEqual(outcome.exit_code, 4)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue((self.ws / "a.txt").exists())
+        # Błąd narzędzia to wynik: krok jest zamknięty, nie `unknown`.
+        rows = self.steps("s-test")
+        self.assertEqual([r[3] for r in rows], ["done"])
+        self.assertFalse(json.loads(rows[0][4])["ok"])
+        self.assertEqual(self.task_status("s-test"), "failed")
+
+
+class CompleteGuardTest(WorkspaceCase):
+    """`complete` pisze tylko do `proposed` — nie wskrzesza i nie nadpisuje."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.store = store_mod.Store.for_workspace(self.ws)
+        self.store.init()
+        self.store.create_session("s-test", "test")
+
+    def test_abandoned_step_cannot_be_revived(self) -> None:
+        self.store.proposed("s-test", 1, "fs.write", "{}")
+        self.store.mark_abandoned("s-test", 1, '{"skipped":"crash_before_result"}')
+        with self.assertRaises(store_mod.StoreError):
+            self.store.complete("s-test", 1, '{"ok":true}')
+        rows = self.steps("s-test")
+        self.assertEqual(rows[0][3], "abandoned")
+        self.assertIn("crash_before_result", rows[0][4])
+
+    def test_recorded_result_cannot_be_overwritten(self) -> None:
+        self.store.proposed("s-test", 1, "fs.write", "{}")
+        self.store.complete("s-test", 1, '{"ok":true,"bytes":1}')
+        with self.assertRaises(store_mod.StoreError):
+            self.store.complete("s-test", 1, '{"ok":false,"bytes":999}')
+        rows = self.steps("s-test")
+        self.assertEqual(rows[0][3], "done")
+        self.assertEqual(json.loads(rows[0][4]), {"ok": True, "bytes": 1})
+
+    def test_complete_without_a_proposed_row_is_an_error(self) -> None:
+        with self.assertRaises(store_mod.StoreError):
+            self.store.complete("s-test", 9, '{"ok":true}')
+
+
 class ReadOnlyStateTest(WorkspaceCase):
     def test_readonly_state_blocks_the_effect(self) -> None:
         require_binary(self)

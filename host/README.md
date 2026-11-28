@@ -81,6 +81,13 @@ perimetr — patrz „Znana dewiacja".
 
 - Krok `proposed` po crashu → `mark_abandoned` + raport **`UNKNOWN`** („efekt
   mógł zajść”), nigdy `FAILED` i nigdy powtórzenie efektu.
+- Gdy perimetr po efekcie zgłasza „efekt wykonany, ale wynik niezapisany
+  (unknown)”, albo transport padnie (TIMEOUT / błąd JSON-RPC / zerwane stdio)
+  w środku wywołania efektu innego niż `read`: kroku **nie** zamyka się jako
+  `done`, zostaje `proposed`, zadanie ma status `unknown`, exit 3. Błąd samego
+  narzędzia (`isError` z własnym komunikatem) to `FAILED`, nie `unknown`.
+- `complete` ma strażnik `status='proposed'`: nie wskrzesi `abandoned` i nie
+  nadpisze zapisanego wyniku (drugi zapis = błąd, nie ciche kłamstwo).
 - Każde uruchomienie najpierw odzyskuje zadania `running` z krokiem
   `proposed`: zamyka je jako `abandoned`, wypisuje `UNKNOWN session=… step=…`
   i dopiero potem robi nowe zadanie. `--resume` raportuje sesję z
@@ -105,6 +112,10 @@ i perimetru są rozdzielone, obie bramki działają, a po usunięciu zapisu
 w perimetrze wystarczy zdjąć sufiks (`store.CORE_SESSION_SUFFIX`). Sufiks jest
 widoczny w bazie i w testach — nie jest ukryty.
 
+**Sufiks `#core` jest przejściowy**: ADR-006 (nowelizacja 2026-11-28) znosi go
+w T3 razem z flagą `--stateless` perimetru — wtedy zostaje jeden wiersz
+`steps` na krok i zero fantomowych sesji.
+
 ## Testy
 
 ```sh
@@ -120,6 +131,10 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
 - `SCHEMA_ERROR` / `DENIED` bez wywołania perimetru;
 - bramka kolejności: atrapa klienta sprawdza, że w chwili `tools/call` wiersz
   `proposed` już jest;
+- **efekt zaszedł, wynik nie dotarł** (raport „unknown” perimetru albo TIMEOUT
+  transportu) → `UNKNOWN`, krok `proposed`, exit 3; błąd narzędzia → `FAILED`;
+- **strażnik `complete`**: `abandoned` nie wraca do `done`, zapisanego wyniku
+  nie da się nadpisać;
 - budżet kroków, replay gotowego kroku, handshake i `tools/list`, `NOT_FOUND`.
 
 ## Pomiar

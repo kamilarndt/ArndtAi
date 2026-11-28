@@ -44,6 +44,23 @@ EFFECT_CLASS = {
 
 CRASH_ENV = "ARNDTAI_TEST_CRASH_AFTER_EFFECT"
 
+
+def _may_be_unknown(result: ToolResult) -> bool:
+    """Czy błąd znaczy „efekt mógł zajść”, a nie „narzędzie odmówiło”.
+
+    Dwie drogi: awaria transportu (timeout / zerwane stdio / błąd JSON-RPC)
+    oraz raport perimetru „efekt wykonany, ale wynik niezapisany (unknown)”.
+    Błąd samego narzędzia (`isError` z własnym komunikatem) tu nie wpada.
+    """
+    if result.transport:
+        return True
+    if result.code != "IO_ERROR":
+        return False
+    message = ""
+    if isinstance(result.output, dict):
+        message = str(result.output.get("message", ""))
+    return "(unknown)" in message
+
 #: Kody końcowe zadania. `UNKNOWN` to nie `FAILED`: efekt mógł zajść.
 DONE = "DONE"
 UNKNOWN = "UNKNOWN"
@@ -479,6 +496,37 @@ def run_task(
             # Test-only: efekt zaszedl, ale host ginie przed `done`.
             # SIGKILL, bo SIGTERM dałby szansę na sprzątanie stanu.
             os.kill(os.getpid(), signal.SIGKILL)
+
+        # Efekt mógł zajść, a wynik nie dotarł: perimetr mówi "unknown", albo
+        # padł transport (timeout, zerwane stdio, błąd JSON-RPC) w środku
+        # wywołania efektu. Wtedy `done` byłoby kłamstwem, a `FAILED` też
+        # (efekt mógł zajść) — zostaje `proposed` i `UNKNOWN`, exit 3.
+        if not result.ok and effect != "read" and _may_be_unknown(result):
+            steps.append(
+                StepOutcome(
+                    index,
+                    action.tool,
+                    "unknown",
+                    code=result.code,
+                    effect_class=effect,
+                    detail="efekt mogl zajsc, wynik nie dotarl: {}".format(
+                        result.summary(400)
+                    ),
+                )
+            )
+            status = UNKNOWN
+            reason = "efekt mogl zajsc, wynik nie dotarl (unknown): {}".format(
+                result.summary(400)
+            )
+            out("UNKNOWN step {} {} — {}".format(index, action.tool, reason))
+            log.event(
+                "tool_result_unknown",
+                step=index,
+                tool=action.tool,
+                code=result.code,
+                transport=result.transport,
+            )
+            break
 
         result_json = json.dumps(
             {"ok": result.ok, "code": result.code, "bytes": result.bytes,

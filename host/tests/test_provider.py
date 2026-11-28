@@ -68,7 +68,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.requests.append(
             {
                 "path": self.path,
-                "headers": dict(self.headers),
+                "headers": {k.lower(): v for k, v in self.headers.items()},
                 "body": json.loads(raw.decode("utf-8")) if raw else {},
             }
         )
@@ -152,7 +152,9 @@ class WireFormatTest(ServerCase):
         self.assertIsInstance(decision, Decision)
         request = self.server.requests[0]
         self.assertEqual(request["path"], "/v1/chat/completions")
-        self.assertEqual(request["headers"]["Authorization"], "Bearer " + KEY)
+        self.assertEqual(request["headers"]["authorization"], "Bearer " + KEY)
+        self.assertEqual(request["headers"]["user-agent"], "ardntai/1.0")
+        self.assertTrue(request["headers"]["x-opencode-session"].startswith("ardntai-"))
         self.assertEqual(request["body"]["model"], "m-test")
         self.assertEqual(request["body"]["messages"], messages)
         self.assertEqual(request["body"]["tool_choice"], "auto")
@@ -243,6 +245,38 @@ class FallbackTest(ServerCase):
     def test_parse_text_decision_ignores_non_decision_json(self):
         self.assertIsNone(parse_text_decision('{"answer": 42}'))
         self.assertIsNone(parse_text_decision("zwykly tekst"))
+
+
+    def test_truncated_response_is_provider_error(self):
+        payload = {
+            "choices": [
+                {
+                    "finish_reason": "length",
+                    "message": {"role": "assistant", "content": ""},
+                }
+            ]
+        }
+        self.reply(payload=payload)
+        with self.assertRaises(ProviderError):
+            chat([], TOOLS, config=self.config())
+
+    def test_reasoning_text_can_carry_fallback_decision(self):
+        body = '{"thought":"t","tool":"fs.read","args":{"path":"a.txt"}}'
+        payload = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning_content": body,
+                    },
+                }
+            ]
+        }
+        self.reply(payload=payload)
+        decision = chat([], TOOLS, config=self.config())
+        self.assertEqual(decision.tool, "fs.read")
 
 
 class HttpErrorTest(ServerCase):

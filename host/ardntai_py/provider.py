@@ -25,6 +25,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -38,6 +39,7 @@ ENV_KEY = "ARNDTAI_API_KEY"
 ENV_AUTH_FILE = "ARNDTAI_AUTH_FILE"
 ENV_BASE_URL = "ARNDTAI_BASE_URL"
 ENV_MODEL = "ARNDTAI_MODEL"
+USER_AGENT = "ardntai/1.0"
 
 REDACTED = "[REDACTED]"
 _BEARER = re.compile(r"(Bearer\s+)[^\s\"']+", re.IGNORECASE)
@@ -170,9 +172,14 @@ class ChatProvider:
     def __init__(self, config: ProviderConfig) -> None:
         self.config = config
         self.profile = None
+        # OpenCode Go wymaga stabilnego identyfikatora sesji HTTP
+        # (`x-opencode-session`), inaczej zwraca 400 MissingSessionID.
+        self.http_session = "ardntai-" + uuid.uuid4().hex
 
     def chat(self, messages: list[dict], tools: dict[str, dict] | list[dict]) -> Decision:
-        return chat(messages, tools, config=self.config)
+        return chat(
+            messages, tools, config=self.config, http_session=self.http_session
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -336,11 +343,14 @@ def chat(
     *,
     config: ProviderConfig | None = None,
     opener: Callable[..., Any] | None = None,
+    http_session: str | None = None,
 ) -> Decision:
     """Jedno wywołanie `chat/completions` → `Decision`.
 
     `tools` może być słownikiem z `tools/list` albo gotową listą OpenAI.
     `opener` istnieje dla testów; domyślnie `urllib.request.urlopen`.
+    `http_session` trafia do `x-opencode-session` (OpenCode Go wymaga go do
+    routingu; inne serwery OpenAI-compatible ignorują ten nagłówek).
     """
     cfg = config or ProviderConfig.from_env()
     wire_tools = (
@@ -356,6 +366,11 @@ def chat(
     request.add_header("Content-Type", "application/json")
     request.add_header("Authorization", "Bearer " + cfg.api_key)
     request.add_header("Accept", "application/json")
+    # Cloudflare na opencode.ai odrzuca domyślny UA Pythona (error 1010).
+    request.add_header("User-Agent", USER_AGENT)
+    request.add_header(
+        "x-opencode-session", http_session or ("ardntai-" + uuid.uuid4().hex)
+    )
 
     urlopen = opener or urllib.request.urlopen
     try:
@@ -398,6 +413,14 @@ def chat(
     content = message.get("content") or ""
     if not isinstance(content, str):
         content = json.dumps(content, ensure_ascii=False)
+    reasoning = message.get("reasoning_content") or ""
+    if not isinstance(reasoning, str):
+        reasoning = str(reasoning)
+    finish_reason = (
+        choices[0].get("finish_reason") if isinstance(choices[0], dict) else None
+    )
+    if finish_reason == "length":
+        raise ProviderError("provider ucielo odpowiedz (finish_reason=length)")
 
     tool_calls = message.get("tool_calls")
     if isinstance(tool_calls, list) and tool_calls:
@@ -423,13 +446,13 @@ def chat(
         return Decision(
             tool=name.strip(),
             args=args,
-            thought=content,
+            thought=content or reasoning,
             content=content,
             tool_call_id=call.get("id") if isinstance(call.get("id"), str) else None,
             usage=usage,
         )
 
-    decision = parse_text_decision(content)
+    decision = parse_text_decision(content or (reasoning if not content.strip() else ""))
     if decision is not None:
         decision.usage = usage
         if decision.tool_call_id is None:

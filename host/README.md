@@ -74,7 +74,10 @@ Konfiguracja (klucz **nigdy** w argv):
 | `ARNDTAI_MODEL` | `deepseek-v4.1-flash` |
 
 HTTP idzie przez `urllib.request` (stdlib), timeout 120 s, nagłówek
-`Authorization: Bearer <klucz>`. Narzędzia z `tools/list` są konwertowane do
+`Authorization: Bearer <klucz>`. OpenCode Go wymaga dodatkowo
+`User-Agent: ardntai/1.0` (Cloudflare blokuje domyślny UA Pythona) i
+`x-opencode-session` (routing; bez niego 400 `MissingSessionID`). Narzędzia
+z `tools/list` są konwertowane do
 `{type:"function",function:{name,description,parameters}}`. Provider bez
 natywnych `tool_calls` może zwrócić decyzję jako JSON w treści (także w bloku
 ```` ```json ````); zwykły tekst to finish.
@@ -95,6 +98,11 @@ jest także limitem kosztu. `usage` z odpowiedzi jest sumowane w
 `Outcome.usage` i zapisywane w transkrypcie (`task_end`); `--json` pokazuje je
 w raporcie. Retry nie istnieje: błąd providera przed efektem to `FAILED`,
 a przerwany efekt nadal kończy się `UNKNOWN` bez powtórki.
+
+Dowód live (2026-11-28, `deepseek-v4.1-flash`, natywne `tool_calls`, 3
+decyzje, plik `alfa`, 6778 tokenów, klucz poza stdout/stderr/transkryptem):
+`host/T10-EVIDENCE.md` i `host/T10-LIVE-TRANSCRIPT.jsonl`.
+
 
 
 ## Gramatyka planu (deterministyczna, bez modelu)

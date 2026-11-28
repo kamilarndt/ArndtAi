@@ -221,6 +221,33 @@ fn short(text: &str, limit: usize) -> String {
     }
 }
 
+/// Komunikat, ktory dostaje model (i transkrypt), gdy efekt mogl zajsc.
+/// T3 (#5): to nie jest „nie udalo sie" — to „nie wiadomo", wiec nie powtarzaj.
+const UNKNOWN_MESSAGE: &str = "unknown — nie powtarzaj (efekt mógł zajść, wynik nie dotarł)";
+
+/// Czy blad po wywolaniu narzedzia moze znaczyc „efekt juz zaszedl"?
+///
+/// Dla `Read` nigdy (brak efektu, blad wolno ponowic). Dla reszty: awaria
+/// transportu MCP albo `IO_ERROR` samego narzedzia. Jawne odmowy
+/// (`DENIED`, `SCHEMA_ERROR`, `NOT_FOUND`) to `failed` bez efektu.
+fn effect_may_be_unknown(
+    class: tools::EffectClass,
+    transport_fault: bool,
+    code: Option<&str>,
+) -> bool {
+    !class.may_repeat() && (transport_fault || code == Some("IO_ERROR"))
+}
+
+/// Czy krok `proposed` po crashu ma nieznany efekt? Pelny zapis (`Idempotent`)
+/// i odczyt (`Read`) moga zostac pominiete jako `abandoned`; dopisanie treści,
+/// powiadomienie i ingest moga juz czesciowo zajsc, wiec status to `unknown`.
+fn crash_effect_may_be_unknown(class: tools::EffectClass) -> bool {
+    matches!(
+        class,
+        tools::EffectClass::NonIdempotent | tools::EffectClass::Irreversible
+    )
+}
+
 pub fn run(task: &str, cfg: &Config) -> Report {
     let _lock = match WorkspaceLock::acquire(&cfg.workspace) {
         Ok(lock) => lock,
@@ -475,6 +502,9 @@ pub fn run(task: &str, cfg: &Config) -> Report {
             }
             Action::Tool { name, args } => {
                 emit_gate(cfg, &session, "STEP_PROPOSED", &name);
+                // T3 (#5): klasa efektu jest czescia decyzji o retry i trafia
+                // do eventow v3 (`tool_call`/`tool_result`).
+                let effect = tools::effect_class(&name);
                 emit_gate(cfg, &session, "POLICY_CHECK", &name);
                 let allowed = allowlist.iter().any(|a| a == &name);
 
@@ -588,6 +618,9 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                 let args_json = args.to_string();
                 let mut replay: Option<String> = None;
                 let mut abandoned = false;
+                // T3: krok, ktorego efekt mogl zajsc, ale wynik przepadl —
+                // zatrzymuje przebieg statusem `UNKNOWN`, bez powtorki.
+                let mut unknown_leftover: Option<String> = None;
                 // T0: blad stanu przed efektem zatrzymuje krok. Bez wiersza
                 // `proposed` nie ma dowodu, ze efekt wolno wykonac.
                 let mut store_failure: Option<String> = None;
@@ -601,13 +634,29 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                     match prior {
                         Ok(Some(row)) => {
                             let same = row.tool == name && row.args_json == args_json;
-                            if same && row.status == "done" {
+                            if row.status == "done" && same {
                                 replay = Some(row.result_json.unwrap_or_else(|| "{}".to_string()));
-                            } else if row.status == "proposed"
-                                || (same && row.status == "abandoned")
-                            {
-                                let note = json!({ "skipped": "crash_before_result" }).to_string();
-                                if row.status == "proposed" {
+                            } else if row.status == "proposed" {
+                                if crash_effect_may_be_unknown(effect) {
+                                    // `fs.append`/`notify.send`/`memory.ingest`:
+                                    // czesc efektu mogla juz zajsc.
+                                    let note = json!({
+                                        "reason": "crash_before_result",
+                                        "effect_class": effect.as_str(),
+                                    })
+                                    .to_string();
+                                    if let Err(e) = store.mark_unknown(&session.id, step_id, &note)
+                                    {
+                                        session.event(
+                                            "store_error",
+                                            json!({ "stage": "unknown", "message": e }),
+                                        );
+                                    }
+                                    unknown_leftover =
+                                        Some(format!("krok {} przerwany przed wynikiem", step_id));
+                                } else {
+                                    let note =
+                                        json!({ "skipped": "crash_before_result" }).to_string();
                                     if let Err(e) =
                                         store.mark_abandoned(&session.id, step_id, &note)
                                     {
@@ -616,8 +665,18 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                                             json!({ "stage": "abandoned", "message": e }),
                                         );
                                     }
+                                    abandoned = true;
                                 }
-                                abandoned = true;
+                            } else if row.status == "abandoned" && same {
+                                if crash_effect_may_be_unknown(effect) {
+                                    unknown_leftover =
+                                        Some(format!("krok {} przerwany przed wynikiem", step_id));
+                                } else {
+                                    abandoned = true;
+                                }
+                            } else if row.status == "unknown" && same {
+                                unknown_leftover =
+                                    Some(format!("krok {} ma juz status unknown", step_id));
                             } else if !same {
                                 store_failure = Some(format!(
                                     "step_id {} jest juz uzyty z innymi argumentami (tool={})",
@@ -650,6 +709,38 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                         task: task.to_string(),
                         status: "FAILED_STORE",
                         reason: format!("stan niedostepny: {}", failure),
+                        steps,
+                        tool_calls,
+                        denied,
+                        drift,
+                    };
+                }
+
+                if let Some(detail) = unknown_leftover {
+                    emit_gate(
+                        cfg,
+                        &session,
+                        "OBSERVE",
+                        &format!("{} unknown — nie powtarzam", name),
+                    );
+                    session.event(
+                        "tool_result_unknown",
+                        json!({
+                            "step": step_no,
+                            "tool": name,
+                            "effect_class": effect.as_str(),
+                            "reason": "crash_before_result",
+                            "message": UNKNOWN_MESSAGE,
+                        }),
+                    );
+                    turns.push(Turn {
+                        role: "tool".to_string(),
+                        content: format!("{} ok=false -> {}", name, UNKNOWN_MESSAGE),
+                    });
+                    break 'steps Outcome {
+                        task: task.to_string(),
+                        status: "UNKNOWN",
+                        reason: format!("{}: {} ({})", name, UNKNOWN_MESSAGE, detail),
                         steps,
                         tool_calls,
                         denied,
@@ -699,7 +790,12 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                 emit_gate(cfg, &session, "EXECUTING", &name);
                 session.event(
                     "tool_call",
-                    json!({ "step": step_no, "tool": name, "args": args }),
+                    json!({
+                        "step": step_no,
+                        "tool": name,
+                        "args": args,
+                        "effect_class": effect.as_str(),
+                    }),
                 );
 
                 let ctx = tools::CallCtx {
@@ -707,45 +803,74 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                     session_id: session.id.clone(),
                     step_id: step_no,
                 };
-                let result = match client.as_mut() {
+                let (result, transport_fault) = match client.as_mut() {
                     Some(c) => match c.call(&name, &args, &ctx) {
-                        Ok(r) => r,
+                        Ok(r) => (r, false),
                         // Kod bledu MCP (SCHEMA_ERROR, TIMEOUT, -32603) nie moze
-                        // zginac w generycznym IO_ERROR.
-                        Err(e) => e.into_tool_result(),
+                        // zginac w generycznym IO_ERROR. Rodzaj bledu decyduje,
+                        // czy efekt mogl zajsc (T3).
+                        Err(e) => {
+                            let fault = e.is_transport_fault();
+                            (e.into_tool_result(), fault)
+                        }
                     },
-                    None => tools::call(&name, &args, &cfg.workspace),
+                    None => (tools::call(&name, &args, &cfg.workspace), false),
                 };
+                // T3 (#5): blad transportu/IO_ERROR po efekcie dla klasy innej
+                // niz Read to `unknown`, nie `failed` — efekt mogl zajsc.
+                let unknown_now =
+                    effect_may_be_unknown(effect, transport_fault, result.code.as_deref());
+
                 if store_ok && !cfg.mcp {
-                    let result_json = json!({
-                        "ok": result.ok,
-                        "code": result.code,
-                        "bytes": result.bytes,
-                        "output": result.output,
-                    })
-                    .to_string();
-                    let persisted = if name == "notify.send" && result.ok {
-                        store.complete_with_outbox(&session.id, step_id, &result_json, &args_json)
+                    if unknown_now {
+                        let note = json!({
+                            "reason": "effect_may_have_happened",
+                            "effect_class": effect.as_str(),
+                            "code": result.code,
+                        })
+                        .to_string();
+                        if let Err(e) = store.mark_unknown(&session.id, step_id, &note) {
+                            // Nie udalo sie zapisac `unknown` — status zadania
+                            // i tak nie klamie `DONE`/`failed`.
+                            session
+                                .event("store_error", json!({ "stage": "unknown", "message": e }));
+                        }
                     } else {
-                        store.complete(&session.id, step_id, &result_json)
-                    };
-                    if let Err(e) = persisted {
-                        session.event(
-                            "store_error",
-                            json!({ "stage": "complete", "message": e.clone() }),
-                        );
-                        break 'steps Outcome {
-                            task: task.to_string(),
-                            status: "DONE_UNVERIFIED",
-                            reason: format!(
-                                "efekt wykonany, ale wynik niezapisany (unknown): {}",
-                                e
-                            ),
-                            steps,
-                            tool_calls,
-                            denied,
-                            drift,
+                        let result_json = json!({
+                            "ok": result.ok,
+                            "code": result.code,
+                            "bytes": result.bytes,
+                            "output": result.output,
+                        })
+                        .to_string();
+                        let persisted = if name == "notify.send" && result.ok {
+                            store.complete_with_outbox(
+                                &session.id,
+                                step_id,
+                                &result_json,
+                                &args_json,
+                            )
+                        } else {
+                            store.complete(&session.id, step_id, &result_json)
                         };
+                        if let Err(e) = persisted {
+                            session.event(
+                                "store_error",
+                                json!({ "stage": "complete", "message": e.clone() }),
+                            );
+                            break 'steps Outcome {
+                                task: task.to_string(),
+                                status: "DONE_UNVERIFIED",
+                                reason: format!(
+                                    "efekt wykonany, ale wynik niezapisany (unknown): {}",
+                                    e
+                                ),
+                                steps,
+                                tool_calls,
+                                denied,
+                                drift,
+                            };
+                        }
                     }
                 }
                 tool_calls += 1;
@@ -766,7 +891,13 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                     cfg,
                     &session,
                     "OBSERVE",
-                    &format!("{} ok={} ({} bajtow)", name, result.ok, result.bytes),
+                    &format!(
+                        "{} ok={} ({} bajtow) effect={}",
+                        name,
+                        result.ok,
+                        result.bytes,
+                        effect.as_str()
+                    ),
                 );
                 session.event(
                     "tool_result",
@@ -777,17 +908,54 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                         "code": result.code,
                         "bytes": result.bytes,
                         "output": result.output,
+                        "effect_class": effect.as_str(),
                     }),
                 );
-                turns.push(Turn {
-                    role: "tool".to_string(),
-                    content: format!(
+                let turn_text = if unknown_now {
+                    format!("{} ok=false -> {}", name, UNKNOWN_MESSAGE)
+                } else {
+                    format!(
                         "{} ok={} -> {}",
                         name,
                         result.ok,
                         short(&result.summary(), 600)
-                    ),
+                    )
+                };
+                turns.push(Turn {
+                    role: "tool".to_string(),
+                    content: turn_text,
                 });
+
+                if unknown_now {
+                    // Model dostaje wprost „nie powtarzaj”, a przebieg konczy
+                    // sie `UNKNOWN`: efekt mogl zajsc, wiec `DONE`/`failed`
+                    // bylyby klamstwem.
+                    session.event(
+                        "tool_result_unknown",
+                        json!({
+                            "step": step_no,
+                            "tool": name,
+                            "effect_class": effect.as_str(),
+                            "code": result.code,
+                            "reason": "effect_may_have_happened",
+                            "message": UNKNOWN_MESSAGE,
+                        }),
+                    );
+                    break 'steps Outcome {
+                        task: task.to_string(),
+                        status: "UNKNOWN",
+                        reason: format!(
+                            "{} ok=false -> {}: {}",
+                            name,
+                            UNKNOWN_MESSAGE,
+                            short(&result.summary(), 300)
+                        ),
+                        steps,
+                        tool_calls,
+                        denied,
+                        drift,
+                    };
+                }
 
                 if streak >= 3 {
                     break 'steps Outcome {
@@ -849,12 +1017,14 @@ fn history_section(workspace: &Path, task: &str) -> String {
     out
 }
 
-/// Status zadania w `tasks` jezykiem statusow sesji: `done` / `failed`.
+/// Status zadania w `tasks` jezykiem trzech wynikow (ADR-006):
+/// `done` / `failed` / `unknown`. `unknown` znaczy „efekt mogl zajsc" i nie
+/// wolno go pokazywac jako `failed`.
 fn task_status(report_status: &str) -> &'static str {
-    if report_status == "DONE" {
-        "done"
-    } else {
-        "failed"
+    match report_status {
+        "DONE" => "done",
+        "UNKNOWN" | "DONE_UNVERIFIED" => "unknown",
+        _ => "failed",
     }
 }
 
@@ -1572,6 +1742,235 @@ mod tests {
         assert_eq!(report.denied, 0);
         assert_eq!(report.tool_calls, 1);
         assert_eq!(report.status, "DONE", "{}", report.reason);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    // ── T3 (#5): klasy efektu, `unknown` i retry ───────────────────────────
+
+    #[test]
+    fn unknown_classification_is_read_safe_and_conservative_for_effects() {
+        use tools::EffectClass::{Idempotent, Irreversible, NonIdempotent, Read};
+
+        assert!(
+            !effect_may_be_unknown(Read, true, Some("IO_ERROR")),
+            "odczyt nie ma efektu — blad to failed, nie unknown"
+        );
+        assert!(
+            effect_may_be_unknown(NonIdempotent, true, None),
+            "awaria transportu przy append: efekt mogl zajsc"
+        );
+        assert!(
+            effect_may_be_unknown(Idempotent, false, Some("IO_ERROR")),
+            "IO_ERROR narzedzia tez moze znaczyc efekt po efekcie"
+        );
+        assert!(effect_may_be_unknown(Irreversible, true, None));
+        assert!(
+            !effect_may_be_unknown(Idempotent, false, Some("DENIED")),
+            "jawna odmowa to failed bez efektu"
+        );
+        assert!(!effect_may_be_unknown(
+            NonIdempotent,
+            false,
+            Some("SCHEMA_ERROR")
+        ));
+        assert!(!effect_may_be_unknown(NonIdempotent, false, None));
+        assert!(!crash_effect_may_be_unknown(Read));
+        assert!(!crash_effect_may_be_unknown(Idempotent));
+        assert!(crash_effect_may_be_unknown(NonIdempotent));
+        assert!(crash_effect_may_be_unknown(Irreversible));
+    }
+
+    /// Blad `fs.read` nie konczy sesji jako `unknown` — kolejny krok moze
+    /// sprobowac jeszcze raz (tu: drugi odczyt tego samego, nieistniejacego pliku).
+    #[test]
+    fn read_error_can_be_retried_and_is_not_unknown() {
+        let ws = temp_ws("read-retry");
+        let report = run("read brak.txt; read brak.txt", &config(&ws, false));
+        assert_eq!(report.status, "DONE", "{}", report.reason);
+        assert_eq!(report.tool_calls, 2, "oba odczyty poszly");
+        assert!(
+            !has_kind(&report.session, "tool_result_unknown"),
+            "odczyt nie moze produkowac unknown"
+        );
+
+        let results: Vec<_> = events_of(&report.session)
+            .into_iter()
+            .filter(|e| e["kind"] == json!("tool_result"))
+            .collect();
+        assert_eq!(results.len(), 2);
+        for result in &results {
+            assert_eq!(result["data"]["ok"], json!(false), "{}", result);
+            assert_eq!(
+                result["data"]["effect_class"],
+                json!("read"),
+                "event v3 niesie klase efektu: {}",
+                result
+            );
+        }
+
+        let store = Store::for_workspace(&ws);
+        store.init().unwrap();
+        let id = crate::read_resume_pointer(&ws).unwrap();
+        let steps = store.steps_for_session(&id).unwrap();
+        assert_eq!(steps.len(), 2, "kazda proba to osobny krok");
+        assert!(steps.iter().all(|s| s.status == "done"));
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// `fs.append` przerwany crashem: krok jest `unknown`, efekt nie jest
+    /// powtorzony, a model widzi wprost „nie powtarzaj”.
+    #[test]
+    fn append_after_crash_is_unknown_and_is_not_repeated() {
+        let ws = temp_ws("append-crash-unknown");
+        let store = Store::for_workspace(&ws);
+        store.init().unwrap();
+        store
+            .create_session("sesja-append-crash", "append out.txt :: alfa")
+            .unwrap();
+        store.open_turn("sesja-append-crash").unwrap();
+        store
+            .proposed(
+                "sesja-append-crash",
+                1,
+                "fs.append",
+                &json!({"path": "out.txt", "content": "alfa"}).to_string(),
+            )
+            .unwrap();
+        fs::create_dir_all(ws.join(".agent")).unwrap();
+        fs::write(ws.join(".agent/resume"), "sesja-append-crash").unwrap();
+
+        let report = run("append out.txt :: alfa", &config(&ws, true));
+        assert_eq!(report.status, "UNKNOWN", "{}", report.reason);
+        assert!(
+            !ws.join("out.txt").exists(),
+            "krok po crashu nie moze wykonac efektu (at-most-once)"
+        );
+        assert!(
+            report.reason.contains("nie powtarzaj"),
+            "powod musi mowic modelowi, czego nie robic: {}",
+            report.reason
+        );
+        assert!(
+            transcript_has(&report.session, "tool_result_unknown"),
+            "transkrypt musi niesc zdarzenie unknown"
+        );
+        assert!(
+            transcript_has(&report.session, "nie powtarzaj"),
+            "komunikat dla modelu musi byc zapisany"
+        );
+        assert!(
+            !has_kind(&report.session, "tool_call"),
+            "nie ma wywolania narzedzia po crashu"
+        );
+        let unknown_event = events_of(&report.session)
+            .into_iter()
+            .find(|e| e["kind"] == json!("tool_result_unknown"))
+            .expect("event tool_result_unknown");
+        assert_eq!(
+            unknown_event["data"]["effect_class"],
+            json!("non_idempotent")
+        );
+
+        let steps = store.steps_for_session("sesja-append-crash").unwrap();
+        assert_eq!(steps[0].status, "unknown");
+        assert_eq!(
+            store.task("sesja-append-crash").unwrap().unwrap().status,
+            "unknown",
+            "zadanie nie moze klamac `failed`, gdy efekt mogl zajsc"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// `IO_ERROR` narzedzia po efekcie (append/notify) to `unknown`, nie
+    /// `failed` — i nie ma drugiego wywolania.
+    #[test]
+    fn io_error_after_a_non_idempotent_tool_is_unknown_not_failed() {
+        let ws = temp_ws("notify-io-unknown");
+        // Plik outboxu jest katalogiem: zapis konczy sie IO_ERROR po stronie
+        // narzedzia, choc z zewnatrz nie wiadomo, czy cokolwiek trafilo.
+        fs::create_dir_all(ws.join(".agent").join("outbox").join("notifications.log")).unwrap();
+
+        let report = run("notify hej", &config(&ws, false));
+        assert_eq!(report.status, "UNKNOWN", "{}", report.reason);
+        assert!(
+            report.reason.contains("nie powtarzaj"),
+            "powod: {}",
+            report.reason
+        );
+        assert_eq!(
+            tool_call_steps(&report.session),
+            vec![1],
+            "brak powtorki po bledzie — dokladnie jedno wywolanie"
+        );
+        assert!(
+            transcript_has(&report.session, "tool_result_unknown"),
+            "unknown musi byc widoczne w transkrypcie"
+        );
+
+        let store = Store::for_workspace(&ws);
+        store.init().unwrap();
+        let id = crate::read_resume_pointer(&ws).unwrap();
+        let steps = store.steps_for_session(&id).unwrap();
+        assert_eq!(steps[0].status, "unknown", "krok nie jest failed");
+        assert_eq!(
+            store.task(&id).unwrap().unwrap().status,
+            "unknown",
+            "zadanie ma trzy wyniki, nie dwa"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// Eventy v3: `tool_call`/`tool_result` niosa `effect_class`, a konsument
+    /// v2 czyta je dalej — nowe pole i nowy `kind` sa pomijalne, nie zmieniaja
+    /// znaczenia starych pol.
+    #[test]
+    fn v3_events_carry_effect_class_and_stay_readable_for_v2() {
+        let ws = temp_ws("events-v3");
+        let report = run("write a.txt :: alfa", &config(&ws, false));
+        assert_eq!(report.status, "DONE", "{}", report.reason);
+
+        let events = events_of(&report.session);
+        let call = events
+            .iter()
+            .find(|e| e["kind"] == json!("tool_call"))
+            .expect("tool_call");
+        assert_eq!(call["data"]["effect_class"], json!("idempotent"));
+        assert_eq!(call["data"]["tool"], json!("fs.write"));
+        assert!(call["data"]["args"].is_object(), "stare pole zostaje");
+
+        let result = events
+            .iter()
+            .find(|e| e["kind"] == json!("tool_result"))
+            .expect("tool_result");
+        assert_eq!(result["data"]["effect_class"], json!("idempotent"));
+        let step = result["data"]["step"].as_u64();
+        assert!(step.is_some(), "stare pole `step` zostaje");
+        assert!(result["data"]["ok"].is_boolean(), "stare pole `ok` zostaje");
+
+        // Zbior `kind` znanych v2; kazdy inny jest pomijalny z definicji.
+        let v2_kinds = [
+            "task",
+            "thought",
+            "tool_call",
+            "tool_result",
+            "tool_result_cached",
+            "tool_result_skipped",
+            "denied",
+            "store",
+            "store_error",
+            "error",
+            "repair",
+            "gate",
+            "summary",
+        ];
+        for event in &events {
+            let kind = event["kind"].as_str().unwrap_or("");
+            assert!(
+                v2_kinds.contains(&kind) || kind == "tool_result_unknown",
+                "v3 nie moze dokladac nieznanych kind poza udokumentowanymi: {}",
+                kind
+            );
+        }
         let _ = fs::remove_dir_all(&ws);
     }
 }

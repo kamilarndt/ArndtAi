@@ -1920,3 +1920,66 @@ fn screenshot_option_takes_a_custom_size_and_rejects_a_missing_path() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// T3 (#5): `mcp --stateless` to prawdziwy proces bez `store` — narzedzie
+/// dziala, powtorka `step_id` nie jest deduplikowana (to rola hosta), a
+/// `.agent/state.db` nie powstaje. Na jadrze bez Landlocka test jest SKIP.
+#[test]
+fn mcp_stateless_executes_without_creating_a_state_database() {
+    use std::process::Stdio;
+
+    let dir = temp_dir("mcp-stateless");
+    let mut child = Command::new(bin_path())
+        .args(["mcp", "--stateless", "-w", dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("serwer mcp powinien wystartowac");
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fs.write","arguments":{"path":"a.txt","content":"pierwszy"},"task_id":"t1","session_id":"s1","step_id":1}}"#.to_string(),
+        // Ten sam `step_id`: bez stanu perimetr nie ma czym rozpoznac replayu.
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fs.write","arguments":{"path":"a.txt","content":"drugi"},"task_id":"t1","session_id":"s1","step_id":1}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}}"#.to_string(),
+    ];
+    {
+        let stdin = child.stdin.as_mut().expect("stdin serwera");
+        for request in &requests {
+            writeln!(stdin, "{}", request).expect("zapis do serwera mcp");
+        }
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("serwer mcp konczy sie");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() == Some(NO_LANDLOCK) {
+        eprintln!(
+            "SKIP mcp_stateless_executes_without_creating_a_state_database: jadro bez Landlocka"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert!(
+        out.status.success(),
+        "exit={:?} stderr: {}",
+        out.status.code(),
+        stderr
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.matches("\"isError\":false").count(),
+        2,
+        "dwa wywolania z tym samym step_id musza dojsc do narzedzia: {}",
+        stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "drugi",
+        "stateless wykonuje kazde wywolanie; dedup nalezy do jedynego writera"
+    );
+    assert!(
+        !dir.join(".agent").exists(),
+        "--stateless nie moze utworzyc .agent/state.db ani zadnych wierszy"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

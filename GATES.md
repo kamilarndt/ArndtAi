@@ -403,3 +403,37 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `steps`) opisana w ADR-006 jako przejściowa; `--stateless` w T3.
   NOTE: plan deterministyczny, nie realny provider; jeden host na workspace
   jeszcze nie wymuszony.
+- [x] G43: `effect_class` i trzy wyniki — `unknown` nie jest `failed` (T3, #5)
+  CHECK: cd app && cargo test --quiet effect_class && cargo test --quiet unknown && cargo test --quiet stateless
+  EXPECT: exit 0; 298 unit + 37 integration; klasy `read`/`idempotent`/`non_idempotent`/`irreversible`; `fs.read` po błędzie ponawialny; `fs.append` po crashu `unknown` bez powtórki; `--stateless` bez `.agent/state.db`
+  CWD: app
+  EVIDENCE: 2026-11-28 — `tools::effect_class` (filtry: 2+13+4 testy, exit=0,
+  output-sha256=32fa02fbec2965c0004e6b6114a9829572e6b22454d3ab0be225b1074af3ff75,
+  output-bytes=706; tree-sha256=03df34308b607892674e73cae8647916121dbd616e8f832f874bcc66348f3836).
+  Mapowanie: `fs.read`/`skill.load` → `read`, `fs.write` → `idempotent`,
+  `fs.append`/`memory.ingest`/`notify.send` → `non_idempotent`, nazwa spoza
+  listy → `irreversible` (bezpieczna domyślna). `store::mark_unknown` wchodzi
+  tylko z `proposed`; `complete`/`complete_with_outbox` też tylko z `proposed`
+  (replay identycznego wyniku to no-op). Ścieżki `unknown`: (1) błąd transportu
+  MCP albo `IO_ERROR` narzędzia po efekcie dla klasy ≠ `read` — krok `unknown`,
+  `tool_result_unknown`, status zadania `UNKNOWN`, „nie powtarzaj”; (2) krok
+  `proposed` po crashu dla `non_idempotent`/`irreversible` — `unknown` bez
+  wywołania narzędzia; `read`/`idempotent` zostają `abandoned`. `--stateless`
+  (domyślnie off) nie czyta i nie pisze `store`, ale waliduje kopertę i schematy
+  z `tools::call`; test CLI odpala prawdziwy proces i sprawdza brak `.agent`.
+  Testy: `effect_class_covers_every_tool_and_only_read_may_repeat`,
+  `unknown_comes_only_from_proposed_and_done_cannot_be_overwritten`,
+  `read_error_can_be_retried_and_is_not_unknown`,
+  `append_after_crash_is_unknown_and_is_not_repeated`,
+  `io_error_after_a_non_idempotent_tool_is_unknown_not_failed`,
+  `v3_events_carry_effect_class_and_stay_readable_for_v2`,
+  `stateless_call_executes_the_tool_and_creates_no_state_database`,
+  `stateless_still_validates_the_envelope_and_the_schema`,
+  `stateless_does_not_deduplicate_step_ids`,
+  `mcp_stateless_executes_without_creating_a_state_database`.
+  `make verify-full` zielone: 298 unit + 37 integration, demo 47/47, fmt/clippy,
+  docs gate, 31 testów hosta.
+  NOTE: `notify.send` jest tu `non_idempotent` zgodnie z ticketem T3; host
+  Pythona (`host/ardntai_py/loop.py`, EFFECT_CLASS) ma na razie `irreversible`
+  — rozjazd etykiety między runtime'ami, nie wpływa na politykę retry (obie
+  klasy ≠ `read` dają `unknown`). Wyrównanie w tickecie hosta.

@@ -21,7 +21,43 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 // Serwer
 // ---------------------------------------------------------------------------
 
-pub fn serve(workspace: PathBuf) -> i32 {
+/// Argumenty `ardntai mcp`. `--stateless` (T3, #5) wylacza wlasny zapis
+/// perimetru do `.agent/state.db`: narzedzia i walidacja dzialaja, ale
+/// `sessions`/`steps` zostaja puste. Dzieki temu host Pythona jest jedynym
+/// writerem stanu (ADR-006). Domyslnie off — stary rdzen bez zmian.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServeOptions {
+    pub workspace: PathBuf,
+    pub stateless: bool,
+}
+
+pub fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
+    let mut workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut stateless = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-w" | "--workspace" => match args.get(i + 1) {
+                Some(v) => {
+                    workspace = PathBuf::from(v);
+                    i += 2;
+                }
+                None => return Err("--workspace wymaga sciezki".to_string()),
+            },
+            "--stateless" => {
+                stateless = true;
+                i += 1;
+            }
+            other => return Err(format!("nieznany argument mcp: {}", other)),
+        }
+    }
+    Ok(ServeOptions {
+        workspace,
+        stateless,
+    })
+}
+
+pub fn serve(workspace: PathBuf, stateless: bool) -> i32 {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
 
@@ -59,7 +95,7 @@ pub fn serve(workspace: PathBuf) -> i32 {
             .to_string();
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        let (result, error, stop) = handle(&method, &params, &workspace);
+        let (result, error, stop) = handle(&method, &params, &workspace, stateless);
 
         let message = match (id, error) {
             (Some(id), Some((code, text))) => json!({
@@ -82,7 +118,12 @@ pub fn serve(workspace: PathBuf) -> i32 {
     0
 }
 
-fn handle(method: &str, params: &Value, workspace: &Path) -> (Value, Option<(i64, String)>, bool) {
+fn handle(
+    method: &str,
+    params: &Value,
+    workspace: &Path,
+    stateless: bool,
+) -> (Value, Option<(i64, String)>, bool) {
     match method {
         "initialize" => {
             let requested = params
@@ -103,7 +144,7 @@ fn handle(method: &str, params: &Value, workspace: &Path) -> (Value, Option<(i64
         "notifications/initialized" => (Value::Null, None, false),
         "ping" => (json!({}), None, false),
         "tools/list" => (json!({ "tools": tools::list_tools() }), None, false),
-        "tools/call" => (call_tool(params, workspace), None, false),
+        "tools/call" => (call_tool(params, workspace, stateless), None, false),
         "shutdown" => (Value::Null, None, true),
         other => (
             Value::Null,
@@ -130,7 +171,7 @@ fn tool_result_from_json(stored: &Value) -> tools::ToolResult {
     }
 }
 
-fn call_tool(params: &Value, workspace: &Path) -> Value {
+fn call_tool(params: &Value, workspace: &Path, stateless: bool) -> Value {
     let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let args = params
         .get("arguments")
@@ -150,89 +191,13 @@ fn call_tool(params: &Value, workspace: &Path) -> Value {
             "SCHEMA_ERROR",
             "wywolanie musi zawierac task_id, session_id i step_id",
         )
+    } else if stateless {
+        // T3 (#5): koperta i schemat sa nadal walidowane (schemat w
+        // `tools::call`), ale perimetr nie czyta i nie pisze `store`.
+        // Deduplikacja `step_id` nalezy do jedynego writera — hosta.
+        tools::call(name, &args, workspace)
     } else {
-        // F3: retry po tym samym `step_id` nie moze wykonac efektu drugi raz.
-        // Ten sam gate co w petli agenta, na tej samej bazie `.agent/state.db`.
-        let step = step_id.unwrap_or(0);
-        let store = crate::store::Store::for_workspace(workspace);
-        let gate = store.init().and_then(|_| {
-            store.create_session(session_id, "mcp")?;
-            store.fetch_step(session_id, step)
-        });
-        let args_json = args.to_string();
-        match gate {
-            Ok(Some(row)) if row.status == "done" => {
-                if row.tool != name || row.args_json != args_json {
-                    // Ten sam `step_id` z innymi argumentami to blad klienta:
-                    // wykonanie daloby drugi, nieidempotentny efekt.
-                    tools::ToolResult::error(
-                        "DENIED",
-                        format!(
-                            "step_id {} jest juz uzyty z innymi argumentami (tool={})",
-                            step, row.tool
-                        ),
-                    )
-                } else {
-                    let stored: Value = row
-                        .result_json
-                        .and_then(|raw| serde_json::from_str(&raw).ok())
-                        .unwrap_or_else(|| json!({ "ok": true, "output": {}, "bytes": 0 }));
-                    tool_result_from_json(&stored)
-                }
-            }
-            Ok(Some(row)) if row.status == "proposed" || row.status == "abandoned" => {
-                let note = json!({ "skipped": "crash_before_result" }).to_string();
-                if row.status == "proposed" {
-                    let _ = store.mark_abandoned(session_id, step, &note);
-                }
-                tools::ToolResult::error(
-                    "SKIPPED",
-                    "krok przerwany przed wynikiem — nie powtarzam (at-most-once)",
-                )
-            }
-            Ok(Some(row)) => tools::ToolResult::error(
-                "DENIED",
-                format!(
-                    "krok {} ma nieobslugiwany status '{}' — nie powtarzam",
-                    step, row.status
-                ),
-            ),
-            Err(e) => tools::ToolResult::error(
-                "IO_ERROR",
-                format!("stan niedostepny, efekt nie wykonany: {}", e),
-            ),
-            _ => {
-                // T0: bez wiersza `proposed` nie ma dowodu, ze efekt wolno
-                // wykonac — blad zapisu zatrzymuje krok.
-                if let Err(e) = store.proposed(session_id, step, name, &args_json) {
-                    tools::ToolResult::error(
-                        "IO_ERROR",
-                        format!("nie zapisano kroku proposed, efekt nie wykonany: {}", e),
-                    )
-                } else {
-                    let r = tools::call(name, &args, workspace);
-                    let result_json = json!({
-                        "ok": r.ok,
-                        "code": r.code,
-                        "bytes": r.bytes,
-                        "output": r.output,
-                    })
-                    .to_string();
-                    let persisted = if name == "notify.send" && r.ok {
-                        store.complete_with_outbox(session_id, step, &result_json, &args_json)
-                    } else {
-                        store.complete(session_id, step, &result_json)
-                    };
-                    match persisted {
-                        Ok(()) => r,
-                        Err(e) => tools::ToolResult::error(
-                            "IO_ERROR",
-                            format!("efekt wykonany, ale wynik niezapisany (unknown): {}", e),
-                        ),
-                    }
-                }
-            }
-        }
+        stateful_call(name, &args, workspace, session_id, step_id.unwrap_or(0))
     };
 
     let text = result.output.to_string();
@@ -241,6 +206,98 @@ fn call_tool(params: &Value, workspace: &Path) -> Value {
         "isError": !result.ok,
         "structuredContent": result.output
     })
+}
+
+/// Sciezka z wlasnym stanem perimetru (stary rdzen): bramka `proposed`/`done`
+/// w `.agent/state.db`, potem efekt i zapis wyniku.
+fn stateful_call(
+    name: &str,
+    args: &Value,
+    workspace: &Path,
+    session_id: &str,
+    step: u64,
+) -> tools::ToolResult {
+    // F3: retry po tym samym `step_id` nie moze wykonac efektu drugi raz.
+    // Ten sam gate co w petli agenta, na tej samej bazie `.agent/state.db`.
+    let store = crate::store::Store::for_workspace(workspace);
+    let gate = store.init().and_then(|_| {
+        store.create_session(session_id, "mcp")?;
+        store.fetch_step(session_id, step)
+    });
+    let args_json = args.to_string();
+    match gate {
+        Ok(Some(row)) if row.status == "done" => {
+            if row.tool != name || row.args_json != args_json {
+                // Ten sam `step_id` z innymi argumentami to blad klienta:
+                // wykonanie daloby drugi, nieidempotentny efekt.
+                tools::ToolResult::error(
+                    "DENIED",
+                    format!(
+                        "step_id {} jest juz uzyty z innymi argumentami (tool={})",
+                        step, row.tool
+                    ),
+                )
+            } else {
+                let stored: Value = row
+                    .result_json
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_else(|| json!({ "ok": true, "output": {}, "bytes": 0 }));
+                tool_result_from_json(&stored)
+            }
+        }
+        Ok(Some(row)) if row.status == "proposed" || row.status == "abandoned" => {
+            let note = json!({ "skipped": "crash_before_result" }).to_string();
+            if row.status == "proposed" {
+                let _ = store.mark_abandoned(session_id, step, &note);
+            }
+            tools::ToolResult::error(
+                "SKIPPED",
+                "krok przerwany przed wynikiem — nie powtarzam (at-most-once)",
+            )
+        }
+        Ok(Some(row)) => tools::ToolResult::error(
+            "DENIED",
+            format!(
+                "krok {} ma nieobslugiwany status '{}' — nie powtarzam",
+                step, row.status
+            ),
+        ),
+        Err(e) => tools::ToolResult::error(
+            "IO_ERROR",
+            format!("stan niedostepny, efekt nie wykonany: {}", e),
+        ),
+        _ => {
+            // T0: bez wiersza `proposed` nie ma dowodu, ze efekt wolno
+            // wykonac — blad zapisu zatrzymuje krok.
+            if let Err(e) = store.proposed(session_id, step, name, &args_json) {
+                tools::ToolResult::error(
+                    "IO_ERROR",
+                    format!("nie zapisano kroku proposed, efekt nie wykonany: {}", e),
+                )
+            } else {
+                let r = tools::call(name, args, workspace);
+                let result_json = json!({
+                    "ok": r.ok,
+                    "code": r.code,
+                    "bytes": r.bytes,
+                    "output": r.output,
+                })
+                .to_string();
+                let persisted = if name == "notify.send" && r.ok {
+                    store.complete_with_outbox(session_id, step, &result_json, &args_json)
+                } else {
+                    store.complete(session_id, step, &result_json)
+                };
+                match persisted {
+                    Ok(()) => r,
+                    Err(e) => tools::ToolResult::error(
+                        "IO_ERROR",
+                        format!("efekt wykonany, ale wynik niezapisany (unknown): {}", e),
+                    ),
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -371,6 +428,20 @@ impl McpError {
             McpError::Schema(e) => e.clone(),
             McpError::Transport(e) => e.clone(),
         }
+    }
+
+    /// Czy blad jest awaria transportu, a nie odpowiedzia narzedzia?
+    ///
+    /// T3 (#5): po takim bledzie nie wiadomo, czy serwer zdazyl wykonac efekt,
+    /// wiec dla klasy innej niz `Read` wynik kroku to `unknown`, nie `failed`.
+    pub fn is_transport_fault(&self) -> bool {
+        matches!(
+            self,
+            McpError::Timeout(_)
+                | McpError::InvalidJson(_)
+                | McpError::Rpc { .. }
+                | McpError::Transport(_)
+        )
     }
 
     /// Jedyna droga wyjscia bledu na zewnatrz klienta.
@@ -759,7 +830,7 @@ mod tests {
         // Katalog zamiast pliku bazy: `Store::init` nie moze otworzyc stanu.
         fs::create_dir_all(ws.join(".agent").join("state.db")).unwrap();
 
-        let result = call_tool(&params("nie-powinno-powstac"), &ws);
+        let result = call_tool(&params("nie-powinno-powstac"), &ws, false);
         assert_eq!(result["isError"], json!(true), "{}", result);
         assert!(
             !ws.join("x.txt").exists(),
@@ -779,9 +850,14 @@ mod tests {
     #[test]
     fn a_failed_complete_reports_unknown_and_leaves_the_step_proposed() {
         let ws = temp_ws("complete-fail");
-        crate::store::test_faults::fail_next_complete_for("s1");
+        // Unikalna sesja: `test_faults` sa globalne w procesie, a inne testy
+        // uzywaja "s1" — wspolny klucz kradlby wymuszona awarie.
+        let session = format!("s-complete-fail-{}", now_stamp());
+        let mut call = params("efekt");
+        call["session_id"] = json!(session);
+        crate::store::test_faults::fail_next_complete_for(&session);
 
-        let result = call_tool(&params("efekt"), &ws);
+        let result = call_tool(&call, &ws, false);
         assert_eq!(result["isError"], json!(true), "{}", result);
         assert!(
             ws.join("x.txt").exists(),
@@ -796,11 +872,11 @@ mod tests {
             result
         );
         let store = crate::store::Store::for_workspace(&ws);
-        let row = store.fetch_step("s1", 1).unwrap().unwrap();
+        let row = store.fetch_step(&session, 1).unwrap().unwrap();
         assert_eq!(row.status, "proposed", "wynik nie zostal zapisany");
 
         // Retry tego samego kroku: proposed -> abandoned, zero drugiego efektu.
-        let retry = call_tool(&params("efekt"), &ws);
+        let retry = call_tool(&call, &ws, false);
         assert_eq!(retry["isError"], json!(true), "{}", retry);
         assert!(
             retry["structuredContent"]["message"]
@@ -816,12 +892,12 @@ mod tests {
     #[test]
     fn repeated_step_id_does_not_repeat_side_effect() {
         let ws = temp_ws("dedup");
-        let first = call_tool(&params("pierwszy"), &ws);
+        let first = call_tool(&params("pierwszy"), &ws, false);
         assert_eq!(first["isError"], json!(false), "{}", first);
         assert_eq!(fs::read_to_string(ws.join("x.txt")).unwrap(), "pierwszy");
 
         // Retry tego samego step_id: zwraca zapisany wynik, zero efektu.
-        let retry = call_tool(&params("pierwszy"), &ws);
+        let retry = call_tool(&params("pierwszy"), &ws, false);
         assert_eq!(retry["isError"], json!(false), "{}", retry);
         assert_eq!(
             first["structuredContent"], retry["structuredContent"],
@@ -829,7 +905,7 @@ mod tests {
         );
 
         // Ten sam step_id z innymi argumentami: odmowa, nie drugi efekt.
-        let reused = call_tool(&params("drugi"), &ws);
+        let reused = call_tool(&params("drugi"), &ws, false);
         assert_eq!(reused["isError"], json!(true), "{}", reused);
         assert!(reused["structuredContent"]["message"]
             .as_str()
@@ -945,6 +1021,7 @@ mod tests {
             "initialize",
             &json!({ "protocolVersion": PROTOCOL_VERSION }),
             Path::new("."),
+            false,
         );
         assert!(error.is_none(), "initialize nie moze zwracac bledu");
         assert_eq!(
@@ -1239,7 +1316,7 @@ mod tests {
         let ws = temp_ws("envelope");
         let mut p = params("x");
         p.as_object_mut().unwrap().remove("step_id");
-        let out = call_tool(&p, &ws);
+        let out = call_tool(&p, &ws, false);
         assert_eq!(out["isError"], json!(true));
         assert!(out["structuredContent"]["message"]
             .as_str()
@@ -1260,5 +1337,135 @@ mod tests {
         assert_eq!(bytes_from_output(&json!({ "size": 12 })), 12);
         assert_eq!(bytes_from_output(&json!({ "bytes_written": 7 })), 7);
         assert_eq!(bytes_from_output(&json!({})), 0);
+    }
+
+    // ── T3 (#5): `--stateless` i klasy bledow transportu ───────────────────
+
+    #[test]
+    fn mcp_args_default_to_stateful_and_accept_stateless_flag() {
+        let args: Vec<String> = Vec::new();
+        let options = parse_serve_args(&args).expect("puste argumenty sa poprawne");
+        assert!(!options.stateless, "domyslnie perimetr pilnuje stanu");
+
+        let with_flag: Vec<String> = ["--stateless", "-w", "/tmp/ws"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let options = parse_serve_args(&with_flag).expect("--stateless i --workspace");
+        assert!(options.stateless, "flaga jawna wlacza tryb bez stanu");
+        assert_eq!(options.workspace, PathBuf::from("/tmp/ws"));
+
+        let bad: Vec<String> = vec!["--nope".to_string()];
+        assert!(
+            parse_serve_args(&bad).unwrap_err().contains("--nope"),
+            "nieznany argument musi byc bledem, nie cichym skipem"
+        );
+    }
+
+    /// Tryb bezstanowy: narzedzie dziala, koperta i schemat sa walidowane,
+    /// a `.agent/state.db` (ani katalog `.agent`) nie powstaje.
+    #[test]
+    fn stateless_call_executes_the_tool_and_creates_no_state_database() {
+        let ws = temp_ws("stateless-write");
+        let result = call_tool(&params("bezstanowo"), &ws, true);
+        assert_eq!(result["isError"], json!(false), "{}", result);
+        assert_eq!(
+            fs::read_to_string(ws.join("x.txt")).unwrap(),
+            "bezstanowo",
+            "narzedzie musi wykonac efekt"
+        );
+        assert!(
+            !ws.join(".agent").exists(),
+            "stateless nie moze utworzyc .agent (ani state.db, ani sessions)"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// Stateless nadal odrzuca zla koperty i zle argumenty — bez efektu
+    /// i bez sladu w stanie.
+    #[test]
+    fn stateless_still_validates_the_envelope_and_the_schema() {
+        let ws = temp_ws("stateless-validate");
+
+        let mut missing_step = params("nie-powinno-powstac");
+        missing_step.as_object_mut().unwrap().remove("step_id");
+        let out = call_tool(&missing_step, &ws, true);
+        assert_eq!(out["isError"], json!(true), "{}", out);
+        assert!(
+            out["structuredContent"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("step_id"),
+            "koperta musi byc sprawdzona: {}",
+            out
+        );
+        assert!(!ws.join("x.txt").exists());
+
+        let bad_schema = json!({
+            "name": "fs.write",
+            "arguments": { "path": "x.txt" },
+            "task_id": "t1",
+            "session_id": "s1",
+            "step_id": 1
+        });
+        let out = call_tool(&bad_schema, &ws, true);
+        assert_eq!(out["isError"], json!(true), "{}", out);
+        assert_eq!(
+            out["structuredContent"]["error"],
+            json!("SCHEMA_ERROR"),
+            "schemat z tools/list nadal obowiazuje: {}",
+            out
+        );
+        assert!(!ws.join("x.txt").exists());
+
+        let unknown = json!({
+            "name": "fs.nope",
+            "arguments": {},
+            "task_id": "t1",
+            "session_id": "s1",
+            "step_id": 1
+        });
+        let out = call_tool(&unknown, &ws, true);
+        assert_eq!(out["isError"], json!(true), "{}", out);
+        assert!(
+            !ws.join(".agent").exists(),
+            "odrzucone wywolania nie moga tworzyc stanu"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// Bez stanu nie ma deduplikacji po `step_id` — to zadanie jedynego
+    /// writera (hosta). Powtorka wykonuje efekt, bo perimetr nie ma czym
+    /// odroznic replayu od nowego kroku.
+    #[test]
+    fn stateless_does_not_deduplicate_step_ids() {
+        let ws = temp_ws("stateless-nodedup");
+        let first = call_tool(&params("pierwszy"), &ws, true);
+        assert_eq!(first["isError"], json!(false), "{}", first);
+        let second = call_tool(&params("drugi"), &ws, true);
+        assert_eq!(second["isError"], json!(false), "{}", second);
+        assert_eq!(
+            fs::read_to_string(ws.join("x.txt")).unwrap(),
+            "drugi",
+            "stateless wykonuje kazde wywolanie; dedup nalezy do hosta"
+        );
+        assert!(!ws.join(".agent").exists());
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn transport_faults_are_flagged_for_unknown_classification() {
+        assert!(McpError::Timeout(Duration::from_secs(1)).is_transport_fault());
+        assert!(McpError::Transport("stdio".to_string()).is_transport_fault());
+        assert!(McpError::InvalidJson("x".to_string()).is_transport_fault());
+        assert!(McpError::Rpc {
+            code: -32603,
+            message: "boom".to_string()
+        }
+        .is_transport_fault());
+        assert!(
+            !McpError::Schema("inputSchema".to_string()).is_transport_fault(),
+            "rozjazd schematu to blad klienta, nie transportu"
+        );
     }
 }

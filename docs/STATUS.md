@@ -13,8 +13,8 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
-- **Pomiar kodu:** 307 testów unit + 41 integration, demo 47/47, 27 plików
-  `app/src/*.rs` (27 349 linii), 6 narzędzi w `tools::NAMES`.
+- **Pomiar kodu:** 309 testów unit + 43 integration, demo 47/47, 27 plików
+  `app/src/*.rs` (27 474 linii), 6 narzędzi w `tools::NAMES`.
 - **ADR-006 przyjęty** (Python host + Rust trust core; zastępuje decyzję
   „rdzeń zostaje w Rust" z ADR-004). Research: `docs/research/2026-11-27/`
   (5 raportów + synteza). Spec i kolejność: `docs/specs/2026-11-27-python-host-trust-core.md`.
@@ -53,10 +53,18 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
   JSONL `{at,kind,data}` v3 w wątku i podaje te same `Value` do `handle_event`,
   co sesja Rust — bez drugiego renderera i bez duplikowania bramek. Wpisane
   zadanie idzie linią na stdin, `summary` kończy turę, `/quit` zamyka proces.
-  Brak `python3`/hosta to czytelny błąd (exit 2), nie panic. Testy: 2 unit
-  (`host_client`, atrapa `tests/fixtures/fake_host.py`) + 3 CLI; razem **307
-  unit + 41 integration**, host bez zmian **182**. Zrzut realnego przebiegu
-  (mock provider, `write`+`read`, DONE): `app/shots/t8b-host-tui.png` (G50).
+  Brak `python3`/hosta to czytelny błąd (exit 2), nie panic. `host/run.py`
+  jest szukany tylko w katalogu bieżącym (jawne `--host-cmd`/
+  `ARNDTAI_HOST_CMD` dla innej lokalizacji), a pompa stderr czyta bajty
+  `read_until` + `lossy` do EOF, więc nie-UTF8 log nie blokuje hosta; przy
+  EOF/błędzie TUI pokazuje 5 ostatnich linii `host(stderr)`. Nagłówek i
+  stopka w trybie hosta nie pokazują `always-approve` ani `skille N`.
+  Testy: 4 unit (2 `host_client` z atrapą `tests/fixtures/fake_host.py`
+  + 2 TUI: flagi hosta i render `tool_result_unknown`) + 5 CLI (w tym
+  realny host `--provider mock`); razem **309 unit + 43 integration**,
+  host bez zmian **182**. Zrzut realnego przebiegu (mock provider,
+  `write`+`read`, DONE): `app/shots/t8b-host-tui.png` (G50; snapshot,
+  nie bramka).
   Lista sesji i `/resume` nadal czytają `.agent/sessions` rdzenia — host pisze
   transkrypty do `.agent/transcripts`, więc to zostaje otwarte w #10.
 
@@ -64,7 +72,7 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **307 unit + 41 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **309 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 6: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |

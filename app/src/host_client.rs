@@ -8,7 +8,8 @@
 //! dziś z `context::set_event_sink`, więc renderer zostaje bez zmian.
 //!
 //! Kolejność: `ARNDTAI_HOST_CMD` (tokeny rozdzielone spacją) →
-//! `python3` i `host/run.py` znaleziony w katalogu bieżącym albo wyżej.
+//! `python3` i `host/run.py` **tylko z katalogu bieżącego** (inne położenie
+//! wymaga jawnej komendy; brak szukania w górę od CWD).
 //! Argumenty dokładamy zawsze: `-w <ws> --json-events --stdin-tasks
 //! --provider <p> --max-steps <n>`.
 
@@ -211,15 +212,30 @@ fn pump_stdout(stdout: ChildStdout, tx: mpsc::Sender<HostMessage>) {
 }
 
 /// Stderr hosta musi być opróżniany, inaczej pełna rura zatrzymuje dziecko.
-/// Trzymamy ostatnie 20 linii do komunikatu błędu.
+/// Czytamy bajty (`read_until`) i dekodujemy `lossy`: pojedynczy nie-UTF8
+/// bajt nie może przerwać pompy i zablokować hosta. Ostatnie 20 linii
+/// zostaje do komunikatu błędu w TUI.
 fn pump_stderr(stderr: ChildStderr, tail: Arc<Mutex<Vec<String>>>) {
-    let reader = BufReader::new(stderr);
-    for line in reader.lines().map_while(Result::ok) {
-        if let Ok(mut lines) = tail.lock() {
-            lines.push(line);
-            if lines.len() > 20 {
-                lines.remove(0);
+    let mut reader = BufReader::new(stderr);
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buffer);
+                let line = line.trim_end_matches(['\r', '\n']).to_string();
+                if let Ok(mut lines) = tail.lock() {
+                    lines.push(line);
+                    if lines.len() > 20 {
+                        lines.remove(0);
+                    }
+                }
             }
+            // Przerwany syscall ponawiamy; inny błąd rury kończy tylko pompę,
+            // bo eventy i tak idą stdout.
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
         }
     }
 }
@@ -231,24 +247,21 @@ fn default_command() -> Vec<String> {
     ]
 }
 
-/// `host/run.py` z katalogu bieżącego albo któregoś z rodziców (`cargo run`
-/// w `app/` też ma działać). Gdy nie ma — zostaje ścieżka względna, a spawn
-/// kończy się czytelnym błędem.
+/// `host/run.py` **tylko z katalogu bieżącego**. Szukanie w górę od CWD
+/// uruchamiałoby skrypt z niezaufanego katalogu nadrzędnego; inne położenie
+/// wymaga jawnego `--host-cmd`/`ARNDTAI_HOST_CMD`.
 fn host_script() -> PathBuf {
-    if let Ok(mut dir) = std::env::current_dir() {
-        loop {
-            let candidate = dir.join("host").join("run.py");
-            if candidate.is_file() {
-                return candidate;
-            }
-            if !dir.pop() {
-                break;
-            }
+    if let Ok(dir) = std::env::current_dir() {
+        let candidate = dir.join("host").join("run.py");
+        if candidate.is_file() {
+            return candidate;
         }
     }
     PathBuf::from("host").join("run.py")
 }
 
+/// Tokeny rozdzielone spacją, bez shella i bez cudzysłowów: ścieżka ze spacją
+/// wymaga wrappera (np. skryptu `.sh`) wskazanego przez `--host-cmd`.
 fn split_command(cmd: &str) -> Vec<String> {
     cmd.split_whitespace()
         .map(|part| part.to_string())
@@ -345,6 +358,19 @@ mod tests {
             "host musi odeslac zadanie ze stdin jako event task"
         );
         assert_eq!(kinds.last().map(String::as_str), Some("summary"));
+        // Atrapa pisze na stderr bajt nie-UTF8; pompa `read_until` + `lossy`
+        // musi dojść do końca, a nie zatrzymać się na błędzie dekodowania.
+        let mut tail = Vec::new();
+        let tail_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while tail.is_empty() && std::time::Instant::now() < tail_deadline {
+            tail = client.stderr_tail();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            tail.iter().any(|line| line.contains("atrapa:")),
+            "stderr z nie-UTF8 musi trafic do stderr_tail, dostalem {:?}",
+            tail
+        );
         let _ = std::fs::remove_dir_all(&workspace);
     }
 

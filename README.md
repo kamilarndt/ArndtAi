@@ -61,6 +61,9 @@ python3 app/web/serve.py --workspace /tmp/ws --port 8766 \
   modelu zależy od niego (format JSON, limity).
 - Jeden writer bazy: dwa procesy na tym samym workspace to nie jest wspierany
   scenariusz (poza perimetrem MCP, który ma własną bramkę).
+- `tui --host` uruchamia `host/run.py` **tylko z katalogu bieżącego**
+  (inna lokalizacja wymaga jawnego `--host-cmd` albo `ARNDTAI_HOST_CMD`);
+  nie szuka skryptu w katalogach nadrzędnych.
 - Bez podpisu binarki i bez auto-update. CI po stronie GitHuba jest aktywne
   (`.github/workflows/verify.yml`) i woła `make verify-full`; bramka jest
   zielona (5/5 + lint 0).
@@ -92,7 +95,7 @@ Kod jest w `app/`, bo projekt jest prowadzony przez Craft Anything w trybie
 ```sh
 cd app
 cargo build
-cargo test                              # 307 unit + 41 integration
+cargo test                              # 309 unit + 43 integration
 cargo run -- demo                       # 47 sprawdzen na realnych artefaktach
 cargo run -- -w /tmp/ws "write a.txt :: tresc; read a.txt"
 cargo run -- -w /tmp/ws "notify gotowe"

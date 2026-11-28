@@ -1496,6 +1496,11 @@ impl App {
         if was_running {
             self.finish_host_turn();
         }
+        let tail = self
+            .host_client
+            .as_ref()
+            .map(|client| client.stderr_tail())
+            .unwrap_or_default();
         let message = reason.unwrap_or_else(|| {
             if was_running {
                 "host: EOF bez summary — proces zakonczyl strumien w trakcie zadania".to_string()
@@ -1508,6 +1513,17 @@ impl App {
             "",
             message,
         ));
+        // 3–5 ostatnich linii logów hosta (bramki, store) — inaczej stderr
+        // ginąłby w trybie interaktywnym i nie byłoby czym wyjaśnić EOF.
+        for line in tail.iter().rev().take(5).rev() {
+            if !line.trim().is_empty() {
+                self.push(Entry::new(
+                    Kind::Info,
+                    "",
+                    format!("host(stderr): {}", clip_chars(line, 160)),
+                ));
+            }
+        }
         self.host_client = None;
     }
 
@@ -1808,14 +1824,22 @@ impl App {
                         Some(reason)
                     });
                 entry.ok = status == "DONE";
-                entry.detail = format!(
-                    "kroki {} · narzedzia {} · skille {} · odmowy {} · dryf {}",
-                    self.steps,
-                    self.tool_calls,
-                    self.skills.len(),
-                    self.denied,
-                    self.drift
-                );
+                entry.detail = if self.host {
+                    // Skille są rdzenia; host ma własne narzędzia i bramki.
+                    format!(
+                        "kroki {} · narzedzia {} · odmowy {} · dryf {}",
+                        self.steps, self.tool_calls, self.denied, self.drift
+                    )
+                } else {
+                    format!(
+                        "kroki {} · narzedzia {} · skille {} · odmowy {} · dryf {}",
+                        self.steps,
+                        self.tool_calls,
+                        self.skills.len(),
+                        self.denied,
+                        self.drift
+                    )
+                };
                 self.push(entry);
             }
             "note" => {
@@ -3669,7 +3693,12 @@ impl App {
             };
             set_cell(buf, x, bottom_y, ch, border_style);
         }
-        let info = format!(" {} · {} ", self.model, self.mode);
+        let info = if self.host {
+            // Bramka zgód i tryb to rdzeń; host ma własne bramki.
+            format!(" {} ", self.model)
+        } else {
+            format!(" {} · {} ", self.model, self.mode)
+        };
         let info_w = info.chars().count() as u16;
         if area.width > info_w + 3 {
             put_text(
@@ -3904,15 +3933,23 @@ impl App {
             (None, false) => ("gotowy".to_string(), Style::default().fg(GRAY_DIM)),
         };
         let dim = Style::default().fg(GRAY_DIM).bg(BG);
-        let summary = format!(
-            "kroki {}/{} \u{00B7} narzedzia {} \u{00B7} skille {} \u{00B7} odmowy {} \u{00B7} {}",
-            self.steps,
-            self.max_steps,
-            self.tool_calls,
-            self.skills.len(),
-            self.denied,
-            state
-        );
+        let summary = if self.host {
+            // Skille i tryb zgód są rdzenia; w trybie hosta ich nie liczymy.
+            format!(
+                "kroki {}/{} \u{00B7} narzedzia {} \u{00B7} odmowy {} \u{00B7} {}",
+                self.steps, self.max_steps, self.tool_calls, self.denied, state
+            )
+        } else {
+            format!(
+                "kroki {}/{} \u{00B7} narzedzia {} \u{00B7} skille {} \u{00B7} odmowy {} \u{00B7} {}",
+                self.steps,
+                self.max_steps,
+                self.tool_calls,
+                self.skills.len(),
+                self.denied,
+                state
+            )
+        };
         let summary_w = summary.chars().count() as u16;
         let state_w = state.chars().count() as u16;
         // Prawa strefa dostaje miejsce tylko wtedy, gdy nie zjada podpowiedzi.
@@ -5822,6 +5859,14 @@ pub fn host_shot(workspace: PathBuf) -> App {
     opts.provider = Some("mock".to_string());
     opts.host = true;
     opts.max_steps = 12;
+    // Zrzut jest robiony także z `app/`, a spawn szuka `host/run.py` tylko
+    // w CWD. Tu wskazujemy skrypt repo jawnie (zaufana, kompilacyjna ścieżka).
+    let repo_host = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(|repo| repo.join("host").join("run.py"));
+    if let Some(script) = repo_host.filter(|path| path.is_file()) {
+        opts.host_cmd = Some(format!("python3 {}", script.display()));
+    }
     let mut app = App::new(opts);
     app.submit_host(HOST_SHOT_TASK.to_string());
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -6118,6 +6163,60 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    /// `--host` jest domyślnie wyłączony, a `--host-cmd` sam go włącza.
+    #[test]
+    fn host_flag_defaults_off_and_host_cmd_implies_it() {
+        let plain = parse(&["zadanie".to_string()]).expect("same zadanie");
+        assert!(!plain.host, "bez --host zostaje rdzen Rust");
+        let explicit = parse(&["--host".to_string()]).expect("--host");
+        assert!(explicit.host);
+        let implied = parse(&[
+            "--host-cmd".to_string(),
+            "python3 host/run.py".to_string(),
+            "zadanie".to_string(),
+        ])
+        .expect("--host-cmd");
+        assert!(implied.host, "--host-cmd musi wlaczyc tryb hosta");
+        assert_eq!(implied.host_cmd.as_deref(), Some("python3 host/run.py"));
+    }
+
+    /// Kontrakt v3: `tool_result_unknown` to błąd z powodem, nie sukces
+    /// i nie nowe wywołanie w miejscu wyniku.
+    #[test]
+    fn tool_result_unknown_renders_as_unknown() {
+        let _guard = test_guard();
+        let ws = temp_ws("unknown");
+        let mut app = App::new(Options::new(ws.clone()));
+        app.handle_event(serde_json::json!({
+            "at": 1,
+            "kind": "tool_call",
+            "data": {"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "x"}}
+        }));
+        app.handle_event(serde_json::json!({
+            "at": 2,
+            "kind": "tool_result_unknown",
+            "data": {
+                "step": 1,
+                "tool": "fs.write",
+                "effect_class": "idempotent",
+                "reason": "crash_before_result",
+                "message": "unknown — nie powtarzaj"
+            }
+        }));
+        let last = app.entries.last().expect("wpis wyniku");
+        assert!(last.kind == Kind::Fail, "wynik UNKNOWN nie jest sukcesem");
+        assert!(
+            last.detail.contains("UNKNOWN") && last.detail.contains("crash_before_result"),
+            "wynik musi nazwac niepewnosc: {:?}",
+            last.detail
+        );
+        assert!(
+            last.body.as_deref().unwrap_or("").contains("nie powtarzaj"),
+            "komunikat kontraktu ma byc widoczny"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     /// `◆ Thought for 2.0s` tylko wtedy, gdy czas naprawdę zmierzono i jest

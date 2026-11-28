@@ -23,6 +23,10 @@ def emit(kind: str, **data: object) -> None:
 
 
 def main() -> int:
+    # Nie-UTF8 bajt na stderr: pompa w kliencie musi go zdekodować lossy
+    # i czytać dalej, a nie zatrzymać się na pierwszym błędzie dekodowania.
+    sys.stderr.buffer.write(b"atrapa: \xff log startowy\n")
+    sys.stderr.flush()
     emit("store", path="fake", journal_mode="wal", busy_timeout=5000)
     emit("thought", step=1, thought="atrapa: pisze alfa")
     emit(

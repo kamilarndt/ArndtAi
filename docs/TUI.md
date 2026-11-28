@@ -135,10 +135,12 @@ ARNDTAI_HOST_CMD="python3 /tmp/moj-host.py" ardntai tui --host
 ```
 
 Komenda: `--host-cmd "<komenda>"` albo `ARNDTAI_HOST_CMD` (tokeny rozdzielone
-spacją) → domyślnie `python3 host/run.py`, szukany w katalogu bieżącym i wyżej
-(działa też `cargo run` z `app/`). Host dostaje
+spacją) → domyślnie `python3 host/run.py` **tylko z katalogu bieżącego**
+(inne położenie wymaga jawnej komendy). Host dostaje
 `-w <workspace> --json-events --stdin-tasks --provider <p> --max-steps <n>`;
 brak `--provider` znaczy `openai` (mock: `--provider mock`).
+`--host-cmd`/`ARNDTAI_HOST_CMD` dzieli komendę po spacjach, bez shella i
+cudzysłowów — ścieżka ze spacją wymaga wrappera (np. skryptu `.sh`).
 
 TUI czyta stdout liniami jako `{at,kind,data}` — ten sam format co
 `docs/contracts/events.md` v3 i ten sam `handle_event`, który rysuje sesję
@@ -175,9 +177,10 @@ daje wyłącznie scope guard.
 - `ardntai --screenshot plik.png` — ekran sesji (demo, 120 klatek) → 960×608.
 - `ardntai --screenshot-list plik.png` — ekran listy na prawdziwych sesjach
   z `.agent/sessions` bieżącego workspace'u → 960×608.
-- `ardntai --screenshot-host plik.png` — TUI w trybie `--host`: prawdziwy
-  proces hosta Pythona z `--provider mock`, zadanie `write a.txt :: alfa;
-  read a.txt`, workspace jednorazowy (`app/shots/t8b-host-tui.png`, G50).
+- `ardntai --screenshot-host plik.png` — snapshot kontrolny trybu `--host`:
+  prawdziwy proces hosta Pythona z `--provider mock`, zadanie `write a.txt ::
+  alfa; read a.txt`, workspace jednorazowy (`app/shots/t8b-host-tui.png`).
+  To dowód wizualny, nie bramka — nie jest uruchamiany w `CHECK` G50.
 
 Oba rysują do bufora, zamieniają znaki na piksele i zapisują PNG. Nie dotykają
 terminala, nie otwierają okna i nie zabierają fokusu; kończą się po zapisie.

@@ -693,41 +693,50 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G50: TUI jako klient hosta — `tui --host` (T8b, #10)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
-  EXPECT: 307 testow unit + 41 integration (0 failed; w tym 2 unit
-          `host_client` i 3 CLI `tui_host_*`), host bez zmian 182 (skip 1);
-          `tui --host --host-cmd "python3 app/tests/fixtures/fake_host.py"
-          "write a.txt :: alfa"` w rurze konczy sie kodem 0, wypisuje
-          `zadanie: write a.txt :: alfa` i `status: DONE` (atrapa odsyla
-          zadanie jako `task`, wiec stdin naprawde dziala); brak hosta
-          (`--host-cmd /nonexistent/...`) daje exit 2 i komunikat
-          „nie mozna uruchomic hosta ... ARNDTAI_HOST_CMD", bez panic;
-          `--screenshot-host app/shots/t8b-host-tui.png` zapisuje PNG
-          960x608 z przebiegu prawdziwego hosta (`--provider mock`,
-          `write a.txt :: alfa; read a.txt`, DONE)
+  EXPECT: 309 testow unit + 43 integration (0 failed; w tym 4 unit: 2
+          `host_client` z atrapa `tests/fixtures/fake_host.py` i 2 TUI —
+          flagi hosta oraz render `tool_result_unknown`; 5 CLI `tui_host_*`),
+          host bez zmian 182 (skip 1); `--host` domyslnie off, `--host-cmd`
+          sam wlacza hosta; atrapa odsyla zadanie jako `task` i konczy EOF
+          bez panic; REALNY host offline (`--provider mock --steps 3`,
+          `write a.txt :: alfa; read a.txt`) konczy exit 0, wypisuje `DONE`
+          (kroki 2, narzedzia 2), zostawia `a.txt` = `alfa`, a stderr
+          pokazuje przyjete `--json-events --stdin-tasks --provider mock
+          --max-steps 3`; brak hosta daje exit 2 i komunikat
+          „nie mozna uruchomic hosta ... ARNDTAI_HOST_CMD".
   CWD: .
   EVIDENCE: 2026-11-28 — `app/src/host_client.rs`: spawn `host/run.py`
-  (`ARNDTAI_HOST_CMD`/`--host-cmd`; domyslnie `python3 host/run.py`
-  szukany w katalogu biezacym i wyzej), argumenty `-w <abs> --json-events
+  (`ARNDTAI_HOST_CMD`/`--host-cmd`; domyslnie `python3 host/run.py` TYLKO
+  z katalogu biezacego — brak szukania w gore od CWD, zeby nie uruchomic
+  skryptu z niezaufanego katalogu), argumenty `-w <abs> --json-events
   --stdin-tasks --provider <p> --max-steps <n>`, stdout czytany liniami
-  w watku i parsowany do `serde_json::Value`, stderr oprozniany (ostatnie
-  20 linii do diagnostyki), `send_task` pisze linie + flush, `close_stdin`,
+  w watku i parsowany do `serde_json::Value`, stderr oprozniany przez
+  `read_until` na bajtach + `from_utf8_lossy` az do EOF (pojedynczy
+  nie-UTF8 bajt nie zabija pompy i nie blokuje rury; ostatnie 20 linii
+  w `stderr_tail`), `send_task` pisze linie + flush, `close_stdin`,
   `shutdown`/`Drop` kill+wait. `app/src/tui.rs`: `--host` (domyslnie off)
   i `--host-cmd`; `App::poll_host` podaje eventy do tego samego
   `handle_event` (task pierwszy, `summary` zamyka ture), `submit_host`
   wysyla zadanie zamiast `agent::run`, `/quit`/Ctrl+C/Ctrl+D i blad
   terminala wolaja `shutdown_host`; `tool_result_unknown` v3 rysuje sie
-  jako blad z powodem; naglowek mowi `host · <provider>`. Wybor modelu,
-  ustawienia, skille i bramka `ask` zostaja po stronie rdzenia — w trybie
-  hosta ich nie ma (docs/TUI.md). Lista sesji i `/resume` nadal czytaja
+  jako blad z powodem; przy EOF/bledzie TUI pokazuje do 5 ostatnich linii
+  stderr hosta (`host(stderr): ...`). W trybie hosta naglowek composera
+  pokazuje samo `host · <provider>` (bez rdzeniowego `always-approve`),
+  a stopka i `summary` nie licza `skille N`. Wybor modelu, ustawienia,
+  skille i bramka `ask` zostaja po stronie rdzenia — w trybie hosta ich
+  nie ma (docs/TUI.md). Lista sesji i `/resume` nadal czytaja
   `.agent/sessions` rdzenia, host pisze `.agent/transcripts` — otwarte
   w #10. Dowod interaktywny: pty 120x38, `tui --host --provider mock -w
   /tmp/opencode/t8b-host-pty`, wpisane `write a.txt :: alfa; read a.txt`,
-  `/quit` → exit 0, `a.txt` = `alfa`, w ekranie `DONE`, zero panic.
-  Zrzut `app/shots/t8b-host-tui.png` sha256
-  `eacd626ae1a08354cdcba889d840f0a85702e67d9547d659e2708f7ec7c5bf88`;
-  `make verify-full` zielone, zero nowych zaleznosci (host stdlib,
-  TUI bez nowych crate'ow). Stary tryb TUI bez regresji: 305 dotychczasowych
+  `/quit` -> exit 0, `a.txt` = `alfa`, w ekranie `DONE`, zero panic.
+  Snapshot `app/shots/t8b-host-tui.png` sha256
+  `5b5eda37c51b1cd2a039c73e92ef4e6b664211850b17a79d5a9763f473fdebaf`
+  — dowod wizualny, NIE bramka (nie jest uruchamiany w `CHECK`).
+  `make verify-full` zielone, zero nowych zaleznosci (host stdlib, TUI bez
+  nowych crate'ow). Stary tryb TUI bez regresji: 305 dotychczasowych
   testow unit i 38 integracyjnych przechodzi bez zmian.
   NOTE: brak hosta nie blokuje startu TUI — spawn jest leniwy, pierwszy
-  `Enter` pokazuje blad w scrollbacku. Sesje hosta na liscie i `/resume`
+  `Enter` pokazuje blad w scrollbacku. Komenda z `--host-cmd`/
+  `ARNDTAI_HOST_CMD` jest dzielona po spacjach (bez shella i cudzyslowow);
+  sciezka ze spacja wymaga wrappera. Sesje hosta na liscie i `/resume`
   to osobny ticket; `--json-events` i format eventow nietkniete.

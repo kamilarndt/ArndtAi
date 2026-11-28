@@ -51,8 +51,8 @@ obok niego. Blok zostaje jako historia._
 - **Git istnieje** od 19 listopada: `github.com/kamilarndt/ArndtAi`, publiczne;
   historia zmian i `git blame` są dostępne, więc „brak pomiaru bez git" już
   nie obowiązuje.
-- **Zmierzony stan kodu:** 307 testów unit + 41 integration, demo 47/47,
-  27 plików `app/src/*.rs` (27 349 linii), 6 narzędzi perimetru. Pełna tabela
+- **Zmierzony stan kodu:** 309 testów unit + 43 integration, demo 47/47,
+  27 plików `app/src/*.rs` (27 474 linii), 6 narzędzi perimetru. Pełna tabela
   LOC jest w `docs/ARCHITECTURE.md` §10.
 - **Kierunek:** ADR-006 (Accepted) — Python host + Rust trust core w osobnym
   procesie MCP. Stary binarny rdzeń zostaje domyślny do parytetu; TUI zostaje
@@ -74,5 +74,5 @@ Dodane i dowiedzione (G27-G30): `consolidate` (graf pamięci), `ingest` +
 `improve` (propozycje bez auto-apply). Decyzje: ADR-004 (pluginy poza zakresem),
 ADR-005 (CI lokalne). Doszło: eval gate Pass^k z auto-rollbackiem (G31),
 rozbiórki HyAtlas-Memory i Character Card V2 (`docs/re/`), demo 47 sprawdzeń.
-Bramka: 264 unit + 29 integration (pomiar 2026-11-20; dziś 307 + 41 — patrz
+Bramka: 264 unit + 29 integration (pomiar 2026-11-20; dziś 309 + 43 — patrz
 sekcja „2026-11-28”), `make verify` OK.

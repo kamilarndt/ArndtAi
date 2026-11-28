@@ -67,7 +67,7 @@ i ładowanie profilu (`load_profile` + `allows(tool)`).
 8. Budżet pamięci ucina według priorytetu i nigdy nie usuwa persony.
 9. Persona trafia do promptu w czterech polach; `character_book` odpala się
    słowem kluczowym.
-10. Kotwica persony co N tur ogranicza dryf.
+10. Persona zawsze-on; kotwica wróci, gdy pojawi się kompakcja historii.
 11. Narzędzie poza workspace jest odrzucane przez Landlock, nawet gdy walidacja
     ścieżki zostanie ominięta.
 12. Shell (później) działa tylko w bwrap: bez sieci, bez `/home`, jeden bind rw.
@@ -90,7 +90,7 @@ weryfikowalny sam i mieści się w jednej sesji. „Blokuje" = krawędź zależn
 | T3 | Semantyka `done`/`failed`/`unknown` + `effect_class` + events v3 | T2 | test każdej klasy efektu; `unknown` nie jest `failed` | 2 dni |
 | T4 | Landlock w trust core + `-q` (wdrożone) + testy odmowy | — | odczyt poza workspace → `EACCES`; `~/.ssh` niedostępny | 2–3 dni |
 | T5 | Pamięć v1: `profile.md` zawsze, fakty z proweniencją, budżet, FTS | T2 | sonda 20 faktów; licznik tokenów; supersede | 5 dni |
-| T6 | Companion: 4 pola + `character_book` + kotwica persony | T5 | test dryfu A/B; budżet nie ucina persony | 3 dni |
+| T6 | Companion: 4 pola + `character_book`; persona zawsze-on | T5 | persona zawsze-on; kotwica wróci, gdy pojawi się kompakcja historii; budżet nie ucina `description`/`personality`/`scenario` | 3 dni |
 | T7 | Profile: konfiguracja, podzbiór narzędzi, 3 profile przykładowe | T2 | profil `research` nie może pisać | 2 dni |
 | T8 | TUI jako klient hosta (eventy + komendy) | T2, T3 | TUI pokazuje przebieg z hosta; brak regresji starego trybu | 3–4 dni |
 | T9 | Prawda dokumentów + `fmt`/`clippy` w bramce | — | liczby = kod; CI czerwony na formacie | 1–2 dni |

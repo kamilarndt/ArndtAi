@@ -41,8 +41,8 @@ Binarkę można wskazać inaczej: `--bin <ścieżka>` albo `ARNDTAI_BIN=<ścież
 
 Opcje: `--workspace/-w`, `--max-steps` (budżet, domyślnie 8), `--resume`,
 `--plan-json` (jawny plan, używany przez testy i bench), `--json`, `--quiet`,
-`--profile <nazwa>`, `--profile-file <ścieżka>`, `--persona <ścieżka>`,
-`--persona-budget <tokeny>`, `--anchor-every <N>`, `--show-context`,
+`--profile <nazwa>`, `--profile-file <ścieżka>`, `--persona <nazwa|ścieżka>`,
+`--persona-file <ścieżka>`, `--persona-budget <tokeny>`, `--show-context`,
 `--memory-budget <tokeny>`.
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
@@ -163,22 +163,29 @@ własnej gramatyki). Pola: `description`, `personality`, `scenario`,
 `first_mes`, `mes_example` oraz `character_book` — lista wpisów
 `{keywords: [...], content, priority, token_budget?}`.
 
-- `description`, `personality`, `scenario` są w każdej turze; `first_mes`
-  i `mes_example` tylko na starcie (tura 0).
+- `description`, `personality`, `scenario` są w każdej turze i budżet nie
+  usuwa ich nigdy; `first_mes` i `mes_example` tylko na starcie (tura 0).
+  `description` jest wymagane — pusta karta `{}` to błąd walidacji, nie pusta
+  persona.
 - Wpis `character_book` wchodzi warunkowo: któreś `keywords` musi trafić
-  w zadanie albo w `recent` (ostatnie tury), z granicą słowa (`kot` nie łapie
-  `kategoria`). `token_budget` wpisu ucina jego treść, a wyższy `priority`
-  znaczy ważniejszy.
-- Budżet całości (`--persona-budget`, domyślnie 600) liczy `ceil(znaki/4)`
-  i usuwa najpierw najmniej ważną sekcję; `description` nie jest usuwany
-  nigdy, nawet ponad budżet.
-- Kotwica: od tury `--anchor-every` (domyślnie 8; 0 wyłącza) `anchor`
-  z `description` + `personality` wraca na koniec kontekstu. `turn_sections`
-  pokazuje tylko wkład danej tury — test A/B: bez kotwicy po N turach nie ma
-  persony, z kotwicą jest.
-- Domyślnie ładowana jest `personality/card.json` z workspace, potem
-  przykład z repo. Jawna zła ścieżka/JSON to `FAILED persona` (exit 2),
-  brak karty domyślnej to puste sekcje (bez błędu).
+  w zadanie albo w `recent` (ostatnie tury), bez względu na wielkość liter,
+  z granicą słowa (`kot` nie łapie `kategoria`). `token_budget` wpisu ucina
+  jego treść, a wyższy `priority` znaczy ważniejszy.
+- Budżet całości (`--persona-budget`, domyślnie 600) liczy `ceil(znaki/4)`.
+  Przepełnienie tnie najpierw `mes_example`, potem wpisy `character_book`,
+  potem `first_mes`; `description`, `personality` i `scenario` zostają nawet
+  ponad budżet.
+- **Persona zawsze-on; kotwica wróci, gdy pojawi się kompakcja historii.**
+  Dziś nie ma duplikatu `description`/`personality` na końcu kontekstu.
+- `--persona` jest zawierana: względna ścieżka liczy się od workspace, a po
+  `.resolve()` plik musi zostać w `workspace/personality` albo
+  `repo/personality`. `../`, ścieżka absolutna poza te katalogi i symlink
+  uciekający z roota dają `FAILED persona` (exit 2). Domyślna karta zawsze
+  pochodzi z **repo** (`personality/card.json`) — agent nie może przepisać
+  sobie persony plikiem w workspace.
+- `--persona-file` to **zaufane wejście**: jawna ścieżka może wskazać plik
+  poza `personality/`, więc używa się go tylko dla karty, której źródłu się
+  ufa.
 - `--show-context` dopisuje `PERSONA card=… budget=… used=… sections=…`
   i `PERSONA_SECTION <nazwa> priority=… tokens=…` z treścią; zwykły przebieg
   drukuje jedną linię `PERSONA …` bez pełnej treści.
@@ -226,9 +233,11 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   `profile.md` nigdy nie ucinany, brak plików = puste sekcje, FTS5,
   `--show-context` bez dotykania stanu;
 - **persona**: każde pole w swojej sekcji, wpis książki tylko po słowie
-  kluczowym (z granicą słowa), przepełnienie nie usuwa `description`,
-  kotwica po N turach i test A/B, zły/nie-UTF8 plik = `CardError`,
-  brak karty = puste sekcje, CLI `--persona` i `--show-context`.
+  kluczowym (wielkość liter bez znaczenia, granica słowa), budżet tnie
+  `mes_example` → książkę → `first_mes`, a `description`/`personality`/
+  `scenario` zostają nawet przy budżecie 0; pusta karta `{}` i zły/nie-UTF8
+  plik = `CardError`; containment `--persona` (`../`, absolutna, symlink)
+  i zaufane `--persona-file`; CLI `--show-context`.
 
 ## Pomiar
 
@@ -269,7 +278,7 @@ host/
     loop.py           # plan, bramki, pętla, odzyskiwanie po crashu
     profiles.py       # profil: walidacja, podzbiór narzędzi, allows()
     memory.py         # sekcje, budżet, fakty/supersede, FTS5
-    persona.py        # karta: pola, character_book, budżet, kotwica
+    persona.py        # karta: pola, character_book, budżet, containment
     cli.py            # argumenty, kody wyjścia, raport
   tests/              # unittest (stdlib)
 profiles/             # przykłady: research, writer, ops

@@ -451,29 +451,38 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   i transkrypty nie-UTF8 sa pomijane (puste sekcje, exit 0), nie traceback;
   supersede zostawia tylko najnowszy fakt (historia wersji poza zakresem T5).
   Testy `test_memory.py` (24);
-  pelny zestaw hosta 101 (e2e 3, crash 2, gates 16, mcp 10, profiles 22,
-  memory 24, persona 24). `make verify` 5/5; `make verify-full` zielone.
+  pelny zestaw hosta 108 (e2e 3, crash 2, gates 16, mcp 10, profiles 22,
+  memory 24, persona 31). `make verify` 5/5; `make verify-full` zielone.
 
-- [x] G46: companion — karta persony, character_book, kotwica (T6, #8)
+- [x] G46: companion — karta persony, character_book, containment (T6, #8)
   CHECK: cd host && python3 -m unittest discover -s tests -p 'test_persona.py'
-  EXPECT: 24 testow OK; kazde pole trafia do swojej sekcji, wpis ksiazki
-          wchodzi tylko po slowie kluczowym (granica slowa), przeplenienie
-          nie usuwa `description`, kotwica po N turach dziala (A/B), zly
-          plik = czytelny `CardError`, brak karty = puste sekcje
+  EXPECT: 31 testow OK; kazde pole trafia do swojej sekcji, wpis ksiazki
+          wchodzi tylko po slowie kluczowym (granica slowa, wielkosc liter
+          bez znaczenia), budzet nie ucina `description`/`personality`/
+          `scenario` (nawet przy 0), tnie `mes_example` → ksiazke →
+          `first_mes`; pusta karta `{}` i zly/nie-UTF8 plik = czytelny
+          `CardError`; `--persona` poza `personality/` (`../`, absolutna,
+          symlink) = exit 2
   CWD: .
   EVIDENCE: 2026-11-28 — format karty to JSON `personality/card.json`
   (bez nowych zaleznosci; `character_book` jako lista obiektow nie wymaga
   wlasnej gramatyki jak Markdown). `host/ardntai_py/persona.py`:
-  `load_card`, `Card.sections(task, budget, turn=…, anchor_every=…, recent=…)`
-  i `Card.turn_sections` (wklad danej tury do testu A/B). Stale sekcje
-  `description`/`personality`/`scenario`; `first_mes`/`mes_example` tylko
-  w turze 0; wpisy `character_book` po `keywords` z granica slowa,
-  z `priority` (wyzszy = wazniejszy, sekcja `6 - priority`) i opcjonalnym
-  `token_budget`. Budzet `ceil(znaki/4)`, przeplenienie usuwa najpierw
-  najmniej wazna sekcje, `description` nigdy. Kotwica `anchor`
-  (`description` + `personality`) od tury 8 (konfigurowalne, 0 wylacza).
-  CLI: `--persona` (domyslnie `personality/card.json` z workspace, potem
-  repo), `--persona-budget` (600), `--anchor-every` (8); `--show-context`
-  dopisuje `PERSONA …` i `PERSONA_SECTION …` z tokenami bez stanu; zly plik
-  = `FAILED persona` exit 2. Testy `test_persona.py` (24); pelny zestaw
-  hosta 101. `make verify` 5/5; `make verify-full` zielone.
+  `load_card`, `parse_card` (`description` wymagany — `{}` to blad),
+  `Card.sections(task, budget, turn=…, recent=…)`, `resolve_card_path`,
+  `load_persona`, `default_card_path`. Stale sekcje `description`/
+  `personality`/`scenario` sa zawsze-on i nigdy nie ucinane; `first_mes`/
+  `mes_example` tylko w turze 0; wpisy `character_book` po `keywords`
+  z granica slowa i bez wzgledu na wielkosc liter, z `priority` (wyzszy =
+  wazniejszy, sekcja 3-4) i opcjonalnym `token_budget`.
+  Budzet `ceil(znaki/4)`; kolejnosc ciecia: `mes_example` (5) → ksiazka
+  (3-4) → `first_mes` (2), a `description`/`personality`/`scenario` zostaja
+  nawet ponad budzet.
+  Containment `--persona`: wzgledna sciezka od workspace, po `.resolve()`
+  musi zostac w `workspace/personality` albo `repo/personality`; `../`,
+  absolutna poza roots i symlink uciekajacy z roota = `FAILED persona`
+  exit 2. Domyslna karta zawsze z repo — workspace nie nadpisuje persony.
+  `--persona-file` to zaufane wejscie na dowolna sciezke. `--persona-budget`
+  (600); `--show-context` dopisuje `PERSONA …` i `PERSONA_SECTION …`
+  z tokenami bez stanu. Kotwica usunieta z runtime (persona zawsze-on;
+  wroci, gdy pojawi sie kompakcja historii). Testy `test_persona.py` (31);
+  pelny zestaw hosta 108. `make verify` 5/5; `make verify-full` zielone.

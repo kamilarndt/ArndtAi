@@ -6,7 +6,7 @@ Moduły:
 - `loop`     — pętla: bramki (allowlista, schemat, profil, budżet), plan, stan
 - `profiles` — profil agenta: podzbiór narzędzi, poziom pamięci, persona
 - `memory`   — sekcje pamięci, budżet tokenów, fakty z proweniencją, FTS5
-- `persona`  — karta: cztery pola, `character_book`, budżet, kotwica persony
+- `persona`  — karta: cztery pola, `character_book`, budżet, containment
 - `cli`      — `python3 host/run.py`
 
 Kontrakt: `docs/contracts/mcp.md` (v0.2). Spec: T2/T5/T6/T7 w

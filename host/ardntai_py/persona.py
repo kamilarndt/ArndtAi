@@ -1,4 +1,4 @@
-"""Karta persony (T6, #8): cztery pola, `character_book`, kotwica.
+"""Karta persony (T6, #8): cztery pola, `character_book`, budzet.
 
 Format: **JSON** `personality/card.json`. Wybor swiadomy: karta ma pole
 zagniezdzone (`character_book` to lista obiektow), a JSON waliduje sie bez
@@ -20,21 +20,29 @@ Karta::
       ]
     }
 
-`description`, `personality` i `scenario` sa stale obecne w `sections()`.
-`first_mes` i `mes_example` wchodza tylko na starcie (tura 0). Wpis
-`character_book` wchodzi, gdy ktorys z jego `keywords` trafi w zadanie albo
-w ostatnie tury (`recent`), z dopasowaniem po granicy slowa.
+`description` jest wymagany (pusta karta `{}` to blad walidacji, nie pusta
+persona). `description`, `personality` i `scenario` sa stale obecne i budzet
+nie usuwa ich nigdy. `first_mes` i `mes_example` wchodza na starcie (tura 0).
+Wpis `character_book` wchodzi, gdy ktorys z jego `keywords` trafi w zadanie
+albo w ostatnie tury (`recent`), z dopasowaniem po granicy slowa i bez
+wzgledu na wielkosc liter.
 
-Budzet tokenow to `ceil(znaki / 4)`. Przeplenienie usuwa cala sekcje o
-najnizszym priorytecie (wyzszy numer = mniej wazna), ale `description` nie
-jest usuwany nigdy. W karcie wyzszy `priority` znaczy wazniejszy — sekcja
-dostaje `6 - priority`, wiec konwencja sekcji zostaje ta sama co w `memory`.
+Budzet tokenow to `ceil(znaki / 4)`. Przeplenienie tnie najpierw
+`mes_example`, potem wpisy `character_book`, potem `first_mes`; stale pola
+persony zostaja nawet wowczas, gdy same przekraczaja budzet. W karcie wyzszy
+`priority` znaczy wazniejszy — sekcja dostaje `4 - priority` (co najwyzej 4),
+wiec wpis o wysokim priorytecie przezywa dluzej, ale `mes_example` (5)
+i tak wypada pierwszy.
 
-Kotwica: poczawszy od tury `anchor_every` (domyslnie 8, 0 wylacza), `sections`
-dokłada na koniec sekcje `anchor` z `description` + `personality`. To tani
-odpowiednik `post_history_instructions` przeciw dryfowi persony. `turn_sections`
-zwraca tylko to, co dokłada sie w danej turze (wpisy ksiazki + kotwica); sluzy
-do testu A/B „bez kotwicy persona znika po N turach”.
+Sciezka `--persona` jest zawierana: po `.resolve()` musi zostac w
+`<workspace>/personality` albo `<repo>/personality`. Wzgledna sciezka jest
+liczona od workspace. Domyslna karta zawsze pochodzi z repo — agent nie moze
+przepisac sobie persony plikiem w workspace. `--persona-file` to zaufane
+wejscie i moze wskazac dowolna sciezke.
+
+Persona jest zawsze-on. Kotwica persony wroci, gdy pojawi sie kompakcja
+historii; dzis `description`/`personality`/`scenario` sa wstrzykiwane co ture,
+wiec duplikowanie ich kosztowaloby tokeny bez zysku.
 """
 
 from __future__ import annotations
@@ -46,32 +54,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-DEFAULT_ANCHOR_TURNS = 8
 DEFAULT_BUDGET_TOKENS = 600
 
-#: Domyslna karta w workspace, potem przyklad z repo (obok `host/`).
+#: Katalog persony w workspace i przyklad w repo (obok `host/`).
 CARD_RELATIVE = Path("personality") / "card.json"
-REPO_CARD = Path(__file__).resolve().parents[2] / "personality" / "card.json"
+REPO_PERSONALITY = Path(__file__).resolve().parents[2] / "personality"
+REPO_CARD = REPO_PERSONALITY / "card.json"
 
 STRING_FIELDS = ("description", "personality", "scenario", "first_mes", "mes_example")
 CARD_KEYS = set(STRING_FIELDS) | {"character_book"}
 ENTRY_KEYS = {"keywords", "content", "priority", "token_budget"}
 
-#: Im nizszy numer, tym wazniejsza sekcja (jak w `memory.py`).
+#: Im nizszy numer, tym wazniejsza sekcja. `mes_example` (5) wypada pierwszy,
+#: potem ksiazka (3-4), potem `first_mes` (2); stale pola 0-2 sa chronione.
 PRIORITY = {
     "description": 0,
     "personality": 1,
     "scenario": 2,
-    "anchor": 3,
-    "first_mes": 4,
+    "first_mes": 2,
+    "book": 4,
     "mes_example": 5,
-    "book": 6,
 }
 
-#: Tych sekcji budzet nie usuwa nigdy.
-NEVER_CUT = frozenset({"description"})
-
-_ANCHOR_ORDER = ("description", "personality")
+#: Budzet nie usuwa zadnej z tych sekcji — persona jest zawsze-on.
+NEVER_CUT = frozenset({"description", "personality", "scenario"})
 
 
 class CardError(Exception):
@@ -127,51 +133,23 @@ class Card:
     character_book: tuple[BookEntry, ...] = ()
     path: Path | None = None
 
-    # -- sekcje ---------------------------------------------------------
-
     def sections(
         self,
         task: str,
         budget: int = DEFAULT_BUDGET_TOKENS,
         *,
         turn: int = 0,
-        anchor_every: int = DEFAULT_ANCHOR_TURNS,
         recent: Iterable[str] | str = (),
     ) -> list[Section]:
-        """Pelny kontekst persony dla zadania, po budzecie.
+        """Kontekst persony dla zadania, po budzecie.
 
-        Stale: `description`, `personality`, `scenario`. Na starcie (tura 0)
-        dochodza `first_mes` i `mes_example`; wpisy `character_book` wchodza
-        warunkowo; od tury `anchor_every` na koniec dochodzi `anchor`.
+        Stale: `description`, `personality`, `scenario` (nigdy nie ucinane).
+        Na starcie (tura 0) dochodza `first_mes` i `mes_example`; wpisy
+        `character_book` wchodza warunkowo, gdy trafia slowo kluczowe.
         """
         _check_turn(turn)
         candidates = self._permanent(turn=turn)
         candidates.extend(self._book_sections(task, recent))
-        anchor = self._anchor(turn=turn, anchor_every=anchor_every)
-        if anchor is not None:
-            candidates.append(anchor)
-        return select(candidates, budget)
-
-    def turn_sections(
-        self,
-        task: str,
-        budget: int = DEFAULT_BUDGET_TOKENS,
-        *,
-        turn: int,
-        anchor_every: int = DEFAULT_ANCHOR_TURNS,
-        recent: Iterable[str] | str = (),
-    ) -> list[Section]:
-        """Tylko to, co dokłada sie w turze: ksiazka + (gdy pora) kotwica.
-
-        Bez stalych pol — to model okna, w ktorym poczatkowa persona juz
-        wypadla. Test A/B: `anchor_every=0` daje pusta liste po N turach,
-        `anchor_every=N` daje `anchor` z persona.
-        """
-        _check_turn(turn)
-        candidates = self._book_sections(task, recent)
-        anchor = self._anchor(turn=turn, anchor_every=anchor_every)
-        if anchor is not None:
-            candidates.append(anchor)
         return select(candidates, budget)
 
     def _permanent(self, *, turn: int) -> list[Section]:
@@ -207,18 +185,17 @@ class Card:
                 Section(
                     name="book[{}]".format(index),
                     text=content,
-                    priority=PRIORITY["book"] - entry.priority,
+                    # Wpis o wyzszym priorytecie dostaje nizszy numer (3 albo
+                    # 4), ale zawsze miesci sie w 3-4 — czyli ponizej
+                    # `mes_example` (5) i powyzej `first_mes` (2). Kolejnosc
+                    # ciecia jest stala: mes_example → ksiazka → first_mes.
+                    priority=max(
+                        3, min(PRIORITY["book"], PRIORITY["book"] - entry.priority)
+                    ),
                     tokens=estimate_tokens(content),
                 )
             )
         return sections
-
-    def _anchor(self, *, turn: int, anchor_every: int) -> Section | None:
-        if turn <= 0 or anchor_every <= 0 or turn % anchor_every != 0:
-            return None
-        parts = [getattr(self, name) for name in _ANCHOR_ORDER]
-        text = "\n\n".join(part for part in parts if part)
-        return _section("anchor", text) if text else None
 
     def as_dict(self) -> dict:
         return {
@@ -254,9 +231,10 @@ def _section(name: str, text: str) -> Section:
 def select(sections: Sequence[Section], budget: int) -> list[Section]:
     """Budzet i priorytet — czysta, deterministyczna funkcja.
 
-    1. `description` zostaje zawsze, nawet ponad budzet.
-    2. Przeplenienie usuwa cala sekcje o najwyzszym numerze priorytetu
-       (najmniej wazna); kolejnosc wejscia jest zachowana.
+    1. `description`, `personality` i `scenario` zostaja zawsze, nawet ponad
+       budzet (persona jest zawsze-on).
+    2. Przeplenienie usuwa najpierw `mes_example`, potem wpisy
+       `character_book`, potem `first_mes`; kolejnosc wejscia jest zachowana.
     """
     if budget < 0:
         raise CardError("budzet tokenow nie moze byc ujemny")
@@ -310,7 +288,10 @@ def _parse_entry(raw, index: int, label: str) -> BookEntry:
     )
 
     keywords = raw.get("keywords")
-    _require(isinstance(keywords, list) and keywords, where + ": 'keywords' musi byc niepusta lista")
+    _require(
+        isinstance(keywords, list) and keywords,
+        where + ": 'keywords' musi byc niepusta lista",
+    )
     parsed_keywords: list[str] = []
     for position, keyword in enumerate(keywords, start=1):
         _require(
@@ -351,7 +332,11 @@ def _parse_entry(raw, index: int, label: str) -> BookEntry:
 
 
 def parse_card(raw, *, path: Path | None = None, label: str = "karta") -> Card:
-    """Waliduje juz sparsowany JSON i zwraca `Card`."""
+    """Waliduje juz sparsowany JSON i zwraca `Card`.
+
+    `description` jest wymagany i niepusty — pusta karta `{}` to blad, nie
+    persona bez tresci.
+    """
     _require(isinstance(raw, dict), "{}: tresc musi byc obiektem JSON".format(label))
 
     unknown = sorted(set(raw) - CARD_KEYS)
@@ -362,7 +347,12 @@ def parse_card(raw, *, path: Path | None = None, label: str = "karta") -> Card:
         ),
     )
 
+    _require("description" in raw, "{}: brak pola 'description'".format(label))
     fields = {name: _text(raw, name, label) for name in STRING_FIELDS}
+    _require(
+        fields["description"] != "",
+        "{}: pole 'description' nie moze byc puste".format(label),
+    )
 
     book_raw = raw.get("character_book", [])
     _require(
@@ -399,36 +389,80 @@ def load_card(path: Path | str) -> Card:
     return parse_card(raw, path=path, label=label)
 
 
-def default_card_path(workspace: Path | str | None = None) -> Path | None:
-    """`personality/card.json` z workspace, potem przyklad z repo."""
-    candidates: list[Path] = []
-    if workspace is not None:
-        candidates.append(Path(workspace) / CARD_RELATIVE)
-    candidates.append(REPO_CARD)
+# ---------------------------------------------------------------------------
+# Sciezka karty: containment
+# ---------------------------------------------------------------------------
+
+
+def _roots(workspace: Path | str) -> list[Path]:
+    return [
+        (Path(workspace).resolve() / "personality"),
+        REPO_PERSONALITY.resolve(),
+    ]
+
+
+def resolve_card_path(name: str, workspace: Path | str) -> Path:
+    """`--persona`: plik musi zostac w `workspace/personality` albo repo.
+
+    Wzgledna sciezka jest liczona od workspace (nie od CWD). Sciezka
+    absolutna jest dozwolona tylko wowczas, gdy po `.resolve()` wpada
+    w jeden z dwoch katalogow persony; symlink uciekajacy poza root jest
+    odrzucany. Brak pliku tez jest `CardError`.
+    """
+    _require(isinstance(name, str) and name.strip() != "", "nazwa karty jest pusta")
+    workspace = Path(workspace).resolve()
+    roots = _roots(workspace)
+    raw = Path(name.strip())
+
+    if raw.is_absolute():
+        candidates = [raw]
+    else:
+        candidates = [
+            workspace / raw,
+            workspace / "personality" / raw,
+            REPO_PERSONALITY / raw,
+        ]
+
+    saw_outside = False
+    saw_inside = False
+    existing_outside = False
     for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
+        try:
+            resolved = candidate.resolve()
+        except OSError as exc:
+            raise CardError(
+                "karta {!r}: nie mozna rozwiazac sciezki: {}".format(name, exc)
+            ) from exc
+        if not any(resolved.is_relative_to(root) for root in roots):
+            saw_outside = True
+            if resolved.exists():
+                existing_outside = True
+            continue
+        saw_inside = True
+        if resolved.is_file():
+            return resolved
+
+    if existing_outside or (saw_outside and not saw_inside):
+        raise CardError(
+            "karta {!r}: sciezka poza dozwolonymi katalogami personality ({})".format(
+                name, ", ".join(str(root) for root in roots)
+            )
+        )
+    raise CardError(
+        "karta {!r}: brak pliku (szukalem w {} i {})".format(
+            name, workspace / "personality", REPO_PERSONALITY
+        )
+    )
 
 
-def load_workspace_card(workspace: Path | str | None = None) -> Card | None:
-    """Karta domyslna albo `None`; zepsuta karta to `CardError`."""
-    path = default_card_path(workspace)
-    return load_card(path) if path is not None else None
+def load_persona(name: str, workspace: Path | str) -> Card:
+    """Karta `--persona` po containment, gotowa do uzycia."""
+    return load_card(resolve_card_path(name, workspace))
 
 
-def load_card_or_empty(path: Path | str | None) -> Card:
-    """Brak karty = pusta karta; istniejacy, ale zepsuty plik to `CardError`."""
-    if path is None:
-        return Card()
-    path = Path(path)
-    if not path.exists():
-        return Card()
-    return load_card(path)
-
-
-def empty_card() -> Card:
-    return Card()
+def default_card_path() -> Path | None:
+    """Domyslna karta zawsze z repo — workspace nie nadpisuje persony."""
+    return REPO_CARD if REPO_CARD.is_file() else None
 
 
 # ---------------------------------------------------------------------------
@@ -442,15 +476,3 @@ def _haystack(task: str, recent: Iterable[str] | str) -> str:
     chunks = [str(task or "")]
     chunks.extend(str(item or "") for item in recent)
     return " ".join(chunk for chunk in chunks if chunk).lower()
-
-
-def has_persona(sections: Sequence[Section]) -> bool:
-    """Czy w sekcjach jest tekst persony (stale pola albo kotwica)."""
-    return any(
-        section.name in ("description", "personality", "scenario", "anchor")
-        for section in sections
-    )
-
-
-def render_sections(sections: Sequence[Section]) -> str:
-    return "\n\n".join(section.text for section in sections)

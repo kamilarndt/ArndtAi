@@ -66,10 +66,16 @@ def build_parser() -> argparse.ArgumentParser:
             memory_mod.DEFAULT_BUDGET_TOKENS
         ),
     )
-    parser.add_argument(
+    person = parser.add_mutually_exclusive_group()
+    person.add_argument(
         "--persona",
         default=None,
-        help="karta persony JSON (domyslnie personality/card.json, gdy istnieje)",
+        help="nazwa/sciezka karty w personality/ (wzgledem workspace albo repo)",
+    )
+    person.add_argument(
+        "--persona-file",
+        default=None,
+        help="zaufane wejscie: jawna sciezka do karty JSON (bez containment)",
     )
     parser.add_argument(
         "--persona-budget",
@@ -77,14 +83,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=persona_mod.DEFAULT_BUDGET_TOKENS,
         help="budzet persony w tokenach (domyslnie {})".format(
             persona_mod.DEFAULT_BUDGET_TOKENS
-        ),
-    )
-    parser.add_argument(
-        "--anchor-every",
-        type=int,
-        default=persona_mod.DEFAULT_ANCHOR_TURNS,
-        help="co ile tur wraca kotwica persony (0 wylacza; domyslnie {})".format(
-            persona_mod.DEFAULT_ANCHOR_TURNS
         ),
     )
     parser.add_argument(
@@ -133,16 +131,20 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
 
-    # Karta persony (T6). Jawna sciezka jest bledem, gdy plik nie istnieje;
-    # brak karty domyslnej to puste sekcje, nie blad.
+    # Karta persony (T6). `--persona` jest zawierana w personality/;
+    # `--persona-file` to zaufane wejscie. Domyslna karta pochodzi z repo,
+    # zeby agent nie przepisal sobie persony plikiem w workspace.
     card = None
     card_path = None
     try:
-        if args.persona:
-            card_path = Path(args.persona)
+        if args.persona_file:
+            card_path = Path(args.persona_file)
+            card = persona_mod.load_card(card_path)
+        elif args.persona:
+            card_path = persona_mod.resolve_card_path(args.persona, workspace)
             card = persona_mod.load_card(card_path)
         else:
-            card_path = persona_mod.default_card_path(workspace)
+            card_path = persona_mod.default_card_path()
             if card_path is not None:
                 card = persona_mod.load_card(card_path)
     except persona_mod.CardError as exc:
@@ -185,7 +187,6 @@ def main(argv: list[str] | None = None) -> int:
                 persona_sections = card.sections(
                     task,
                     args.persona_budget,
-                    anchor_every=args.anchor_every,
                 )
             except persona_mod.CardError as exc:
                 print("FAILED persona: {}".format(exc), file=sys.stderr)
@@ -217,7 +218,6 @@ def main(argv: list[str] | None = None) -> int:
             persona_sections = card.sections(
                 task,
                 args.persona_budget,
-                anchor_every=args.anchor_every,
             )
         except persona_mod.CardError as exc:
             print("FAILED persona: {}".format(exc), file=sys.stderr)

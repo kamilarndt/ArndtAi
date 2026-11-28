@@ -1,4 +1,4 @@
-"""Persona (T6): pola karty, character_book, budzet, kotwica, CLI."""
+"""Persona (T6): pola karty, character_book, budzet, containment, CLI."""
 
 from __future__ import annotations
 
@@ -28,6 +28,10 @@ def make_card(**overrides) -> p.Card:
 
 def names(sections) -> list[str]:
     return [section.name for section in sections]
+
+
+def text_of(sections) -> str:
+    return "\n\n".join(section.text for section in sections)
 
 
 class SampleCardTest(unittest.TestCase):
@@ -61,7 +65,7 @@ class SectionTest(unittest.TestCase):
         self.assertNotIn("first_mes", later)
         self.assertNotIn("mes_example", later)
         self.assertEqual(
-            [name for name in later if name in p.PRIORITY],
+            later,
             ["description", "personality", "scenario"],
         )
 
@@ -76,7 +80,7 @@ class CharacterBookTest(unittest.TestCase):
         )
         sections = card.sections("sprawdz pamiec projektu", 10_000)
         self.assertIn("book[0]", names(sections))
-        self.assertIn("fakt ma zrodlo", p.render_sections(sections))
+        self.assertIn("fakt ma zrodlo", text_of(sections))
 
     def test_entry_triggers_on_recent_turns(self) -> None:
         card = self._card(
@@ -89,14 +93,50 @@ class CharacterBookTest(unittest.TestCase):
         card = self._card({"keywords": ["pamiec"], "content": "tajne", "priority": 1})
         sections = card.sections("napisuj plik", 10_000)
         self.assertNotIn("book[0]", names(sections))
-        self.assertNotIn("tajne", p.render_sections(sections))
+        self.assertNotIn("tajne", text_of(sections))
 
     def test_keyword_respects_word_boundary(self) -> None:
         card = self._card({"keywords": ["kot"], "content": " zwierze ", "priority": 1})
         self.assertNotIn("book[0]", names(card.sections("kategoria", 10_000)))
         self.assertIn("book[0]", names(card.sections("kot", 10_000)))
 
-    def test_overflow_removes_lowest_priority_but_keeps_description(self) -> None:
+    def test_keyword_is_case_insensitive(self) -> None:
+        card = self._card({"keywords": ["Pamięć"], "content": "fakt", "priority": 1})
+        self.assertIn("book[0]", names(card.sections("sprawdz PAMIĘĆ", 10_000)))
+
+    def test_mes_example_is_cut_before_book(self) -> None:
+        card = p.parse_card(
+            {
+                "description": "D" * 40,
+                "first_mes": "F" * 40,
+                "mes_example": "E" * 100,
+                "character_book": [
+                    {"keywords": ["k"], "content": "B" * 100, "priority": 0}
+                ],
+            }
+        )
+        # 10 + 10 + 25 + 25 = 70 tokenow; 45 zostawia wszystko poza example.
+        kept = card.sections("k", 45)
+        self.assertEqual(names(kept), ["description", "first_mes", "book[0]"])
+        self.assertNotIn("mes_example", names(kept))
+
+    def test_book_is_cut_after_mes_example(self) -> None:
+        card = p.parse_card(
+            {
+                "description": "D" * 40,
+                "first_mes": "F" * 40,
+                "mes_example": "E" * 100,
+                "character_book": [
+                    {"keywords": ["k"], "content": "B" * 100, "priority": 0}
+                ],
+            }
+        )
+        kept = card.sections("k", 20)
+        self.assertEqual(names(kept), ["description", "first_mes"])
+        self.assertNotIn("mes_example", names(kept))
+        self.assertNotIn("book[0]", names(kept))
+
+    def test_protected_persona_survives_zero_budget(self) -> None:
         card = p.parse_card(
             {
                 "description": "D" * 400,
@@ -104,13 +144,20 @@ class CharacterBookTest(unittest.TestCase):
                 "scenario": "S" * 400,
             }
         )
-        sections = card.sections("x", 150)
-        self.assertEqual(names(sections), ["description"])
+        kept = card.sections("x", 0)
+        self.assertEqual(names(kept), ["description", "personality", "scenario"])
+        self.assertGreater(sum(section.tokens for section in kept), 0)
 
-    def test_description_stays_even_over_budget(self) -> None:
-        card = p.parse_card({"description": "D" * 400, "personality": "P" * 400})
-        sections = card.sections("x", 10)
-        self.assertEqual(names(sections), ["description"])
+    def test_very_long_description_does_not_evict_persona(self) -> None:
+        card = p.parse_card(
+            {
+                "description": "D" * 4000,
+                "personality": "P" * 40,
+                "scenario": "S" * 40,
+            }
+        )
+        kept = card.sections("x", 0)
+        self.assertEqual(names(kept), ["description", "personality", "scenario"])
 
     def test_book_priority_decides_what_survives(self) -> None:
         content = "X" * 100
@@ -118,9 +165,9 @@ class CharacterBookTest(unittest.TestCase):
             {"keywords": ["k"], "content": content, "priority": 5},
             {"keywords": ["k"], "content": content, "priority": 0},
         )
-        sections = card.sections("k", 10 + p.estimate_tokens(content))
-        self.assertIn("book[0]", names(sections))
-        self.assertNotIn("book[1]", names(sections))
+        kept = card.sections("k", 10 + 10 + 10 + 10 + p.estimate_tokens(content))
+        self.assertIn("book[0]", names(kept))
+        self.assertNotIn("book[1]", names(kept))
 
     def test_entry_token_budget_truncates_its_content(self) -> None:
         card = self._card(
@@ -134,33 +181,6 @@ class CharacterBookTest(unittest.TestCase):
         section = next(s for s in card.sections("k", 10_000) if s.name == "book[0]")
         self.assertEqual(section.tokens, 5)
         self.assertEqual(len(section.text), 20)
-
-
-class AnchorTest(unittest.TestCase):
-    def test_anchor_returns_after_n_turns(self) -> None:
-        card = make_card()
-        before = card.sections("x", 10_000, turn=7)
-        after = card.sections("x", 10_000, turn=8)
-        self.assertNotIn("anchor", names(before))
-        self.assertIn("anchor", names(after))
-        anchor = next(s for s in after if s.name == "anchor")
-        self.assertIn(card.description, anchor.text)
-        self.assertIn(card.personality, anchor.text)
-
-    def test_anchor_every_is_configurable_and_zero_disables(self) -> None:
-        card = make_card()
-        self.assertIn("anchor", names(card.sections("x", 10_000, turn=2, anchor_every=2)))
-        self.assertNotIn("anchor", names(card.sections("x", 10_000, turn=2, anchor_every=3)))
-        self.assertNotIn("anchor", names(card.sections("x", 10_000, turn=8, anchor_every=0)))
-
-    def test_ab_without_anchor_persona_is_gone_after_n_turns(self) -> None:
-        card = make_card()
-        without = card.turn_sections("zwykle", 10_000, turn=8, anchor_every=0)
-        with_anchor = card.turn_sections("zwykle", 10_000, turn=8, anchor_every=8)
-        self.assertEqual(without, [])
-        self.assertFalse(p.has_persona(without))
-        self.assertEqual(names(with_anchor), ["anchor"])
-        self.assertTrue(p.has_persona(with_anchor))
 
 
 class CardErrorTest(WorkspaceCase):
@@ -179,10 +199,18 @@ class CardErrorTest(WorkspaceCase):
 
     def test_malformed_book_entry_is_rejected(self) -> None:
         with self.assertRaises(p.CardError) as caught:
-            p.parse_card({"character_book": [{"content": "x"}]})
+            p.parse_card({"description": "x", "character_book": [{"content": "x"}]})
         self.assertIn("keywords", str(caught.exception))
         with self.assertRaises(p.CardError):
-            p.parse_card({"character_book": [{"keywords": ["k"], "content": ""}]})
+            p.parse_card(
+                {"description": "x", "character_book": [{"keywords": ["k"], "content": ""}]}
+            )
+
+    def test_empty_or_descriptionless_card_is_rejected(self) -> None:
+        for raw in ({}, {"character_book": []}, {"description": ""}, {"description": "  "}):
+            with self.assertRaises(p.CardError) as caught:
+                p.parse_card(raw)
+            self.assertIn("description", str(caught.exception))
 
     def test_missing_file_is_a_readable_card_error(self) -> None:
         with self.assertRaises(p.CardError) as caught:
@@ -195,16 +223,57 @@ class CardErrorTest(WorkspaceCase):
         with self.assertRaises(p.CardError):
             p.load_card(path)
 
-    def test_no_card_gives_empty_sections(self) -> None:
-        card = p.load_card_or_empty(self.ws / "nope.json")
-        self.assertEqual(card.sections("x", 10_000), [])
-        self.assertEqual(p.load_card_or_empty(None).turn_sections("x", 10_000, turn=8), [])
 
-    def test_workspace_card_wins_over_repo_example(self) -> None:
-        target = self.ws / "personality" / "card.json"
-        target.parent.mkdir(parents=True)
+class ContainmentTest(WorkspaceCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.ws / "personality").mkdir()
+
+    def test_workspace_card_is_allowed(self) -> None:
+        target = self.ws / "personality" / "custom.json"
         shutil.copyfile(CARD, target)
-        self.assertEqual(p.default_card_path(self.ws), target)
+        self.assertEqual(p.resolve_card_path("custom.json", self.ws), target.resolve())
+        self.assertTrue(p.load_persona("custom.json", self.ws).description)
+
+    def test_repo_card_by_name_is_allowed(self) -> None:
+        self.assertEqual(
+            p.resolve_card_path("card.json", self.ws), REPO / "personality" / "card.json"
+        )
+
+    def test_traversal_is_refused(self) -> None:
+        with self.assertRaises(p.CardError) as caught:
+            p.resolve_card_path("../outside.json", self.ws)
+        self.assertIn("poza", str(caught.exception))
+
+    def test_absolute_path_outside_roots_is_refused(self) -> None:
+        outside = self.ws / "outside.json"
+        outside.write_text("{}", encoding="utf-8")
+        with self.assertRaises(p.CardError) as caught:
+            p.resolve_card_path(str(outside), self.ws)
+        self.assertIn("poza", str(caught.exception))
+
+    def test_symlink_escaping_root_is_refused(self) -> None:
+        target = self.ws / "target.json"
+        shutil.copyfile(CARD, target)
+        link = self.ws / "personality" / "link.json"
+        link.symlink_to(target)
+        with self.assertRaises(p.CardError) as caught:
+            p.resolve_card_path("link.json", self.ws)
+        self.assertIn("poza", str(caught.exception))
+
+    def test_default_is_repo_even_when_workspace_has_card(self) -> None:
+        (self.ws / "personality" / "card.json").write_text(
+            json.dumps(
+                {
+                    "description": "WORKSPACE",
+                    "personality": "P",
+                    "scenario": "S",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(p.default_card_path(), REPO / "personality" / "card.json")
+        self.assertEqual(p.load_persona("card.json", self.ws).description, "WORKSPACE")
 
 
 class CliTest(WorkspaceCase):
@@ -215,7 +284,7 @@ class CliTest(WorkspaceCase):
                 str(self.ws),
                 "--show-context",
                 "--persona",
-                str(CARD),
+                "card.json",
                 "sprawdz pamiec",
             ]
         )
@@ -225,20 +294,43 @@ class CliTest(WorkspaceCase):
         self.assertIn("PERSONA_SECTION book[0] priority=", result.stdout)
         self.assertIn("tokens=", result.stdout)
 
-    def test_bad_persona_is_exit_two_without_state(self) -> None:
+    def test_bad_persona_file_is_exit_two_without_state(self) -> None:
         path = self.ws / "bad.json"
         path.write_text(json.dumps({"tags": []}), encoding="utf-8")
         result = run_host(
-            ["-w", str(self.ws), "--show-context", "--persona", str(path), "x"]
+            ["-w", str(self.ws), "--show-context", "--persona-file", str(path), "x"]
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("FAILED persona", result.stderr)
         self.assertFalse((self.ws / ".agent" / "state.db").exists())
 
-    def test_default_repo_card_is_used_without_flag(self) -> None:
+    def test_default_ignores_workspace_card(self) -> None:
+        target = self.ws / "personality"
+        target.mkdir()
+        (target / "card.json").write_text(
+            json.dumps({"description": "WORKSPACE", "personality": "P", "scenario": "S"}),
+            encoding="utf-8",
+        )
         result = run_host(["-w", str(self.ws), "--show-context", "x"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("PERSONA card=", result.stdout)
+        self.assertIn("PERSONA card={}".format(REPO / "personality" / "card.json"), result.stdout)
+        self.assertNotIn("WORKSPACE", result.stdout)
+
+    def test_persona_file_is_trusted_input(self) -> None:
+        trusted = self.ws / "trusted.json"
+        shutil.copyfile(CARD, trusted)
+        result = run_host(
+            ["-w", str(self.ws), "--show-context", "--persona-file", str(trusted), "x"]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PERSONA card={}".format(trusted), result.stdout)
+
+    def test_persona_traversal_is_exit_two(self) -> None:
+        result = run_host(
+            ["-w", str(self.ws), "--show-context", "--persona", "../outside.json", "x"]
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("FAILED persona", result.stderr)
 
 
 if __name__ == "__main__":

@@ -273,6 +273,32 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `eval_without_cases_fails`. Na żywo: 3 przypadki PASS; `improve --gate`
   z dobrym zestawem zostawia regułę, z psującym przypadkiem wycofuje.
 
+- [x] G32: klient MCP waliduje argumenty względem schematów z `tools/list` (T1, #3)
+  CHECK: cd app && cargo test --quiet && cargo run --quiet -- demo
+  EXPECT: 278 unit + 29 integration, exit 0; demo 47/47
+  CWD: app
+  EVIDENCE: 2026-11-28 — `McpClient::spawn` po `initialize` pobiera `tools/list`
+  i trzyma mapę nazwa→`inputSchema`; brak listy albo schematu to jawny błąd
+  startu perimetru. `McpClient::call` odrzuca nieznane narzędzie i argumenty
+  niezgodne ze schematem kodem `SCHEMA_ERROR`, bez wysłania `tools/call`
+  (dowód: workspace bez `.agent/state.db`, bo serwer tworzy stan dopiero przy
+  wywołaniu). `McpError::Schema` niesie kod do `ToolResult` przez
+  `into_tool_result()`, więc agent nie gubi go w `IO_ERROR`. Stała
+  `CONTRACT_VERSION = "0.2"` zgodna z `docs/contracts/mcp.md` v0.2.
+  Testy: `client_lists_tools_with_their_schemas`,
+  `client_rejects_write_without_content_without_touching_the_server`,
+  `client_rejects_unknown_tool_with_schema_error`,
+  `client_still_executes_a_valid_write`,
+  `tools_list_entry_without_schema_is_a_startup_error`,
+  `initialize_reports_the_contract_version_from_the_document`,
+  `list_tools_exposes_input_schema_for_fs_write`.
+  `make verify` 5/5: exit=0/0/0/0/0 (build/own-tests/demo/security/durability);
+  tree-sha256=9452f7cfe4dbd1ecda4691def7ec9a6f3fdfb40561cd9ddaded88238f44d5a89
+  (hash drzewa kodu z `checks/evidence.json`; hashe wyjscia zawierają czasy,
+  więc są ważne tylko dla tego przebiegu).
+  NOTE: spec z 2026-11-27 rezerwuje G32 dla T2 (host end-to-end przez MCP);
+  ten wpis jest dowodem warunku wstępnego T1 i zostaje pod numerem z ticketu.
+
 - [x] G39: błąd stanu zatrzymuje efekt, a `unknown` nie kłamie `DONE` (T0, #2)
   CHECK: cd app && cargo test --quiet && cargo run --quiet -- demo
   EXPECT: 271 unit + 29 integration, exit 0; demo 47/47

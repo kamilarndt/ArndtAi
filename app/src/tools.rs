@@ -1,4 +1,4 @@
-//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.1.
+//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.2.
 //!
 //! Każde wywołanie działa wyłącznie w obrębie workspace'u. Wynik jest
 //! strukturalnym JSON-em, a błąd niesie jeden z kodów kontraktu:
@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CONTRACT_VERSION: &str = "0.1";
+pub const CONTRACT_VERSION: &str = "0.2";
 pub const MAX_WRITE_BYTES: usize = 1_048_576;
 pub const MAX_READ_BYTES: usize = 4_194_304;
 
@@ -1124,6 +1124,21 @@ mod tests {
             "plik w .agent nie moze zostac zmieniony"
         );
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn list_tools_exposes_input_schema_for_fs_write() {
+        let listed = list_tools();
+        let write = listed
+            .iter()
+            .find(|t| t["name"] == json!("fs.write"))
+            .expect("fs.write musi byc w tools/list");
+        assert_eq!(
+            write["inputSchema"]["required"],
+            json!(["path", "content"]),
+            "tools/list musi nieść inputSchema, nie tylko nazwe: {}",
+            write
+        );
     }
 
     #[test]

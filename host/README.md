@@ -1,0 +1,163 @@
+# Host w Pythonie — walking skeleton (T2)
+
+Minimalny, ale prawdziwy host: **pętla + bramki + stan** w Pythonie (stdlib),
+narzędzia i sandbox w istniejącym trust core (Rust, `ardntai mcp`, stdio
+JSON-RPC). Jedno zadanie przechodzi end-to-end przez granicę MCP:
+
+```sh
+python3 host/run.py -w /tmp/ws "write a.txt :: alfa; read a.txt"
+```
+
+Wyjście (skrót):
+
+```
+SESSION s-4b89f35632fe1f81
+GATE allowlist: 6 narzedzi z tools/list
+STEP 1 fs.write proposed
+GATE EXECUTING fs.write
+STEP 1 fs.write ok=True bytes=4 effect=idempotent
+STEP 2 fs.read proposed
+GATE EXECUTING fs.read
+STEP 2 fs.read ok=True bytes=4 effect=read
+DONE session=s-4b89f35632fe1f81 kroki=2
+```
+
+`DONE` znaczy: każdy krok ma w `.agent/state.db` wiersz `done` z wynikiem,
+a plik istnieje. To nie jest makieta — efekt zapisuje perimetr Rusta przez
+Landlock, a host tylko go woła i pilnuje stanu.
+
+## Wymagania i uruchomienie
+
+- Python ≥ 3.11, **tylko stdlib** (bez pip, bez venv).
+- Zbudowany trust core w tym worktree:
+
+```sh
+cd app && cargo build          # app/target/debug/ardntai
+cd .. && python3 host/run.py -w /tmp/ws "write a.txt :: alfa; read a.txt"
+```
+
+Binarkę można wskazać inaczej: `--bin <ścieżka>` albo `ARNDTAI_BIN=<ścieżka>`
+(kolejność: `--bin` → `ARNDTAI_BIN` → `app/target/debug/ardntai`).
+
+Opcje: `--workspace/-w`, `--max-steps` (budżet, domyślnie 8), `--resume`,
+`--plan-json` (jawny plan, używany przez testy i bench), `--json`, `--quiet`.
+
+Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
+FAILED_BUDGET, `2` błąd użycia lub planu (żaden efekt nie powstał).
+
+## Gramatyka planu (deterministyczna, bez modelu)
+
+Ta sama co mock w Rust (`app/src/provider.rs`), więc walking skeleton nie
+potrzebuje providera:
+
+| wpis | narzędzie |
+|---|---|
+| `read <ścieżka>` | `fs.read` |
+| `write <ścieżka> :: <treść>` | `fs.write` |
+| `append <ścieżka> :: <treść>` | `fs.append` |
+| `notify <treść>` | `notify.send` |
+
+Kroki rozdziela `;` albo nowa linia. Nieznany czasownik, pusty plan i wpis
+bez `::` to błąd planu **przed** jakimkolwiek efektem (kod 2).
+
+## Bramki
+
+1. **Allowlista** — źródłem jest `tools/list` perimetru, nie lista w hoście.
+   Narzędzie spoza listy → `DENIED`, zero wywołania.
+2. **Schemat** — argumenty walidowane `inputSchema` z `tools/list`
+   (`type`, `required`, `additionalProperties: false`, `maxLength`, `enum`).
+   Niezgodność → `SCHEMA_ERROR` **przed** wysłaniem, zero efektu.
+3. **Budżet** — `--max-steps`; przekroczenie → `FAILED_BUDGET`, następny
+   efekt nie powstaje.
+4. **Stan** — `proposed` PRZED `tools/call`; `done` + wynik PO. Błąd zapisu
+   `proposed` → `FAILED_STORE` i efekt **nie** jest wykonywany.
+
+## Stan i semantyka crashu
+
+`.agent/state.db` (SQLite, WAL, `busy_timeout=5000`) z tabelami `sessions`,
+`steps`, `tasks` o tym samym kształcie co w Rust. Host jest jedynym writerem
+sesji i zadań; `steps` to jedyna tabela, do której (jeszcze) pisze też
+perimetr — patrz „Znana dewiacja".
+
+- Krok `proposed` po crashu → `mark_abandoned` + raport **`UNKNOWN`** („efekt
+  mógł zajść”), nigdy `FAILED` i nigdy powtórzenie efektu.
+- Każde uruchomienie najpierw odzyskuje zadania `running` z krokiem
+  `proposed`: zamyka je jako `abandoned`, wypisuje `UNKNOWN session=… step=…`
+  i dopiero potem robi nowe zadanie. `--resume` raportuje sesję z
+  `.agent/resume` bez wykonywania czegokolwiek (kod 3).
+- Wynik `done` jest zapisywany razem z `ok`, `code`, `bytes` i `output`;
+  powtórka tego samego kroku w tej samej sesji to replay z stanu, nie efekt.
+
+Transkrypt: `.agent/transcripts/<session>.jsonl` (`task_start`, `tool_call`,
+`tool_result`, `tool_result_skipped`, `store_error`, `task_end`). To eksport;
+źródłem prawdy jest SQLite.
+
+## Znana dewiacja: `#core` w `session_id`
+
+Dzisiejszy perimetr (`app/src/mcp.rs`, do czasu usunięcia jego zapisu w T1/
+ADR-006 pkt 2) prowadzi **własną** bramkę w `steps`: gdy wiersz
+`(session_id, step_id)` już istnieje jako `proposed`, zwraca `SKIPPED`.
+Gdyby host pisał `proposed` pod tym samym kluczem, każdy krok wyglądałby dla
+perimetru jak crash.
+
+Dlatego host woła perimetr z `session_id = "<sesja>#core"`. Wiersze hosta
+i perimetru są rozdzielone, obie bramki działają, a po usunięciu zapisu
+w perimetrze wystarczy zdjąć sufiks (`store.CORE_SESSION_SUFFIX`). Sufiks jest
+widoczny w bazie i w testach — nie jest ukryty.
+
+## Testy
+
+```sh
+python3 -m unittest discover -s host/tests -v
+```
+
+Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
+
+- end-to-end `write` + `read` → `DONE`, plik, wiersze `done`, transkrypt;
+- SIGKILL w środku efektu (`ARNDTAI_TEST_CRASH_AFTER_EFFECT=1` — host zabija
+  siebie po efekcie, przed `done`) → restart daje `UNKNOWN`, brak duplikatu;
+- błąd zapisu `proposed` (m.in. baza read-only) → efekt nie wykonany;
+- `SCHEMA_ERROR` / `DENIED` bez wywołania perimetru;
+- bramka kolejności: atrapa klienta sprawdza, że w chwili `tools/call` wiersz
+  `proposed` już jest;
+- budżet kroków, replay gotowego kroku, handshake i `tools/list`, `NOT_FOUND`.
+
+## Pomiar
+
+```sh
+python3 host/bench.py            # tabela Markdown + werdykt PASS/FAIL
+python3 host/bench.py --json     # te same liczby maszynowo
+```
+
+Wynik ostatniego przebiegu: `host/T2-EVIDENCE.md` (start hosta, p99
+round-tripu przez stdio, koszt zapisu stanu).
+
+## Poza zakresem T2 (świadomie)
+
+- **Provider realny** (HTTP/httpx/curl) — plan jest deterministyczny; model
+  wchodzi w kolejnym tickecie.
+- **Pamięć, profile, persona, skille w prompcie** — T5–T7.
+- **TUI i eventy v3** — T8; host pisze tylko transkrypt JSONL.
+- **`done`/`failed`/`unknown` + `effect_class` jako pełna semantyka** — T3;
+  tutaj jest zalążek (`EFFECT_CLASS` w `loop.py`, `UNKNOWN` przy crashu).
+- **Dryf** (te same mutacje w kółko) i ponawianie kroków — świadomie nie ma:
+  at-most-once mówi „nie powtarzaj”, dopóki T3 nie rozdzieli klas efektów.
+- **Landlock/bwrap** — zostaje w Rust (trust core). Host nie dotyka ścieżek
+  sam; nie ma tu doradczego sandboxa do obejścia.
+- Zmiany w `app/`, `Makefile`, `GATES.md`, `docs/` — **żadne**; `make verify`
+  starego rdzenia dalej ma być 5/5.
+
+## Układ
+
+```
+host/
+  run.py              # python3 host/run.py …
+  bench.py            # pomiar startu i p99 przez stdio
+  T2-EVIDENCE.md      # wynik pomiaru + dowody testów
+  ardntai_py/
+    mcp.py            # klient stdio JSON-RPC, handshake, walidacja schematem
+    store.py          # SQLite: sessions/steps/tasks, proposed/complete/abandoned
+    loop.py           # plan, bramki, pętla, odzyskiwanie po crashu
+    cli.py            # argumenty, kody wyjścia, raport
+  tests/              # unittest (stdlib)
+```

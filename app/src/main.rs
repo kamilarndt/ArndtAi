@@ -1102,7 +1102,7 @@ fn demo() -> i32 {
                 let listed = client.list_tools().unwrap_or_default();
                 check(
                     &mut results,
-                    &format!("mcp: tools/list zwraca {} narzedzia", tools::NAMES.len()),
+                    format!("mcp: tools/list zwraca {} narzedzia", tools::NAMES.len()),
                     listed.len() == tools::NAMES.len(),
                 );
                 // Kontrakt mcp.md: kazde wywolanie niesie wlasny `step_id`.

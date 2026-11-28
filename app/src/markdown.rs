@@ -349,10 +349,7 @@ fn quote_rows(depth: usize, text: &str, width: usize) -> Vec<Line> {
     let style = Style::default().fg(GRAY);
     let prefix = vec![Span::styled(bar.clone(), frame_style())];
     let cont = vec![Span::styled(bar.clone(), frame_style())];
-    let segments = inline_segments(text, style, 0)
-        .into_iter()
-        .map(|(text, style)| (text, style))
-        .collect();
+    let segments = inline_segments(text, style, 0);
     let mut lines = wrap_segments(segments, width, prefix, cont);
     if lines.is_empty() {
         lines.push(Line::plain(vec![Span::styled(bar, frame_style())]));
@@ -388,7 +385,7 @@ fn code_rows(lines: &[String], lang: &str, width: usize) -> Vec<Line> {
         out.push(Line::plain(vec![Span::styled(top, frame_style())]));
     } else {
         let room = width.saturating_sub(2);
-        let label = if label_w + 1 <= room {
+        let label = if label_w < room {
             label.clone()
         } else {
             String::new()
@@ -538,7 +535,7 @@ fn highlight(lang: Lang, line: &str) -> Vec<Span<'static>> {
                     continue;
                 }
                 if c.is_ascii_digit()
-                    || (c == b'-' && bytes.get(i + 1).map_or(false, |d| d.is_ascii_digit()))
+                    || (c == b'-' && bytes.get(i + 1).is_some_and(|d| d.is_ascii_digit()))
                 {
                     let end = scan_number(bytes, i);
                     marks.push((i, end, NUMBER));
@@ -814,7 +811,7 @@ fn table_rows(lines: &[String], width: usize) -> Vec<Line> {
                 body()
             };
             let budget = widths[col];
-            let mut cell_spans = clip_spans(&inline(&cell, base_style), budget);
+            let mut cell_spans = clip_spans(&inline(cell, base_style), budget);
             let used: usize = cell_spans.iter().map(|s| width_of(&s.content)).sum();
             spans.push(Span::styled(" ", body()));
             spans.append(&mut cell_spans);
@@ -918,8 +915,8 @@ fn inline_segments(text: &str, base: Style, depth: usize) -> Vec<(String, Style)
     while i < text.len() {
         let rest = &text[i..];
         // `` `kod` `` — sprawdzany pierwszy, żeby `**` w środku został tekstem.
-        if rest.starts_with('`') {
-            if let Some(end) = rest[1..].find('`').map(|pos| pos + 1) {
+        if let Some(stripped) = rest.strip_prefix('`') {
+            if let Some(end) = stripped.find('`').map(|pos| pos + 1) {
                 if end > 1 {
                     flush(&mut out, &mut plain, base);
                     out.push((rest[1..end].to_string(), code_style()));
@@ -948,8 +945,8 @@ fn inline_segments(text: &str, base: Style, depth: usize) -> Vec<(String, Style)
                 continue;
             }
         }
-        if rest.starts_with("**") {
-            if let Some(end) = rest[2..].find("**").map(|pos| pos + 2) {
+        if let Some(stripped) = rest.strip_prefix("**") {
+            if let Some(end) = stripped.find("**").map(|pos| pos + 2) {
                 if end > 2 {
                     flush(&mut out, &mut plain, base);
                     out.extend(inline_segments(
@@ -972,8 +969,8 @@ fn inline_segments(text: &str, base: Style, depth: usize) -> Vec<(String, Style)
                 }
             }
         }
-        if rest.starts_with('_') {
-            if let Some(end) = rest[1..].find('_').map(|pos| pos + 1) {
+        if let Some(stripped) = rest.strip_prefix('_') {
+            if let Some(end) = stripped.find('_').map(|pos| pos + 1) {
                 let inner = &rest[1..end];
                 let after = rest[end + 1..].chars().next();
                 let word_boundary = after.map(|c| !c.is_alphanumeric()).unwrap_or(true);
@@ -1123,11 +1120,14 @@ fn span_width(spans: &[Span<'static>]) -> usize {
 
 // ── Cache ───────────────────────────────────────────────────────────────────
 
+/// Klucz pamięci: (tekst, szerokość, głębokość listy) → gotowe linie.
+type CacheMap = HashMap<(u64, usize, usize), Rc<Vec<Line>>>;
+
 /// Pamięć ostatnio wyrenderowanych bloków: klucz to (tekst, szerokość).
 /// Streaming dopisuje tekst do ostatniego bloku, więc zmienia się tylko jeden
 /// klucz — pozostałe bloki są brane z pamięci, bez ponownego parsowania.
 pub struct Cache {
-    map: RefCell<HashMap<(u64, usize, usize), Rc<Vec<Line>>>>,
+    map: RefCell<CacheMap>,
     /// Ile razy renderer naprawdę parsował tekst (testy i diagnoza kosztu).
     parses: Cell<usize>,
     hits: Cell<usize>,

@@ -21,6 +21,9 @@ pub enum Channel {
     Content,
 }
 
+/// Odbiorca przyrostów strumienia: `(kanał, nowy fragment tekstu)`.
+pub type DeltaSink<'a> = &'a mut dyn FnMut(Channel, &str);
+
 /// Jeden przyrost strumienia: krok pętli (do dopasowania bloku w TUI),
 /// kanał i nowy fragment tekstu (już zdekodowany, bez `data:`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,7 +227,7 @@ impl Brain {
         task: &str,
         prefix: &str,
         turns: &[Turn],
-        on_delta: Option<&mut dyn FnMut(Channel, &str)>,
+        on_delta: Option<DeltaSink<'_>>,
     ) -> Result<Decision, String> {
         match self {
             Brain::Mock(m) => Ok(m.next()),
@@ -294,7 +297,7 @@ impl Brain {
 impl MockBrain {
     pub fn new(task: &str, note: String) -> MockBrain {
         let mut script = Vec::new();
-        for raw in task.split(|c| c == '\n' || c == ';') {
+        for raw in task.split(['\n', ';']) {
             let piece = raw.trim();
             if piece.is_empty() {
                 continue;
@@ -328,13 +331,11 @@ impl MockBrain {
                         });
                     }
                 }
-                "notify" | "powiadom" => {
-                    if !rest.is_empty() {
-                        script.push(Action::Tool {
-                            name: "notify.send".to_string(),
-                            args: json!({ "message": rest }),
-                        });
-                    }
+                "notify" | "powiadom" if !rest.is_empty() => {
+                    script.push(Action::Tool {
+                        name: "notify.send".to_string(),
+                        args: json!({ "message": rest }),
+                    });
                 }
                 _ => {}
             }
@@ -368,13 +369,12 @@ impl MockBrain {
     }
 }
 
-fn take_action(script: &mut Vec<Action>, idx: usize) -> Action {
+fn take_action(script: &mut [Action], idx: usize) -> Action {
     // Wyciągamy akcję bez kopiowania enumów z wnętrza wektora.
     let placeholder = Action::Finish {
         summary: String::new(),
     };
-    let action = std::mem::replace(&mut script[idx], placeholder);
-    action
+    std::mem::replace(&mut script[idx], placeholder)
 }
 
 // ── Sesja bramki OC-Go ──────────────────────────────────────────────────────
@@ -562,7 +562,7 @@ impl RemoteBrain {
         task: &str,
         prefix: &str,
         turns: &[Turn],
-        on_delta: Option<&mut dyn FnMut(Channel, &str)>,
+        on_delta: Option<DeltaSink<'_>>,
     ) -> Result<Decision, String> {
         // Transport zdalny: `curl -N` + parsowanie SSE. Gdy strumień padnie
         // (rozłączenie, urwany chunk), jedna próba ponowna **bez** strumienia;
@@ -1781,7 +1781,7 @@ mod tests {
             let mut callback = |channel: Channel, text: &str| {
                 seen.push((channel, text.to_string()));
             };
-            let mut on: Option<&mut dyn FnMut(Channel, &str)> = Some(&mut callback);
+            let mut on: Option<DeltaSink<'_>> = Some(&mut callback);
             for line in lines {
                 sse.feed(line, kind, &mut on);
             }
@@ -1826,7 +1826,7 @@ mod tests {
     fn sse_without_callback_still_returns_the_whole_answer() {
         let mut sse = Sse::default();
         {
-            let mut on: Option<&mut dyn FnMut(Channel, &str)> = None;
+            let mut on: Option<DeltaSink<'_>> = None;
             sse.feed(
                 "data: {\"choices\":[{\"delta\":{\"reasoning\":\"myśl\"}}]}",
                 RemoteKind::OpenAi,

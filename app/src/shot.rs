@@ -287,8 +287,8 @@ fn hline(g: &mut [u8; 16], y: usize, from: usize, to: usize) {
 }
 
 fn vline(g: &mut [u8; 16], x0: usize, x1: usize, from: usize, to: usize) {
-    for y in from..=to {
-        g[y] |= (1 << x0) | (1 << x1);
+    for row in &mut g[from..=to] {
+        *row |= (1 << x0) | (1 << x1);
     }
 }
 
@@ -366,11 +366,11 @@ fn custom_glyph(ch: char) -> Option<[u8; 8]> {
         '\u{2759}' => Some([0x3c; 8]), // ❙ gruby akcent
         '\u{276F}' => {
             let mut g = [0u8; 8];
-            for y in 0..8usize {
+            for (y, row) in g.iter_mut().enumerate() {
                 let d = if y < 4 { y } else { 7 - y };
                 let x = 1 + d;
-                g[y] |= 1 << x;
-                g[y] |= 1 << (x + 1);
+                *row |= 1 << x;
+                *row |= 1 << (x + 1);
             }
             Some(g)
         }
@@ -401,11 +401,11 @@ fn custom_glyph(ch: char) -> Option<[u8; 8]> {
         }
         '\u{25C6}' => {
             let mut g = [0u8; 8];
-            for y in 0..8usize {
+            for (y, row) in g.iter_mut().enumerate() {
                 let d = if y < 4 { y } else { 7 - y };
                 let (from, to) = (3usize.saturating_sub(d), 4 + d);
                 for x in from..=to {
-                    g[y] |= 1 << x;
+                    *row |= 1 << x;
                 }
             }
             Some(g)
@@ -457,8 +457,8 @@ fn custom_glyph(ch: char) -> Option<[u8; 8]> {
 /// Strzałka 8×8: trzon w kolumnach 3–4, grot u góry (`up`) albo u dołu.
 fn arrow(up: bool) -> [u8; 8] {
     let mut g = [0u8; 8];
-    for y in 2..8 {
-        g[y] |= 0b0001_1000;
+    for row in g.iter_mut().skip(2) {
+        *row |= 0b0001_1000;
     }
     let head = [0x18u8, 0x3c, 0x7e];
     for (i, bits) in head.iter().enumerate() {

@@ -164,7 +164,7 @@ impl WorkspaceLock {
             {
                 Ok(mut f) => {
                     use std::io::Write;
-                    let _ = write!(f, "{}\n", std::process::id());
+                    let _ = writeln!(f, "{}", std::process::id());
                     return Ok(WorkspaceLock { path, ours: true });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -425,7 +425,7 @@ pub fn run(task: &str, cfg: &Config) -> Report {
         let mut on_delta = |channel: crate::provider::Channel, text: &str| {
             crate::provider::publish_delta(step_no, channel, text);
         };
-        let progress: Option<&mut dyn FnMut(crate::provider::Channel, &str)> =
+        let progress: Option<crate::provider::DeltaSink<'_>> =
             if crate::provider::delta_sink_active() {
                 Some(&mut on_delta)
             } else {
@@ -980,9 +980,9 @@ mod tests {
         dir
     }
 
-    fn config(workspace: &PathBuf, resume: bool) -> Config {
+    fn config(workspace: &Path, resume: bool) -> Config {
         Config {
-            workspace: workspace.clone(),
+            workspace: workspace.to_path_buf(),
             max_steps: 8,
             allowlist: tools::NAMES.iter().map(|n| n.to_string()).collect(),
             provider: Some("mock".to_string()),
@@ -1491,7 +1491,7 @@ mod tests {
                 seen.push(request.clone());
                 // `n`: odmowa. Jedna prośba wystarcza — dalej mock kończy.
                 handle.answer(false);
-                if seen.len() >= 1 {
+                if !seen.is_empty() {
                     break;
                 }
             }

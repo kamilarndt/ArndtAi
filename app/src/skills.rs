@@ -290,11 +290,7 @@ pub fn parse_document(text: &str, dir_name: &str) -> Parsed {
         match key.trim().to_ascii_lowercase().as_str() {
             "name" => name = value,
             "description" => description = value,
-            "when" => {
-                if !value.is_empty() {
-                    when = Some(value);
-                }
-            }
+            "when" if !value.is_empty() => when = Some(value),
             // Inne pola YAML nie są błędem — po prostu ich nie znamy.
             _ => {}
         }

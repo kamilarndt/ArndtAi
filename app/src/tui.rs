@@ -879,7 +879,7 @@ impl App {
             workspace: opts.workspace,
             provider: opts.provider,
             max_steps: opts.max_steps,
-            memory: settings.memory.clone(),
+            memory: settings.memory,
             mcp: opts.mcp,
             model,
             mode: settings.approval.as_str().to_string(),
@@ -1023,7 +1023,7 @@ impl App {
             provider: self.provider.clone(),
             quiet: true,
             mcp: self.mcp,
-            memory: self.memory.clone(),
+            memory: self.memory,
             // Otwarta sesja = to samo `session_id` i ten sam plik transkryptu.
             resume: self.session.is_some(),
             // Wybór z `/model` (albo `.agent/config`) idzie do providera;
@@ -1495,15 +1495,17 @@ impl App {
     /// zmienia blok w miejscu, nie dopisuje drugiego).
     fn finish_call(&mut self, step: u64, tool: &str) -> Option<ToolSlot> {
         for (slot, entry) in self.entries.iter_mut().enumerate().rev() {
-            if entry.kind == Kind::Call && entry.running {
-                if entry.step == step && (entry.tool == tool || tool.is_empty()) {
-                    entry.running = false;
-                    return Some(ToolSlot {
-                        slot,
-                        subject: entry.subject.clone(),
-                        content: entry.content.clone(),
-                    });
-                }
+            if entry.kind == Kind::Call
+                && entry.running
+                && entry.step == step
+                && (entry.tool == tool || tool.is_empty())
+            {
+                entry.running = false;
+                return Some(ToolSlot {
+                    slot,
+                    subject: entry.subject.clone(),
+                    content: entry.content.clone(),
+                });
             }
         }
         None
@@ -1796,7 +1798,7 @@ impl App {
             return;
         }
         self.settings.cycle(selected, dir);
-        self.memory = self.settings.memory.clone();
+        self.memory = self.settings.memory;
         self.mode = self.settings.approval.as_str().to_string();
         self.apply_mouse();
         if let Err(e) = self.settings.save(&self.workspace) {
@@ -3153,11 +3155,9 @@ impl App {
             }
             let thumb_h = ((view * view) / rows.len()).max(1) as u16;
             let span = (area.height - thumb_h) as usize;
-            let pos = if max_start == 0 {
-                0
-            } else {
-                (start * span / max_start).min(span) as u16
-            };
+            let pos = (start * span)
+                .checked_div(max_start)
+                .map_or(0, |p| p.min(span)) as u16;
             for y in 0..thumb_h {
                 if let Some(cell) = buf.cell_mut((x, area.y + pos + y)) {
                     cell.set_char(' ');
@@ -3855,7 +3855,7 @@ impl App {
             }
             let y = area.y + top.saturating_sub(offset);
             // Wiersz może być przycięty od góry, gdy okno wypadło w środku.
-            let visible_top = if top < offset { offset - top } else { 0 };
+            let visible_top = offset.saturating_sub(top);
             let visible_h = height
                 .saturating_sub(visible_top)
                 .min(area.y + area.height - y);
@@ -6889,7 +6889,7 @@ mod tests {
                     panes.list.width
                 );
                 assert!(
-                    panes.peek.x >= panes.list.x + panes.list.width + 1,
+                    panes.peek.x > panes.list.x + panes.list.width,
                     "{cols} kolumn: panel nachodzi na liste"
                 );
                 assert!(

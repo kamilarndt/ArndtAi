@@ -224,7 +224,7 @@ impl Settings {
                 }
             }
             2 => {
-                self.memory = match (self.memory.clone(), next) {
+                self.memory = match (self.memory, next) {
                     (MemoryLevel::Lite, true) => MemoryLevel::Pro,
                     (MemoryLevel::Lite, false) => MemoryLevel::Ultra,
                     (MemoryLevel::Pro, true) => MemoryLevel::Ultra,

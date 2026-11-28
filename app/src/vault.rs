@@ -13,10 +13,11 @@ fn slugify(title: &str) -> String {
         let lower = ch.to_lowercase().next().unwrap_or(ch);
         if lower.is_ascii_alphanumeric() {
             out.push(lower);
-        } else if lower == ' ' || lower == '-' || lower == '_' {
-            if !out.ends_with('-') && !out.is_empty() {
-                out.push('-');
-            }
+        } else if (lower == ' ' || lower == '-' || lower == '_')
+            && !out.ends_with('-')
+            && !out.is_empty()
+        {
+            out.push('-');
         }
     }
     let trimmed = out.trim_matches('-').to_string();

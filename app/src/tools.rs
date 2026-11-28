@@ -432,10 +432,7 @@ fn atomic_write(root: &Path, full: &Path, content: &str) -> Result<(), (String, 
         }
         let mut file = opts.open(&tmp)?;
         if !file.metadata()?.file_type().is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "cel zapisu nie jest zwyklym plikiem",
-            ));
+            return Err(std::io::Error::other("cel zapisu nie jest zwyklym plikiem"));
         }
         file.write_all(content.as_bytes())?;
         let _ = file.sync_all();
@@ -462,7 +459,7 @@ fn atomic_write(root: &Path, full: &Path, content: &str) -> Result<(), (String, 
 }
 
 /// Wspolne wejscie `fs.write` i `fs.append`: `content` z limitami kontraktu.
-fn content_arg<'a>(args: &'a Value) -> Result<&'a str, ToolResult> {
+fn content_arg(args: &Value) -> Result<&str, ToolResult> {
     let content = match args.get("content").and_then(|v| v.as_str()) {
         Some(c) => c,
         None => {
@@ -698,10 +695,7 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
                 }
                 let mut file = opts.open(&target)?;
                 if !file.metadata()?.file_type().is_file() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        "cel dopisu nie jest zwyklym plikiem",
-                    ));
+                    return Err(std::io::Error::other("cel dopisu nie jest zwyklym plikiem"));
                 }
                 file.write_all(content.as_bytes())?;
                 let _ = file.sync_all();

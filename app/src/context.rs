@@ -212,13 +212,10 @@ fn publish(line: &str) {
     let Some(tx) = slot.as_ref() else {
         return;
     };
-    match serde_json::from_str::<Value>(line) {
-        Ok(value) => {
-            if tx.send(value).is_err() {
-                *slot = None;
-            }
+    if let Ok(value) = serde_json::from_str::<Value>(line) {
+        if tx.send(value).is_err() {
+            *slot = None;
         }
-        Err(_) => {}
     }
 }
 
@@ -313,6 +310,22 @@ impl Session {
     }
 }
 
+/// Lista transkryptów w workspace, od najstarszego.
+pub fn sessions(workspace: &Path) -> Vec<PathBuf> {
+    let dir = workspace.join(".agent").join("sessions");
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,20 +352,4 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
-}
-
-/// Lista transkryptów w workspace, od najstarszego.
-pub fn sessions(workspace: &Path) -> Vec<PathBuf> {
-    let dir = workspace.join(".agent").join("sessions");
-    let mut out = Vec::new();
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("jsonl") {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    out
 }

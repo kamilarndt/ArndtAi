@@ -195,12 +195,12 @@ a brak regresji pilnuje bramka G37.
 | `app/src/vault.rs` | 114 | second brain, `index.md` |
 | `app/src/clipboard.rs` | 108 | OSC 52 |
 
-Razem **26 plików**, 25 221 linii. Web (`app/web/`) i skrypty (`scripts/`) są
+Razem **26 plików**, 26 567 linii. Web (`app/web/`) i skrypty (`scripts/`) są
 poza tą sumą.
 
 ## 11. Testy i bramka
 
-- `cargo test` = **286 testów jednostkowych** (w modułach) + **36 integracyjnych**
+- `cargo test` = **305 testów jednostkowych** (w modułach) + **38 integracyjnych**
   (`app/tests/cli.rs`), zmierzone 2026-11-28.
 - `cargo run -- demo` = **47/47 sprawdzeń** end-to-end na realnych artefaktach
   (pętla, scope, allowlista, MCP, kontrakt, dryf, pamięć, tick, eval).

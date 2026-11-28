@@ -6,13 +6,14 @@ Rdzeń (M0 + Faza B), TUI bez runtime'u Groka (rundy 14–18), testy na żywo
 i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
 + Rust trust core w osobnym procesie MCP; stary binarny rdzeń zostaje domyślny
 do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
-T1 (walidacja schematów MCP), T9 (dokumenty + bramka) i T9b (fmt/clippy);
-zostają T3, T5–T8.
+T1 (walidacja schematów MCP), T3 (effect_class/unknown), T5 (pamięć),
+T6 (companion), T7 (profile), T9 (dokumenty + bramka) i T9b (fmt/clippy);
+zostaje T8 (TUI jako klient hosta).
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
-- **Pomiar kodu:** 286 testów unit + 36 integration, demo 47/47, 26 plików
-  `app/src/*.rs` (25 221 linii), 6 narzędzi w `tools::NAMES`.
+- **Pomiar kodu:** 305 testów unit + 38 integration, demo 47/47, 26 plików
+  `app/src/*.rs` (26 567 linii), 6 narzędzi w `tools::NAMES`.
 - **ADR-006 przyjęty** (Python host + Rust trust core; zastępuje decyzję
   „rdzeń zostaje w Rust" z ADR-004). Research: `docs/research/2026-11-27/`
   (5 raportów + synteza). Spec i kolejność: `docs/specs/2026-11-27-python-host-trust-core.md`.
@@ -24,7 +25,7 @@ zostają T3, T5–T8.
   powrót starych fraz i liczb (7 plików). `make lint` (fmt + clippy) jest
   zielony, a `make verify-full` przechodzi lokalnie i w CI.
 - **Praca rozpisana:** GitHub issues #1–#11 odpowiadają ticketom T0–T9;
-  T0/T1/T2/T4/T9/T9b zamknięte, otwarte T3, T5–T8.
+  T0–T7 oraz T9/T9b zamknięte; otwarte T8 (#10) i ticket domykający `#core`.
 - **T2 walking skeleton (2026-11-28):** `host/` w Pythonie (stdlib): klient MCP,
   SQLite `proposed/done/abandoned`, `unknown` po efekcie zamiast `failed`,
   strażnik `complete` (`AND status='proposed'`), SIGKILL bez duplikatu.
@@ -36,7 +37,7 @@ zostają T3, T5–T8.
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **286 unit + 36 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **305 unit + 38 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 6: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
@@ -62,9 +63,9 @@ zostają T3, T5–T8.
    `POST /api/run`, `POST /api/stop`) są w środku.
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
-3. Python host (ADR-006 Accepted): T0/T1/T2/T4/T9/T9b zamknięte, T3/T5–T8
-   przed nami (issues #1–#11); G34/G39/G41/G42 dowiedzione, reszta bramek
-   po implementacji.
+3. Python host (ADR-006 Accepted): T0–T7 i T9 zamknięte; przed nami T8 (TUI
+   jako klient hosta) i domknięcie `#core` (`--stateless` w hoście).
+   Dowiedzione: G34, G39, G41–G46.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

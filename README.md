@@ -91,7 +91,7 @@ Kod jest w `app/`, bo projekt jest prowadzony przez Craft Anything w trybie
 ```sh
 cd app
 cargo build
-cargo test                              # 286 unit + 36 integration
+cargo test                              # 305 unit + 38 integration
 cargo run -- demo                       # 47 sprawdzen na realnych artefaktach
 cargo run -- -w /tmp/ws "write a.txt :: tresc; read a.txt"
 cargo run -- -w /tmp/ws "notify gotowe"

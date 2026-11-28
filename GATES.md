@@ -639,3 +639,39 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   NOTE: live pokrył natywne `tool_calls`; fallback JSON ma tylko dowód
   testowy. `cost=0` wynika z allowance Go — `list_cost` to wartość
   katalogowa, nie obciążenie. Streaming i inni providerzy poza zakresem.
+
+- [x] G49: strumien eventow v3 i zadania ze stdin (T8a, #10)
+  CHECK: cd host && python3 -m unittest discover -s tests
+  EXPECT: 180 testow OK (skipped=1; w tym 8 nowych `test_events.py`;
+          reszta bez zmian jak G48: e2e 3, crash 2, gates 24, mcp 12,
+          profiles 22, memory 24, persona 33, provider 51, live 1 skipped);
+          `--json-events` pisze na stdout wylacznie JSONL `{at,kind,data}`,
+          a logi na stderr; kolejnosc `task` → `gate`(RECEIVED/PLANNING/
+          EXECUTING/OBSERVE/STOP_CHECK)/`thought`/`tool_call`/`tool_result`
+          → `summary`; `--stdin-tasks` wykonuje dwa zadania i wysyla pierwsze
+          `summary` przed EOF; `tool_result_unknown` przy bledzie transportu
+          append; blad providera i 401 daja `error` + `summary`; klucz nigdy
+          w stdout/stderr/transkrypcie; kazdy test ma deadline
+          CWD: .
+  EVIDENCE: 2026-11-28 — `host/ardntai_py/events.py`: `EventStream` pisze
+  jedna linie `{"at": <u64>, "kind": ..., "data": {...}}` (czas z
+  `store.now_ts`), kazdy event przez `provider.redact_obj` z kluczem
+  providera; `summary` normalizuje `FAILED`/`FAILED_STORE` do
+  `FAILED_ERROR` kontraktu, a surowy status niesie dodatkowe `host_status`
+  (pola kontraktu bez zmian, v3 czyta sie jak dotad). `loop.py`: opcjonalny
+  `events=` w `run_task`/`_run_agent`/`StepRunner` (domyslnie `None`, wiec
+  172 wczesniejsze testy dzialaja bez zmian) emituje `task`, bramki
+  RECEIVED/PLANNING/EXECUTING/OBSERVE/STOP_CHECK, `thought` (w mocku
+  `plan: <tool>`), `tool_call`/`tool_result` z `effect_class` (1:1 z Rust),
+  `tool_result_cached` przy replayu, `tool_result_unknown`
+  (`crash_before_result` / `effect_may_have_happened` z komunikatem
+  „nie powtarzaj”), `denied` i `error`; transkrypt JSONL zostaje bez zmian.
+  `cli.py`: `--json-events`, `--stdin-tasks`, `--once`; w trybie eventow
+  stdout jest zarezerwowany na JSON (logi, `--json` i `--show-context`
+  rozdzielone), stdin czytany leniwie (zadanie startuje po swojej linii),
+  `summary` po kazdym zadaniu, exit code = ostatni niezerowy. `README.md`
+  opisuje format i podlaczenie TUI/web; `app/` nietkniete, zero nowych
+  zaleznosci (stdlib). `make verify-full` zielone.
+  NOTE: eventy `tool_result_unknown` dla sciezki `store.complete` nie maja
+  testu CLI (wymagalby awarii SQLite po efekcie); pokryta jest sciezka
+  transportu. TUI jako konsument i rysowanie eventow to T8.

@@ -46,23 +46,26 @@ pochodzi z `docs/STATUS.md` z 14 listopada i jest tylko tak świeży, jak data
 obok niego. Blok zostaje jako historia._
 <!-- open-steps:end -->
 
-## 2026-11-27: gdzie jest prawda
+## 2026-11-28: gdzie jest prawda
 
 - **Git istnieje** od 19 listopada: `github.com/kamilarndt/ArndtAi`, publiczne;
   historia zmian i `git blame` są dostępne, więc „brak pomiaru bez git" już
   nie obowiązuje.
-- **Zmierzony stan kodu:** 265 testów unit + 29 integration, demo 47/47,
-  25 plików `app/src/*.rs` (23 583 linie), 6 narzędzi perimetru. Pełna tabela
+- **Zmierzony stan kodu:** 286 testów unit + 36 integration, demo 47/47,
+  26 plików `app/src/*.rs` (25 221 linii), 6 narzędzi perimetru. Pełna tabela
   LOC jest w `docs/ARCHITECTURE.md` §10.
 - **Kierunek:** ADR-006 (Accepted) — Python host + Rust trust core w osobnym
   procesie MCP. Stary binarny rdzeń zostaje domyślny do parytetu; TUI zostaje
   klientem kontraktu eventów. ADR-004 (język) jest oznaczony jako zastąpiony.
+- **Zamknięte:** T0 (G39 — `unknown` zamiast fałszywego `DONE`), T4 (G34 —
+  Landlock jako granica jądra), T1 (G41 — walidacja schematów MCP), T9
+  (dokumenty + `check_docs.py`) i T9b (`cargo fmt` + `clippy`).
 - **Praca:** spec `docs/specs/2026-11-27-python-host-trust-core.md`, tickety
-  T0–T9, GitHub issues #1–#11.
+  T0–T9, GitHub issues #1–#11; otwarte T2, T3, T5–T8.
 - **Prawda o stanie:** `docs/STATUS.md` (co działa), `docs/ARCHITECTURE.md`
   (jak zbudowane), `GATES.md` (dowody). Ten plik jest mapą, nie źródłem liczb.
 - **Bramka dokumentów:** `scripts/check_docs.py` w `make verify` odrzuca powrót
-  starych fraz i liczb w README, ARCHITECTURE i STATUS.
+  starych fraz i liczb w siedmiu plikach dokumentacji.
 
 ## 2026-11-20: dokończenie agenta
 
@@ -71,5 +74,5 @@ Dodane i dowiedzione (G27-G30): `consolidate` (graf pamięci), `ingest` +
 `improve` (propozycje bez auto-apply). Decyzje: ADR-004 (pluginy poza zakresem),
 ADR-005 (CI lokalne). Doszło: eval gate Pass^k z auto-rollbackiem (G31),
 rozbiórki HyAtlas-Memory i Character Card V2 (`docs/re/`), demo 47 sprawdzeń.
-Bramka: 264 unit + 29 integration (pomiar 2026-11-20; dziś 265 + 29 — patrz
-sekcja „2026-11-27”), `make verify` OK.
+Bramka: 264 unit + 29 integration (pomiar 2026-11-20; dziś 286 + 36 — patrz
+sekcja „2026-11-28”), `make verify` OK.

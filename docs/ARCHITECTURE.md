@@ -1,6 +1,6 @@
 # Architektura — ArndtAi
 
-Opis budowy zmierzony **2026-11-27** (rustc/cargo 1.99.1, Linuks x86_64).
+Opis budowy zmierzony **2026-11-28** (rustc/cargo 1.99.1, Linuks x86_64).
 Plik opisuje **stan faktyczny kodu**, nie plan. Decyzje i odstępstwa:
 `docs/architecture/adr/`, `docs/re/README.md`. Kierunek po ADR-006:
 `docs/architecture/adr/ADR-006-python-host-rust-trust-core.md`.
@@ -74,11 +74,15 @@ blokuje `.agent/run.lock` (pid); drugi przebieg kończy się exit 2 i
 Metody: `initialize`, `notifications/initialized`, `ping`, `tools/list`,
 `tools/call`, `shutdown`. Koperta `tools/call` wymaga `task_id`, `session_id`,
 `step_id`; ten sam `step_id` z innymi argumentami jest odrzucany, a retry zwraca
-zapisany wynik (zero drugiego efektu). Kontrakt: `docs/contracts/mcp.md`.
-ADR-006 zostawia ten serwer jako trust core w osobnym procesie; do czasu
-rozszerzenia protokołu klient Pythona pinuje tryb legacy.
+zapisany wynik (zero drugiego efektu). Kontrakt: `docs/contracts/mcp.md`
+(`CONTRACT_VERSION = "0.2"`). Klient (T1) po `initialize` pobiera `tools/list`
+i trzyma `inputSchema` per narzędzie: brak listy, pusty schemat albo schemat bez
+`type: object` to jawny błąd startu perimetru, a argumenty niezgodne ze schematem
+dostają `SCHEMA_ERROR` **przed** wysłaniem `tools/call`. ADR-006 zostawia ten
+serwer jako trust core w osobnym procesie; do czasu rozszerzenia protokołu
+klient Pythona pinuje tryb legacy.
 
-## 5. Narzędzia i sandbox (`app/src/tools.rs`)
+## 5. Narzędzia i sandbox (`app/src/tools.rs`, `app/src/sandbox.rs`)
 
 Sześć narzędzi (`NAMES`, `tools.rs:18`):
 
@@ -101,6 +105,16 @@ pomija odczyty.
 - `fs.write`: atomowo (`create_new` + `O_NOFOLLOW` + `rename`).
 - `notify.send`: wiersz w `outbox` w transakcji kroku + eksport do
   `.agent/outbox/notifications.log` (eksport, nie źródło).
+
+**Sandbox jądra (T4, `app/src/sandbox.rs`).** Walidacja ścieżek w `tools.rs` to
+higiena wejścia, nie granica bezpieczeństwa. Przed pierwszym wywołaniem
+narzędzia `ardntai mcp` nakłada Landlock na własny proces: workspace jest
+jedynym drzewem read/write, reszta systemu jest poza zasięgiem nawet dla kodu,
+który ominął walidację. Ruleset musi być `FullyEnforced` + `no_new_privs`;
+częściowe wymuszenie to błąd, nie cichy sandbox. Jadro bez Landlocka kończy
+probe kodem 77, a `mcp` odmawia startu zamiast udawać sandbox; workspace `/`,
+`$HOME`, katalogi systemowe i ich poddrzewa są odrzucane kodem 2 przed
+nałożeniem reguły.
 
 ## 6. Kontekst i pamięć (`app/src/context.rs`)
 
@@ -150,50 +164,52 @@ samym procesie. Po ADR-006 TUI zostaje w Rust i **staje się klientem kontraktu
 eventów** hosta Python; przełączenie następuje po parytecie pętli i pamięci,
 a brak regresji pilnuje bramka G37.
 
-## 10. Mapa modułów (pomiar `wc -l`, 2026-11-27)
+## 10. Mapa modułów (pomiar `wc -l`, 2026-11-28)
 
 | plik | linie | odpowiedzialność |
 |---|---:|---|
-| `app/src/main.rs` | 1231 | CLI, komendy, `demo`, `--screenshot` |
-| `app/src/agent.rs` | 1406 | pętla, bramki, wznowienie, delta do TUI |
-| `app/src/provider.rs` | 1945 | mock + Anthropic/OpenAI, SSE, fallback |
-| `app/src/tui.rs` | 7685 | interfejs terminalowy (ratatui) |
-| `app/src/welcome.rs` | 1504 | ekran powitalny i pomoc |
-| `app/src/markdown.rs` | 1174 | render markdownu w TUI |
-| `app/src/tools.rs` | 1222 | 6 narzędzi, sandbox, zapis atomowy |
-| `app/src/store.rs` | 1027 | SQLite, transakcje, outbox, FTS |
-| `app/src/sessions.rs` | 802 | lista i odczyt sesji/transkryptów |
-| `app/src/shot.rs` | 788 | zrzut PNG |
-| `app/src/mcp.rs` | 804 | serwer i klient MCP |
-| `app/src/proactive.rs` | 588 | `tick`, reguły, budżet uwagi |
-| `app/src/models.rs` | 552 | katalog modeli, ceny, limity |
-| `app/src/skills.rs` | 543 | odkrywanie i ładowanie `SKILL.md` |
-| `app/src/settings.rs` | 434 | `.agent/config`, env > plik > domyślna |
-| `app/src/context.rs` | 305 | prefiks, pamięć, sesja/eventy |
-| `app/src/eval.rs` | 301 | Pass^k, holdout, rollback |
-| `app/src/commands.rs` | 233 | komendy TUI |
-| `app/src/improve.rs` | 188 | propozycje reguł z odmów |
-| `app/src/theme.rs` | 171 | paleta `groknight` |
-| `app/src/clock.rs` | 163 | czas, strefy, sformatowane daty |
+| `app/src/main.rs` | 1438 | CLI, komendy, `demo`, `--screenshot` |
+| `app/src/agent.rs` | 1577 | pętla, bramki, wznowienie, delta do TUI |
+| `app/src/provider.rs` | 1948 | mock + Anthropic/OpenAI, SSE, fallback |
+| `app/src/tui.rs` | 7847 | interfejs terminalowy (ratatui) |
+| `app/src/welcome.rs` | 1553 | ekran powitalny i pomoc |
+| `app/src/markdown.rs` | 1185 | render markdownu w TUI |
+| `app/src/tools.rs` | 1249 | 6 narzędzi, walidacja ścieżek, zapis atomowy |
+| `app/src/store.rs` | 1102 | SQLite, transakcje, outbox, FTS |
+| `app/src/sessions.rs` | 830 | lista i odczyt sesji/transkryptów |
+| `app/src/shot.rs` | 799 | zrzut PNG |
+| `app/src/mcp.rs` | 1254 | serwer i klient MCP, walidacja schematów |
+| `app/src/proactive.rs` | 606 | `tick`, reguły, budżet uwagi |
+| `app/src/models.rs` | 562 | katalog modeli, ceny, limity |
+| `app/src/skills.rs` | 556 | odkrywanie i ładowanie `SKILL.md` |
+| `app/src/settings.rs` | 441 | `.agent/config`, env > plik > domyślna |
+| `app/src/context.rs` | 355 | prefiks, pamięć, sesja/eventy |
+| `app/src/eval.rs` | 320 | Pass^k, holdout, rollback |
+| `app/src/sandbox.rs` | 305 | Landlock, granica jądra, probe |
+| `app/src/commands.rs` | 241 | komendy TUI |
+| `app/src/improve.rs` | 195 | propozycje reguł z odmów |
+| `app/src/theme.rs` | 169 | paleta `groknight` |
+| `app/src/clock.rs` | 169 | czas, strefy, sformatowane daty |
 | `app/src/schema.rs` | 152 | walidacja JSON Schema |
-| `app/src/consolidate.rs` | 143 | graf pamięci z faktów/epizodów |
-| `app/src/clipboard.rs` | 112 | OSC 52 |
-| `app/src/vault.rs` | 110 | second brain, `index.md` |
+| `app/src/consolidate.rs` | 146 | graf pamięci z faktów/epizodów |
+| `app/src/vault.rs` | 114 | second brain, `index.md` |
+| `app/src/clipboard.rs` | 108 | OSC 52 |
 
-Razem **25 plików**, 23 583 linii. Web (`app/web/`) i skrypty (`scripts/`) są
+Razem **26 plików**, 25 221 linii. Web (`app/web/`) i skrypty (`scripts/`) są
 poza tą sumą.
 
 ## 11. Testy i bramka
 
-- `cargo test` = **265 testów jednostkowych** (w modułach) + **29 integracyjnych**
-  (`app/tests/cli.rs`), zmierzone 2026-11-27.
+- `cargo test` = **286 testów jednostkowych** (w modułach) + **36 integracyjnych**
+  (`app/tests/cli.rs`), zmierzone 2026-11-28.
 - `cargo run -- demo` = **47/47 sprawdzeń** end-to-end na realnych artefaktach
   (pętla, scope, allowlista, MCP, kontrakt, dryf, pamięć, tick, eval).
 - `make verify` uruchamia 5 checków z `scripts/verify.py` (build, testy, demo,
   security, durability) i porównuje hashe drzewa; dodatkowo `check_docs.py`
-  pilnuje, żeby ten plik, `README.md` i `STATUS.md` nie wróciły do starych liczb.
-- `make lint` = `cargo fmt --check` + `cargo clippy --all-targets -D warnings`.
-  Lokalny toolchain 1.99.1 nie ma tych komponentów, więc `lint` kończy się
-  czytelnym komunikatem; CI instaluje je przez `rustup component add` i woła
-  `make verify-full` (= `verify` + `lint`). `lint` **nie** jest częścią
-  `verify`, żeby pre-commit działał lokalnie bez komponentów.
+  pilnuje 7 plików dokumentacji (README, AGENTS, BIG-PICTURE, ARCHITECTURE,
+  STATUS, mapa docs, parity TUI), żeby nie wróciły do starych liczb.
+- `make lint` = `cargo fmt --check` + `cargo clippy --all-targets -D warnings`;
+  oba są zielone (T9b). `make verify-full` (= `verify` + `lint`) przechodzi
+  lokalnie i jest wywoływany przez CI, które instaluje komponenty przez
+  `dtolnay/rust-toolchain`. `lint` **nie** jest częścią `verify`, żeby
+  pre-commit nie wymagał komponentów; przy ich braku kończy się niezerowo.

@@ -61,8 +61,8 @@ python3 app/web/serve.py --workspace /tmp/ws --port 8766 \
 - Jeden writer bazy: dwa procesy na tym samym workspace to nie jest wspierany
   scenariusz (poza perimetrem MCP, który ma własną bramkę).
 - Bez podpisu binarki i bez auto-update. CI po stronie GitHuba jest aktywne
-  (`.github/workflows/verify.yml`); `make verify-full` jest bramką docelową
-  i do czasu przejścia fmt/clippy może być czerwona.
+  (`.github/workflows/verify.yml`) i woła `make verify-full`; bramka jest
+  zielona (5/5 + lint 0).
 
 Stan szczegółowy: `docs/STATUS.md`; bramki i dowody: `GATES.md`.
 
@@ -91,7 +91,7 @@ Kod jest w `app/`, bo projekt jest prowadzony przez Craft Anything w trybie
 ```sh
 cd app
 cargo build
-cargo test
+cargo test                              # 286 unit + 36 integration
 cargo run -- demo                       # 47 sprawdzen na realnych artefaktach
 cargo run -- -w /tmp/ws "write a.txt :: tresc; read a.txt"
 cargo run -- -w /tmp/ws "notify gotowe"
@@ -168,9 +168,9 @@ wykonaniu krok jest `done` w `.agent/state.db`. Odmowa kończy się wpisem
 ## CI
 
 `make verify` (build, testy, demo, dowody, spójność dokumentów) jest zielone
-lokalnie i w hookach. CI (`.github/workflows/verify.yml`) od T9 woła
-`make verify-full` (= `verify` + `lint`), ale to **bramka docelowa**: dziś może
-być czerwona, dopóki kod nie przejdzie `cargo fmt --check` i `clippy -D warnings`.
-`make lint` przy braku `rustfmt`/`clippy` kończy się **niezerowym kodem**
-i komunikatem `LINT FAIL` — brak narzędzia nie jest „zielonym” wynikiem.
-Repo jest publiczne, więc minuty Actions są darmowe.
+lokalnie i w hookach. `make verify-full` (= `verify` + `lint`) przechodzi
+lokalnie: 5/5 checków i zero błędów `cargo fmt --check` / `clippy -D warnings`.
+CI (`.github/workflows/verify.yml`) instaluje `rustfmt` i `clippy` i woła
+`make verify-full`. `make lint` przy braku `rustfmt`/`clippy` kończy się
+**niezerowym kodem** i komunikatem `LINT FAIL` — brak narzędzia nie jest
+„zielonym” wynikiem. Repo jest publiczne, więc minuty Actions są darmowe.

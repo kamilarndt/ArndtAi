@@ -11,7 +11,7 @@ verify:
 
 # fmt + clippy. Brak komponentu = blad (exit 1), bo nie da sie potwierdzic
 # bramki; dlatego lint NIE jest w `verify` (pre-commit musi dzialac lokalnie
-# bez komponentow). `verify-full` jest bramka docelowa i moze byc czerwona.
+# bez komponentow). Po T9b fmt i clippy sa zielone, wiec `verify-full` przechodzi.
 lint:
 	@set -e; missing=0; \
 	if cargo fmt --version >/dev/null 2>&1; then \
@@ -28,12 +28,12 @@ lint:
 		missing=1; \
 	fi; \
 	if [ $$missing -ne 0 ]; then \
-		echo "  To bramka docelowa, nie zielony wynik: rustup component add rustfmt clippy"; \
+		echo "  To bramka jakosci, nie zielony wynik: rustup component add rustfmt clippy"; \
 		exit 1; \
 	fi
 
-# Bramka docelowa: verify + lint. CI instaluje komponenty i wola wlasnie to;
-# lokalnie moze byc czerwona, gdy brakuje rustfmt/clippy albo kod ma dlug.
+# Bramka: verify + lint. CI instaluje komponenty i wola wlasnie to;
+# lokalnie dziala, gdy rustfmt/clippy sa obecne (po T9b sa).
 verify-full: verify lint
 	@echo "VERIFY-FULL OK"
 

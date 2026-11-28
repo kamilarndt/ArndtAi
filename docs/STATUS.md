@@ -1,35 +1,38 @@
-# Stan projektu — 2026-11-27 (poprzednio 2026-11-19 14:20)
+# Stan projektu — 2026-11-28 (poprzednio 2026-11-27)
 
 ## Jednym zdaniem
 
 Rdzeń (M0 + Faza B), TUI bez runtime'u Groka (rundy 14–18), testy na żywo
 i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
 + Rust trust core w osobnym procesie MCP; stary binarny rdzeń zostaje domyślny
-do parytetu. Najbliższa praca to T0 (ciche błędy starego rdzenia), potem
-T1–T9 według `docs/specs/2026-11-27-python-host-trust-core.md`.
+do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
+T1 (walidacja schematów MCP), T9 (dokumenty + bramka) i T9b (fmt/clippy);
+zostają T2, T3, T5–T8.
 
-## 2026-11-27 — pomiar, decyzja i porządek w dokumentach
+## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
-- **Pomiar kodu:** 265 testów unit + 29 integration, demo 47/47, 25 plików
-  `app/src/*.rs` (23 583 linii), 6 narzędzi w `tools::NAMES`.
+- **Pomiar kodu:** 286 testów unit + 36 integration, demo 47/47, 26 plików
+  `app/src/*.rs` (25 221 linii), 6 narzędzi w `tools::NAMES`.
 - **ADR-006 przyjęty** (Python host + Rust trust core; zastępuje decyzję
   „rdzeń zostaje w Rust" z ADR-004). Research: `docs/research/2026-11-27/`
   (5 raportów + synteza). Spec i kolejność: `docs/specs/2026-11-27-python-host-trust-core.md`.
-- **Praca rozpisana:** GitHub issues #1–#11 odpowiadają ticketom T0–T9
-  (T0 zamknięcie cichych błędów, T1–T9 przebudowa i bramki G32–G37).
+- **Bramki dowiedzione:** G39 (T0 — błąd stanu nie wykonuje efektu, `unknown`
+  zamiast fałszywego `DONE`), G34 (T4 — Landlock jako granica jądra),
+  G41 (T1 — klient MCP waliduje argumenty względem `tools/list`).
 - **Dokumenty przestały kłamać:** `README.md`, ten plik i `ARCHITECTURE.md`
   podają zmierzone liczby; `scripts/check_docs.py` w `make verify` odrzuca
-  powrót starych fraz i liczb (pełna lista w skrypcie). `make lint`
-  (fmt + clippy) jest osobną bramką; CI woła `make verify-full`, który jest
-  **bramką docelową** i do czasu przejścia fmt/clippy może być czerwony.
+  powrót starych fraz i liczb (7 plików). `make lint` (fmt + clippy) jest
+  zielony, a `make verify-full` przechodzi lokalnie i w CI.
+- **Praca rozpisana:** GitHub issues #1–#11 odpowiadają ticketom T0–T9;
+  T0/T1/T4/T9/T9b zamknięte, otwarte T2, T3, T5–T8.
 
 ## Co działa (z dowodem)
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **265 unit + 29 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **286 unit + 36 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
-| idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests` |
+| idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 6: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
 | TUI — ekrany | powitanie, rozmowa, lista sesji, modal sesji, `/model`, `/settings`, `/skills`, wyszukiwanie |
 | TUI — dane | okno kontekstu z `limit.context` modelu; ceny z `cost.text.*`; licznik `skille N` |
@@ -41,8 +44,8 @@ T1–T9 według `docs/specs/2026-11-27-python-host-trust-core.md`.
 | zrzut `--screenshot` | dwa testy w `app/tests/cli.rs` (PNG 960×608, rozmiar `83x38`, brak ścieżki → exit 2) — dodane przez CA w rundzie 19 |
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
-| kontrakty | `mcp.md` v0.2 (dokument; kod nadal `CONTRACT_VERSION = 0.1` — do podniesienia w T1), `events.md` (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G31 z hashami |
+| kontrakty | `mcp.md` v0.2 i `CONTRACT_VERSION = 0.2` (T1), `events.md` v2 (+`repair`, tabele M1) |
+| bramki | `GATES.md` G1–G41 z hashami |
 
 ## Co pozostaje (M1)
 
@@ -53,8 +56,9 @@ T1–T9 według `docs/specs/2026-11-27-python-host-trust-core.md`.
    `POST /api/run`, `POST /api/stop`) są w środku.
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
-3. Python host (ADR-006 Accepted): ticket T0 domyka ciche błędy starego rdzenia,
-   T1–T9 prowadzą przebudowę (issues #1–#11); bramki G32–G37 po implementacji.
+3. Python host (ADR-006 Accepted): T0/T1/T4/T9/T9b zamknięte, T2/T3/T5–T8
+   przed nami (issues #1–#11); G34/G39/G41 już dowiedzione, reszta bramek
+   (G32–G40) po implementacji.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

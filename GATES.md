@@ -247,7 +247,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G30: self-improvement — propozycje bez auto-apply
   CHECK: cd app && cargo test --quiet improve
-  EXPECT: 3 testy zielone; całość 260 + 27
+  EXPECT: 3 testy zielone; całość 286 + 36 (pomiar 2026-11-28)
   CWD: app
   EVIDENCE: 2026-11-20 — `improve::propose` liczy odmowy z transkryptów i
   `trigger_inbox`; ≥3 tej samej odmowy daje propozycję reguły (`when: denied`,
@@ -259,7 +259,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G31: eval gate — Pass^k i auto-rollback reguł
   CHECK: ./app/target/debug/ardntai eval && cd app && cargo test --quiet
-  EXPECT: `eval: 3/3 przypadkow przeszlo (pass^1)`; 264 unit + 29 integration
+  EXPECT: `eval: 3/3 przypadkow przeszlo (pass^1)`; 286 unit + 36 integration (pomiar 2026-11-28)
   CWD: .
   EVIDENCE: 2026-11-20 — `eval::load_cases` czyta `evals/cases/*.json` (task,
   files, expect, status); `eval::run_case` uruchamia każdy przypadek N razy
@@ -275,7 +275,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G34: Landlock w trust core — granica jadra, nie walidacja aplikacji
   CHECK: cd app && cargo test --quiet; target/debug/ardntai sandbox-probe <sciezka> (cwd = workspace)
-  EXPECT: 270 unit + 36 integration, exit 0; probe: plik w workspace = 0,
+  EXPECT: 286 unit + 36 integration, exit 0; probe: plik w workspace = 0,
           /etc/hostname = 3, brak pliku = 4, inny blad IO = 5, symlink poza
           workspace = 3; jadro bez Landlocka = 77; zly workspace (`/`, `$HOME`,
           przodek `$HOME`) = 2 przed nalozeniem reguly
@@ -343,7 +343,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G39: błąd stanu zatrzymuje efekt, a `unknown` nie kłamie `DONE` (T0, #2)
   CHECK: cd app && cargo test --quiet && cargo run --quiet -- demo
-  EXPECT: 271 unit + 29 integration, exit 0; demo 47/47
+  EXPECT: 286 unit + 36 integration, exit 0; demo 47/47 (pomiar 2026-11-28)
   CWD: app
   EVIDENCE: 2026-11-28 — `agent.rs`: błąd `proposed`/`fetch_step`/konflikt `step_id`
   → `FAILED_STORE` bez wywołania narzędzia; błąd `complete` po efekcie →
@@ -358,7 +358,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `make verify` 5/5. Dowód: commit T0 + poprawki review.
 - [x] G41: klient MCP waliduje argumenty względem schematów z `tools/list` (T1, #3)
   CHECK: cd app && cargo test --quiet && cargo run --quiet -- demo
-  EXPECT: 281 unit + 29 integration, exit 0; demo 47/47
+  EXPECT: 286 unit + 36 integration, exit 0; demo 47/47 (pomiar 2026-11-28)
   CWD: app
   EVIDENCE: 2026-11-28 — `McpClient::spawn` po `initialize` pobiera `tools/list`
   i trzyma mapę nazwa→`inputSchema`; brak listy, pusty schemat (walidacja

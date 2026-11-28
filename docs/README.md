@@ -10,7 +10,7 @@ Kolejność czytania: `README.md` (korzeń) → ten plik → `STATUS.md` →
 | `../GATES.md` | bramki akceptacji G1–G41 + komendy i dowody | żywy (dopisywany) |
 | `STATUS.md` | co działa, co zamknięte po audycie, co otwarte | żywy (aktualizuj przy zmianie stanu) |
 | `ARCHITECTURE.md` | moduły, pętla, magazyn, sandbox, provider, web | żywy (opis stanu faktycznego) |
-| `contracts/mcp.md` | koperta wywołań MCP, kody błędów, timeouty | **zamrożony 0.2** (kod: `CONTRACT_VERSION = 0.1` — do podniesienia w T1) |
+| `contracts/mcp.md` | koperta wywołań MCP, kody błędów, timeouty | **zamrożony v0.2** (kod: `CONTRACT_VERSION = 0.2`) |
 | `contracts/events.md` | typy eventów JSONL i tabele SQLite | **zamrożony v2** |
 | `specs/2026-11-27-python-host-trust-core.md` | migracja do Python host + Rust trust core (T0–T9, G32–G37) | plan |
 | `research/2026-11-27/` | pięć raportów + synteza decyzji językowej | materiał źródłowy |

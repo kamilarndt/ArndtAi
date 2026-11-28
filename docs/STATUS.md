@@ -8,7 +8,8 @@ i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
 do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
 T1 (walidacja schematów MCP), T3 (effect_class/unknown), T5 (pamięć),
 T6 (companion), T7 (profile), T9 (dokumenty + bramka), T9b (fmt/clippy)
-i T3b (`--stateless`, koniec `#core`); zostaje T8 (TUI jako klient hosta).
+T3b (`--stateless`, koniec `#core`) i T10 (provider + realna pętla); zostaje T8
+(TUI jako klient hosta).
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
@@ -62,7 +63,7 @@ i T3b (`--stateless`, koniec `#core`); zostaje T8 (TUI jako klient hosta).
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
 | kontrakty | `mcp.md` v0.3 i `CONTRACT_VERSION = "0.3"` (T3), `events.md` v2 (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G47 z hashami |
+| bramki | `GATES.md` G1–G48 z hashami |
 
 ## Co pozostaje (M1)
 

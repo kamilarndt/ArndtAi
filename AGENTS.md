@@ -28,7 +28,7 @@ docs/                 # dokumenty zamrożone i opisowe
 scripts/verify.py     # dowody do checks (exit code, hash wyjścia, hash drzewa)
 scripts/check_docs.py # bramka: stare liczby/frazy nie wracają do dokumentów
 audyty/               # raport audytu 2026-11-13 + paczka zip
-GATES.md              # bramki G1-G47 z dowodami
+GATES.md              # bramki G1-G48 z dowodami
 ```
 
 Kod jest w `app/`, bo projekt prowadzi Craft Anything w trybie „start-from":

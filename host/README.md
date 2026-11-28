@@ -117,6 +117,13 @@ przykładów z repo (`profiles/`); `--profile-file` bierze jawną ścieżkę.
 Przykłady w `profiles/`: `research` (`fs.read`, `skill.load`), `writer`
 (`fs.read`, `fs.write`, `fs.append`), `ops` (`notify.send`, `fs.read`,
 `memory.ingest`). Profil nie zastępuje allowlisty: obie bramki muszą przejść.
+Nazwa profilu to jeden segment (`^[A-Za-z0-9_.-]+$`, bez `/` i `..`), a ścieżka
+po `.resolve()` musi zostać w katalogu profili — traversal i ucieczka
+symlinkiem kończą się `FAILED profile` (exit 2).
+
+`policies` jest w v1 **walidowane, ale nie egzekwowane**: klucze muszą być
+znanymi narzędziami, wartości `allow|deny`, lecz realną bramką pozostaje
+`tools`. Pole zostaje jako miejsce na reguły w kolejnych wersjach.
 
 ## Pamięć (T5)
 
@@ -136,7 +143,9 @@ priorytet. FTS5 przeszukuje `.agent/transcripts/*.jsonl` na poziomie
 
 Fakt ma `source_session`, `date` i `confidence`. Ten sam `key` to jeden fakt:
 nowsza data zastępuje starszą, równa data z wyższą pewnością wygrywa,
-identyczny tekst nie tworzy duplikatu.
+identyczny tekst nie tworzy duplikatu. Supersede zostawia **tylko najnowszą
+wersję** faktu; historia wersji dojdzie w T6. Pliki pamięci i transkrypty
+nie-UTF8 są pomijane (puste sekcje), nie wywracają zadania.
 
 ```sh
 python3 host/run.py -w /tmp/ws --show-context "zbierz notatki"

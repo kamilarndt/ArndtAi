@@ -8,14 +8,15 @@ Profil to plik JSON::
       "memory": "pro",
       "skills": ["research"],
       "persona": "Researcher: czyta, nie zmienia plikow.",
-      "policies": {"write": "deny"}
+      "policies": {"fs.write": "deny"}
     }
 
 Pola `name` i `tools` sa wymagane; `memory` domyslnie `lite`, `skills` domyslnie
 puste, `persona` pusta, `policies` pusty obiekt. Walidacja jest fail-closed:
-nieznane narzedzie, zly poziom pamieci, zly typ pola albo zepsuty JSON to
-`ProfileError` z czytelnym komunikatem — nigdy wyjatek Pythona ani cichy profil
-bez ograniczen.
+nieznane narzedzie, zly poziom pamieci, zly typ pola, nieznany klucz/wartosc
+`policies` albo zepsuty JSON to `ProfileError` z czytelnym komunikatem — nigdy
+wyjatek Pythona ani cichy profil bez ograniczen. `policies` jest w v1 tylko
+walidowane: realna bramka narzedzi to `tools` (patrz `loop.run_task`).
 
 Profil jest bramka **przed** `tools/call` (patrz `loop.run_task`). Narzedzie
 spoza `tools` daje `DENIED` i zero wywolania; brak profilu zostawia zachowanie
@@ -25,6 +26,7 @@ sprzed T7 (wszystko, co jest w `tools/list`).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -41,6 +43,11 @@ KNOWN_TOOLS = (
 )
 
 MEMORY_LEVELS = ("lite", "pro", "ultra")
+
+POLICY_VALUES = ("allow", "deny")
+
+#: Nazwa profilu to jeden segment pliku — bez separatorow i `..`.
+NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 PROFILE_KEYS = {"name", "tools", "memory", "skills", "persona", "policies"}
 
@@ -149,6 +156,19 @@ def parse_profile(raw, *, path: Path | None = None, label: str = "profil") -> Pr
         isinstance(policies, dict),
         "{}: pole 'policies' musi byc obiektem".format(label),
     )
+    for key, value in policies.items():
+        _require(
+            isinstance(key, str) and key in KNOWN_TOOLS,
+            "{}: 'policies' nieznane narzedzie {!r} (znane: {})".format(
+                label, key, ", ".join(KNOWN_TOOLS)
+            ),
+        )
+        _require(
+            value in POLICY_VALUES,
+            "{}: 'policies[{}]' musi byc 'allow' albo 'deny', nie {!r}".format(
+                label, key, value
+            ),
+        )
 
     return Profile(
         name=name,
@@ -167,7 +187,7 @@ def load_profile(path: Path | str) -> Profile:
     label = "profil {}".format(path)
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ProfileError("{}: nie mozna odczytac: {}".format(label, exc)) from exc
     try:
         raw = json.loads(text)
@@ -176,21 +196,52 @@ def load_profile(path: Path | str) -> Profile:
     return parse_profile(raw, path=path, label=label)
 
 
+def validate_profile_name(name: str) -> str:
+    """Nazwa profilu to jeden bezpieczny segment pliku (bez `/` i `..`)."""
+    _require(
+        isinstance(name, str) and name.strip() != "",
+        "nazwa profilu musi byc niepusta",
+    )
+    name = name.strip()
+    _require(
+        NAME_RE.match(name) is not None and ".." not in name,
+        "nazwa profilu {!r} moze zawierac tylko litery, cyfry, '_', '.' i '-'"
+        " (bez '/', '\\' i '..')".format(name),
+    )
+    return name
+
+
+def _contained_file(candidate: Path, root: Path, name: str) -> Path | None:
+    """Plik po `.resolve()` musi zostac w `root` — symlink nie ucieknie."""
+    resolved = candidate.resolve()
+    root = root.resolve()
+    _require(
+        resolved.is_relative_to(root),
+        "profil {!r}: sciezka {} wychodzi poza {}".format(name, resolved, root),
+    )
+    return resolved if resolved.is_file() else None
+
+
 def resolve_profile_path(name: str, workspace: Path | str) -> Path:
-    """`profiles/<nazwa>.json` w workspace, potem przyklady z repo."""
+    """`profiles/<nazwa>.json` w workspace, potem przyklady z repo.
+
+    Nazwa jest walidowana jako jeden segment, a zlozona sciezka po
+    `.resolve()` musi zostac w katalogu profili — inaczej `ProfileError`.
+    """
+    name = validate_profile_name(name)
     filename = name + ".json"
-    candidates = [Path(workspace) / "profiles" / filename, REPO_PROFILES / filename]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
+    roots = [Path(workspace) / "profiles", REPO_PROFILES]
+    checked: list[str] = []
+    for root in roots:
+        candidate = root / filename
+        checked.append(str(candidate))
+        found = _contained_file(candidate, root, name)
+        if found is not None:
+            return found
     raise ProfileError(
-        "profil {!r}: brak pliku (szukalem: {})".format(
-            name, ", ".join(str(path) for path in candidates)
-        )
+        "profil {!r}: brak pliku (szukalem: {})".format(name, ", ".join(checked))
     )
 
 
 def load_profile_by_name(name: str, workspace: Path | str) -> Profile:
-    if not isinstance(name, str) or name.strip() == "":
-        raise ProfileError("nazwa profilu musi byc niepusta")
-    return load_profile(resolve_profile_path(name.strip(), workspace))
+    return load_profile(resolve_profile_path(name, workspace))

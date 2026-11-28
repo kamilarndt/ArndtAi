@@ -5,7 +5,8 @@
   "skills": ["research"],
   "persona": "Researcher: czyta zrodla, sklada notatki i cytuje. Nie zmienia plikow ani nie wysyla powiadomien.",
   "policies": {
-    "write": "deny",
-    "notify": "deny"
+    "fs.write": "deny",
+    "fs.append": "deny",
+    "notify.send": "deny"
   }
 }

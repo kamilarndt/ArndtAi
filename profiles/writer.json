@@ -5,6 +5,6 @@
   "skills": ["edit-article"],
   "persona": "Writer: poprawia i dopisuje tekst w workspace. Nie wysyla powiadomien.",
   "policies": {
-    "notify": "deny"
+    "notify.send": "deny"
   }
 }

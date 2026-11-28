@@ -169,6 +169,15 @@ class ContextTest(WorkspaceCase):
         with self.assertRaises(mem.MemoryError):
             mem.context_sections("x", self.ws, level="max")
 
+    def test_non_utf8_memory_files_are_skipped_not_fatal(self) -> None:
+        (self.ws / "profile.md").write_bytes(b"\xff\xfe profil")
+        (self.ws / "memory").mkdir()
+        (self.ws / "memory" / "project.md").write_bytes(b"\xff projekt")
+        self.assertEqual(
+            mem.context_sections("x", self.ws, level="lite"), []
+        )
+        self.assertIsNone(mem.profile_text(self.ws))
+
 
 class FtsTest(WorkspaceCase):
     def setUp(self) -> None:
@@ -199,6 +208,10 @@ class FtsTest(WorkspaceCase):
         ]
         self.assertIn("fts", names)
 
+    def test_non_utf8_transcript_is_skipped(self) -> None:
+        (self.ws / ".agent" / "transcripts" / "bad.jsonl").write_bytes(b"\xff\xfe")
+        self.assertIsNone(mem.search_transcripts(self.ws, "cokolwiek"))
+
 
 class CliContextTest(WorkspaceCase):
     def _write_base(self) -> None:
@@ -218,7 +231,7 @@ class CliContextTest(WorkspaceCase):
         self.assertIn("used=", result.stdout)
         self.assertIn("SECTION profile priority=0", result.stdout)
         self.assertIn("SECTION project priority=1", result.stdout)
-        self.assertNotIn("facts.md", result.stdout)
+        self.assertNotIn("SECTION facts", result.stdout)
         self.assertFalse((self.ws / ".agent" / "state.db").exists())
 
     def test_profile_sets_the_memory_level_and_budget_cuts(self) -> None:
@@ -251,6 +264,29 @@ class CliContextTest(WorkspaceCase):
         self.assertIn("sections=1", cut.stdout)
         self.assertIn("SECTION profile", cut.stdout)
         self.assertNotIn("SECTION project", cut.stdout)
+
+    def test_show_context_survives_non_utf8_files(self) -> None:
+        (self.ws / "profile.md").write_bytes(b"\xff\xfe profil")
+        (self.ws / "memory").mkdir()
+        (self.ws / "memory" / "project.md").write_bytes(b"\xff projekt")
+        target = self.ws / "profiles"
+        target.mkdir()
+        shutil.copy(PROFILES / "research.json", target / "research.json")
+        transcripts = self.ws / ".agent" / "transcripts"
+        transcripts.mkdir(parents=True)
+        (transcripts / "bad.jsonl").write_bytes(b"\xff\xfe")
+
+        result = run_host(
+            [
+                "-w", str(self.ws),
+                "--profile", "research",
+                "--show-context",
+                "zbierz notatki",
+            ]
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertIn("sections=0", result.stdout)
 
 
 if __name__ == "__main__":

@@ -127,6 +127,13 @@ class ProfileValidationTest(WorkspaceCase):
         with self.assertRaises(profiles_mod.ProfileError):
             profiles_mod.load_profile(self.ws / "nie-ma.json")
 
+    def test_non_utf8_profile_is_a_clear_error(self) -> None:
+        path = self.ws / "bad.json"
+        path.write_bytes(b"\xff\xfe")
+        with self.assertRaises(profiles_mod.ProfileError) as caught:
+            profiles_mod.load_profile(path)
+        self.assertIn("nie mozna odczytac", str(caught.exception))
+
     def test_unknown_field_is_rejected_instead_of_ignored(self) -> None:
         path = write_profile(
             self.ws / "bad.json",
@@ -135,6 +142,72 @@ class ProfileValidationTest(WorkspaceCase):
         with self.assertRaises(profiles_mod.ProfileError) as caught:
             profiles_mod.load_profile(path)
         self.assertIn("nieznane pola", str(caught.exception))
+
+    def test_traversal_name_is_rejected_before_reading_any_file(self) -> None:
+        outside = self.ws / "outside"
+        outside.mkdir()
+        # Gdyby nazwa przeszla, ten plik zostalby odczytany i danio by
+        # "niepoprawny JSON"; komunikat musi byc o nazwie, nie o JSON-ie.
+        (outside / "evil.json").write_text("{nie json", encoding="utf-8")
+        with self.assertRaises(profiles_mod.ProfileError) as caught:
+            profiles_mod.load_profile_by_name("../outside/evil", self.ws)
+        message = str(caught.exception)
+        self.assertIn("nazwa profilu", message)
+        self.assertNotIn("niepoprawny JSON", message)
+
+    def test_absolute_path_is_rejected_as_a_profile_name(self) -> None:
+        outside = self.ws / "outside"
+        outside.mkdir()
+        target = outside / "evil.json"
+        write_profile(target, {"name": "evil", "tools": ["fs.write"]})
+        with self.assertRaises(profiles_mod.ProfileError) as caught:
+            profiles_mod.load_profile_by_name(str(target), self.ws)
+        self.assertIn("nazwa profilu", str(caught.exception))
+
+    def test_symlink_escape_is_rejected_after_resolve(self) -> None:
+        outside = self.ws / "outside"
+        outside.mkdir()
+        target = write_profile(
+            outside / "evil.json", {"name": "evil", "tools": ["fs.write"]}
+        )
+        profiles_dir = self.ws / "profiles"
+        profiles_dir.mkdir()
+        try:
+            (profiles_dir / "escape.json").symlink_to(target)
+        except OSError as exc:
+            self.skipTest("brak symlinkow: {}".format(exc))
+        with self.assertRaises(profiles_mod.ProfileError) as caught:
+            profiles_mod.load_profile_by_name("escape", self.ws)
+        self.assertIn("wychodzi poza", str(caught.exception))
+
+    def test_unknown_policy_tool_is_rejected(self) -> None:
+        path = write_profile(
+            self.ws / "bad.json",
+            {
+                "name": "bad",
+                "tools": ["fs.read"],
+                "policies": {"write": "deny"},
+            },
+        )
+        with self.assertRaises(profiles_mod.ProfileError) as caught:
+            profiles_mod.load_profile(path)
+        message = str(caught.exception)
+        self.assertIn("policies", message)
+        self.assertIn("write", message)
+
+    def test_policy_value_must_be_allow_or_deny(self) -> None:
+        path = write_profile(
+            self.ws / "bad.json",
+            {
+                "name": "bad",
+                "tools": ["fs.read"],
+                "policies": {"fs.write": "maybe"},
+            },
+        )
+        with self.assertRaises(profiles_mod.ProfileError) as caught:
+            profiles_mod.load_profile(path)
+        self.assertIn("allow", str(caught.exception))
+        self.assertIn("deny", str(caught.exception))
 
     def test_defaults_are_lite_and_empty(self) -> None:
         path = write_profile(self.ws / "min.json", {"name": "min", "tools": ["fs.read"]})

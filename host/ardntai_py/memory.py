@@ -152,10 +152,10 @@ def select(sections: list[Section], budget: int) -> list[Section]:
 
 
 def read_text(path: Path) -> str | None:
-    """Tresc pliku pamieci albo `None`; brak pliku nie jest bledem."""
+    """Tresc pliku pamieci albo `None`; brak/nie-UTF8 pliku nie jest bledem."""
     try:
         text = Path(path).read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return text or None
 
@@ -214,7 +214,7 @@ def search_transcripts(
                 session = path.stem
                 try:
                     lines = path.read_text(encoding="utf-8").splitlines()
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     continue
                 for line in lines:
                     try:

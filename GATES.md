@@ -406,8 +406,9 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G44: profil agenta ogranicza narzedzia (T7, #9)
   CHECK: cd host && python3 -m unittest discover -s tests -p 'test_profiles.py'
-  EXPECT: 16 testow OK; profil `research` nie moze pisac (DENIED, zero wywolania),
-          nieznane narzedzie/zly poziom pamieci/zepsuty JSON = czytelny blad
+  EXPECT: 22 testow OK; profil `research` nie moze pisac (DENIED, zero wywolania),
+          nieznane narzedzie/zly poziom pamieci/zepsuty JSON = czytelny blad,
+          traversal i sciezka absolutna odrzucone bez czytania pliku
   CWD: .
   EVIDENCE: 2026-11-28 — `host/ardntai_py/profiles.py`: format
   `{name, tools, memory, skills, persona, policies}`, walidacja fail-closed
@@ -419,14 +420,20 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `profiles/` repo; `--profile-file` bierze jawna sciezke; blad profilu =
   exit 2 bez `.agent/state.db`. Przyklady `profiles/{research,writer,ops}.json`
   (research: fs.read+skill.load, writer: fs.read/write/append, ops:
-  notify.send/fs.read/memory.ingest). Testy `test_profiles.py` (16): proby
-  profili, walidacja, bramka w petli, CLI end-to-end. `make verify` 5/5;
-  `make verify-full` zielone.
+  notify.send/fs.read/memory.ingest). Poprawka po review: nazwa profilu to
+  jeden segment (`^[A-Za-z0-9_.-]+$`, bez `..`), a po `.resolve()` sciezka musi
+  zostac w katalogu profili — traversal, sciezka absolutna i ucieczka
+  symlinkiem daja `ProfileError`/exit 2 przed odczytem. `policies` walidowane
+  (klucze ⊆ KNOWN_TOOLS, wartosci `allow|deny`), w v1 nieegzekwowane.
+  Testy `test_profiles.py` (22): proby
+  profili, walidacja, containment, bramka w petli, CLI end-to-end.
+  `make verify` 5/5; `make verify-full` zielone.
 
 - [x] G45: pamiec v1 z budzetem i proweniencja (T5, #7)
   CHECK: cd host && python3 -m unittest discover -s tests -p 'test_memory.py'
-  EXPECT: 21 testow OK; sonda 20 faktow, budzet tnie wg priorytetu,
-          `profile.md` nigdy nie ucinany, supersede bez duplikatu
+  EXPECT: 24 testow OK; sonda 20 faktow, budzet tnie wg priorytetu,
+          `profile.md` nigdy nie ucinany, supersede bez duplikatu,
+          nie-UTF8 pliki pomijane bez tracebacku
   CWD: .
   EVIDENCE: 2026-11-28 — `host/ardntai_py/memory.py`: poziomy `lite`
   (profile.md + memory/project.md), `pro` (+ facts/episodes), `ultra`
@@ -440,6 +447,9 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   drukuje `CONTEXT level=… budget=… used=… sections=…` i kazda sekcje z
   licznikiem tokenow, bez stanu i bez wywolan (exit 0 nawet bez binarki).
   Pomiar: workspace z profile.md + project.md + jednym faktem dał
-  `used=28 sections=3` przy budzecie 1200. Testy `test_memory.py` (21);
-  pelny zestaw hosta 68 (e2e 3, crash 2, gates 16, mcp 10, profiles 16,
-  memory 21). `make verify` 5/5; `make verify-full` zielone.
+  `used=28 sections=3` przy budzecie 1200. Poprawka po review: pliki pamieci
+  i transkrypty nie-UTF8 sa pomijane (puste sekcje, exit 0), nie traceback;
+  supersede zostawia tylko najnowszy fakt (historia wersji → T6).
+  Testy `test_memory.py` (24);
+  pelny zestaw hosta 77 (e2e 3, crash 2, gates 16, mcp 10, profiles 22,
+  memory 24). `make verify` 5/5; `make verify-full` zielone.

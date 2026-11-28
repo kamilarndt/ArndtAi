@@ -1,0 +1,115 @@
+"""Klient MCP: handshake, tools/list, walidacja schematem, kody błędów."""
+
+from __future__ import annotations
+
+import unittest
+
+from util import WorkspaceCase, require_binary
+
+from ardntai_py import mcp
+from ardntai_py.mcp import McpClient, validate_arguments
+
+
+class ValidationTest(unittest.TestCase):
+    SCHEMA = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "content": {"type": "string", "maxLength": 5},
+        },
+        "required": ["path", "content"],
+        "additionalProperties": False,
+    }
+
+    def test_valid_arguments_pass(self) -> None:
+        self.assertEqual(validate_arguments(self.SCHEMA, {"path": "a", "content": "abc"}), [])
+
+    def test_missing_required_is_reported(self) -> None:
+        problems = validate_arguments(self.SCHEMA, {"path": "a"})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("content", problems[0])
+
+    def test_wrong_type_and_extra_property_are_reported(self) -> None:
+        problems = validate_arguments(
+            self.SCHEMA, {"path": 1, "content": "abc", "mode": "x"}
+        )
+        joined = "; ".join(problems)
+        self.assertIn("path", joined)
+        self.assertIn("mode", joined)
+
+    def test_max_length_is_enforced(self) -> None:
+        problems = validate_arguments(self.SCHEMA, {"path": "a", "content": "abcdef"})
+        self.assertTrue(problems)
+        self.assertIn("dluzsze", problems[0])
+
+    def test_non_contract_versions_are_incompatible(self) -> None:
+        self.assertTrue(mcp.contract_compatible("0.1", "0.2"))
+        self.assertTrue(mcp.contract_compatible("0.2", "0.1"))
+        self.assertFalse(mcp.contract_compatible("1.0", "0.2"))
+        self.assertFalse(mcp.contract_compatible("", "0.2"))
+
+
+class LiveClientTest(WorkspaceCase):
+    def test_handshake_lists_tools_with_schemas(self) -> None:
+        binary = require_binary(self)
+        with McpClient.spawn(self.ws, binary) as client:
+            self.assertIn(client.contract_version, ("0.1", "0.2"))
+            tools = client.list_tools()
+            self.assertEqual(
+                sorted(tools),
+                ["fs.append", "fs.read", "fs.write", "memory.ingest", "notify.send", "skill.load"],
+            )
+            for name, spec in tools.items():
+                self.assertIsInstance(spec["inputSchema"], dict, name)
+                self.assertEqual(spec["inputSchema"].get("type"), "object", name)
+
+    def test_missing_file_returns_not_found_without_exception(self) -> None:
+        binary = require_binary(self)
+        with McpClient.spawn(self.ws, binary) as client:
+            result = client.call(
+                "fs.read", {"path": "brak.txt"},
+                task_id="t", session_id="s", step_id=1,
+            )
+            self.assertFalse(result.ok)
+            self.assertEqual(result.code, "NOT_FOUND")
+            self.assertIn("NOT_FOUND", result.summary())
+
+    def test_write_then_read_over_stdio(self) -> None:
+        binary = require_binary(self)
+        with McpClient.spawn(self.ws, binary) as client:
+            written = client.call(
+                "fs.write", {"path": "a.txt", "content": "alfa"},
+                task_id="t", session_id="s", step_id=1,
+            )
+            self.assertTrue(written.ok, written.summary())
+            self.assertEqual(written.bytes, 4)
+            read = client.call(
+                "fs.read", {"path": "a.txt"},
+                task_id="t", session_id="s", step_id=2,
+            )
+            self.assertTrue(read.ok, read.summary())
+            self.assertEqual(read.output["content"], "alfa")
+            self.assertEqual(read.output["size"], 4)
+
+    def test_shutdown_is_clean_and_repeated_calls_work(self) -> None:
+        binary = require_binary(self)
+        client = McpClient.spawn(self.ws, binary)
+        client.shutdown()
+        client.shutdown()  # idempotentne
+
+    def test_nonzero_step_id_is_required_by_the_core(self) -> None:
+        """Kontrakt wymaga koperty; klient zawsze ją wysyła (tu: step 7)."""
+        binary = require_binary(self)
+        with McpClient.spawn(self.ws, binary) as client:
+            result = client.call(
+                "fs.write", {"path": "b.txt", "content": "x"},
+                task_id="task-1", session_id="s-1", step_id=7,
+            )
+            self.assertTrue(result.ok, result.summary())
+            self.assertEqual(
+                [r[3] for r in self.steps("s-1")], ["done"]
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,7 +10,7 @@ Kolejność czytania: `README.md` (korzeń) → ten plik → `STATUS.md` →
 | `../GATES.md` | bramki akceptacji G1-G11 + komendy i dowody | żywy (dopisywany) |
 | `STATUS.md` | co działa, co zamknięte po audycie, co otwarte | żywy (aktualizuj przy zmianie stanu) |
 | `ARCHITECTURE.md` | moduły, pętla, magazyn, sandbox, provider | żywy (opis stanu faktycznego) |
-| `contracts/mcp.md` | koperta wywołań MCP, kody błędów, timeouty | **zamrożony v0.1** |
+| `contracts/mcp.md` | koperta wywołań MCP, kody błędów, timeouty | **zamrożony v0.2** |
 | `contracts/events.md` | typy eventów JSONL i tabele SQLite | **zamrożony v1** |
 | `architecture/adr/ADR-001-single-writer.md` | kto pisze do SQLite | decyzja |
 | `architecture/adr/ADR-002-gates-and-recovery.md` | bramki M0 i recovery | decyzja (zakres M0) |

@@ -263,13 +263,15 @@ pub struct ToolSpec {
 ///
 /// Brak `inputSchema` przy narzedziu to niepelna lista, nie cicha luka:
 /// bez schematu klient nie moze odroznic poprawnego wywolania od rozjazdu,
-/// wiec perimetr nie startuje (blad jest jawny w `spawn`).
+/// wiec perimetr nie startuje (blad jest jawny w `spawn`). Pusty schemat
+/// (`{}`, `{"type":"integer"}`) takze jest bledem — `validate` przepuscilby
+/// wtedy dowolne argumenty, czyli wylaczyl walidacje po cichu.
 fn parse_tool_specs(result: &Value) -> Result<Vec<ToolSpec>, McpError> {
     let tools = result
         .get("tools")
         .and_then(|v| v.as_array())
         .ok_or_else(|| McpError::InvalidJson("tools/list bez tablicy 'tools'".to_string()))?;
-    tools
+    let specs = tools
         .iter()
         .map(|tool| {
             let name = tool
@@ -286,12 +288,48 @@ fn parse_tool_specs(result: &Value) -> Result<Vec<ToolSpec>, McpError> {
                         name
                     ))
                 })?;
+            let usable = schema.get("type").and_then(Value::as_str) == Some("object")
+                || schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|props| !props.is_empty());
+            if !usable {
+                return Err(McpError::Schema(format!(
+                    "narzedzie '{}' ma pusty inputSchema — walidacja bylaby wylaczona",
+                    name
+                )));
+            }
             Ok(ToolSpec {
                 name: name.to_string(),
                 schema,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, McpError>>()?;
+    if specs.is_empty() {
+        return Err(McpError::Schema(
+            "tools/list nie zawiera zadnego narzedzia".to_string(),
+        ));
+    }
+    Ok(specs)
+}
+
+/// Negocjacja kontraktu MCP: ten sam major i minor serwera nie nowszy niz
+/// klienta. Serwer `0.1` wspolpracuje z klientem `0.2` (klient zna wszystkie
+/// narzedzia starszej wersji), ale `1.0` albo `0.3` to inny kontrakt.
+fn contract_compatible(server: &str, client: &str) -> bool {
+    match (parse_version(server), parse_version(client)) {
+        (Some((server_major, server_minor)), Some((client_major, client_minor))) => {
+            server_major == client_major && server_minor <= client_minor
+        }
+        _ => false,
+    }
+}
+
+fn parse_version(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
 }
 
 /// Blad warstwy transportu MCP. Kazdy wariant ma kod, ktory trafia do
@@ -322,15 +360,16 @@ impl McpError {
         }
     }
 
+    /// Komunikat bez kodu — kod jest osobno w [`McpError::code`], inaczej
+    /// `ToolResult::summary` doklejalby go drugi raz („SCHEMA_ERROR: SCHEMA_ERROR: …”).
     pub fn message(&self) -> String {
         match self {
-            McpError::Timeout(d) => format!(
-                "TIMEOUT: serwer MCP nie odpowiedzial w {} s",
-                d.as_secs_f32()
-            ),
+            McpError::Timeout(d) => {
+                format!("serwer MCP nie odpowiedzial w {} s", d.as_secs_f32())
+            }
             McpError::InvalidJson(e) => format!("niepoprawna odpowiedz MCP: {}", e),
             McpError::Rpc { code, message } => format!("blad JSON-RPC {}: {}", code, message),
-            McpError::Schema(e) => format!("SCHEMA_ERROR: {}", e),
+            McpError::Schema(e) => e.clone(),
             McpError::Transport(e) => e.clone(),
         }
     }
@@ -534,9 +573,9 @@ impl McpClient {
             .get("contractVersion")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if version != tools::CONTRACT_VERSION {
+        if !contract_compatible(version, tools::CONTRACT_VERSION) {
             return Err(format!(
-                "serwer MCP zglasza kontrakt '{}', oczekiwany '{}'",
+                "serwer MCP zglasza kontrakt '{}', klient obsluguje '{}' (ten sam major, minor serwera <= minor klienta)",
                 version,
                 tools::CONTRACT_VERSION
             ));
@@ -892,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn initialize_reports_the_contract_version_from_the_document() {
+    fn initialize_reports_contract_version_0_2() {
         let (result, error, _) = handle(
             "initialize",
             &json!({ "protocolVersion": PROTOCOL_VERSION }),
@@ -952,6 +991,12 @@ mod tests {
         let result = err.into_tool_result();
         assert!(!result.ok);
         assert_eq!(result.code.as_deref(), Some("SCHEMA_ERROR"));
+        assert_eq!(
+            result.summary().matches("SCHEMA_ERROR").count(),
+            1,
+            "kod ma byc raz, w polu code: {}",
+            result.summary()
+        );
 
         client.shutdown();
         let _ = fs::remove_dir_all(&ws);
@@ -1012,6 +1057,65 @@ mod tests {
             "{}",
             err.message()
         );
+    }
+
+    #[test]
+    fn tools_list_entry_with_empty_schema_is_a_startup_error() {
+        for schema in [
+            json!({}),
+            json!({ "type": "integer" }),
+            json!({ "properties": {} }),
+        ] {
+            let err = parse_tool_specs(&json!({
+                "tools": [{ "name": "fs.write", "inputSchema": schema }]
+            }))
+            .expect_err("pusty schemat wylaczylby walidacje po cichu");
+            assert!(
+                err.message().contains("fs.write") && err.message().contains("pusty inputSchema"),
+                "{}",
+                err.message()
+            );
+        }
+        // Sam `type: object` (narzedzie bez argumentow) jest poprawnym schematem.
+        let specs = parse_tool_specs(&json!({
+            "tools": [{ "name": "ping", "inputSchema": { "type": "object" } }]
+        }))
+        .expect("schemat obiektowy bez properties jest poprawny");
+        assert_eq!(specs.len(), 1);
+    }
+
+    #[test]
+    fn tools_list_without_tools_is_a_startup_error() {
+        let err = parse_tool_specs(&json!({ "tools": [] }))
+            .expect_err("perimetr bez narzedzi nie ma czego walidowac");
+        assert!(
+            err.message().contains("zadnego narzedzia"),
+            "{}",
+            err.message()
+        );
+    }
+
+    #[test]
+    fn contract_version_negotiation_accepts_older_minor_only() {
+        assert!(contract_compatible("0.2", "0.2"), "ta sama wersja");
+        assert!(
+            contract_compatible("0.1", "0.2"),
+            "serwer 0.1 ma byc akceptowany przez klienta 0.2"
+        );
+        assert!(
+            !contract_compatible("1.0", "0.2"),
+            "inny major to inny kontrakt"
+        );
+        assert!(
+            !contract_compatible("0.3", "0.2"),
+            "serwer nowszy od klienta moze znac narzedzia, ktorych nie znamy"
+        );
+        assert!(
+            contract_compatible("0.2.1", "0.2"),
+            "patch jest ignorowany przy negocjacji"
+        );
+        assert!(!contract_compatible("", "0.2"));
+        assert!(!contract_compatible("x", "0.2"));
     }
 
     #[test]

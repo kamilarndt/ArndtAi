@@ -172,3 +172,14 @@ automatyczne stosowanie byłoby niebezpieczne, a propozycje są przeglądane rę
 czysty workspace na każde powtórzenie. `ardntai improve --gate` przepuszcza
 kandydata przez zestaw i robi auto-rollback z snapshotu `policies/`, gdy
 cokolwiek padnie; brak przypadków odrzuca zmianę.
+
+## MCP: klient waliduje schematy z `tools/list` (2026-11-27)
+
+`McpClient` po `initialize` pobiera `tools/list` i trzyma mapę
+nazwa→`inputSchema`; `call` odrzuca nieznane narzędzie oraz argumenty
+niezgodne ze schematem kodem `SCHEMA_ERROR`, zanim wyśle `tools/call`.
+Perimetr bez schematów nie startuje — to świadome fail-closed: awaria
+`tools/list` (albo pusty/brakujący schemat) kończy run statusem
+`FAILED_ERROR`, bez żadnego efektu. Kontrakt v0.2; negocjacja wersji:
+ten sam major i minor serwera ≤ minor klienta (serwer 0.1 akceptowany,
+1.0 odrzucany).

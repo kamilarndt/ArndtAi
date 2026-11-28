@@ -400,7 +400,7 @@ pub fn run(task: &str, cfg: &Config) -> Report {
     // Odcisk (tool+args) ostatnich wykonanych wywolan; okno = biezace + 3 poprzednie.
     let mut recent: Vec<String> = Vec::new();
 
-    let outcome: Outcome = 'steps: loop {
+    let mut outcome: Outcome = 'steps: loop {
         if steps >= cfg.max_steps {
             break 'steps Outcome {
                 task: task.to_string(),
@@ -620,10 +620,11 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                                     "step_id {} jest juz uzyty z innymi argumentami (tool={})",
                                     step_id, row.tool
                                 ));
-                            } else if let Err(e) =
-                                store.proposed(&session.id, step_id, &name, &args_json)
-                            {
-                                store_failure = Some(e);
+                            } else {
+                                store_failure = Some(format!(
+                                    "krok {} ma nieobslugiwany status '{}' — nie powtarzam",
+                                    step_id, row.status
+                                ));
                             }
                         }
                         Ok(None) => {
@@ -711,7 +712,22 @@ pub fn run(task: &str, cfg: &Config) -> Report {
                         store.complete(&session.id, step_id, &result_json)
                     };
                     if let Err(e) = persisted {
-                        session.event("store_error", json!({ "stage": "complete", "message": e }));
+                        session.event(
+                            "store_error",
+                            json!({ "stage": "complete", "message": e.clone() }),
+                        );
+                        break 'steps Outcome {
+                            task: task.to_string(),
+                            status: "DONE_UNVERIFIED",
+                            reason: format!(
+                                "efekt wykonany, ale wynik niezapisany (unknown): {}",
+                                e
+                            ),
+                            steps,
+                            tool_calls,
+                            denied,
+                            drift,
+                        };
                     }
                 }
                 tool_calls += 1;
@@ -770,6 +786,14 @@ pub fn run(task: &str, cfg: &Config) -> Report {
             }
         }
     };
+
+    if !store_ok && outcome.status == "DONE" {
+        outcome.status = "DONE_UNVERIFIED";
+        outcome.reason = format!(
+            "{} (store niedostepny — brak dowodu krokow)",
+            outcome.reason
+        );
+    }
 
     if let Some(mut c) = client.take() {
         c.shutdown();
@@ -847,6 +871,15 @@ fn record_episode(cfg: &Config, outcome: &Outcome) {
 }
 
 fn finish(cfg: &Config, session: &Session, transport: &str, mut outcome: Outcome) -> Report {
+    // T0: jesli zapis transkryptu sie nie powiodl, status nie moze klamac
+    // `DONE`. Sprawdzamy przed i po `summary`, bo sam summary tez moze paść.
+    let mut transcript_lost = session.transcript_failed();
+    if transcript_lost {
+        if outcome.status == "DONE" {
+            outcome.status = "DONE_UNVERIFIED";
+        }
+        outcome.reason = format!("{} (transcript_write_failed)", outcome.reason);
+    }
     session.event(
         "summary",
         json!({
@@ -858,9 +891,14 @@ fn finish(cfg: &Config, session: &Session, transport: &str, mut outcome: Outcome
             "reason": outcome.reason,
         }),
     );
-    // T0: jesli zapis transkryptu sie nie powiodl, raport musi to powiedziec.
-    if session.transcript_failed() {
+    if !transcript_lost && session.transcript_failed() {
+        transcript_lost = true;
+        if outcome.status == "DONE" {
+            outcome.status = "DONE_UNVERIFIED";
+        }
         outcome.reason = format!("{} (transcript_write_failed)", outcome.reason);
+    }
+    if transcript_lost && !cfg.quiet {
         eprintln!("ostrzezenie: zapis transkryptu nie powiodl sie — raport nie jest kompletny");
     }
     // Runda 11 (M1): zadanie dostaje status koncowy razem z podsumowaniem.
@@ -986,6 +1024,54 @@ mod tests {
         assert!(
             transcript_has(&report.session, "store_error"),
             "awaria stanu musi byc widoczna w transkrypcie"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_store_failure_after_the_effect_reports_unknown_and_does_not_repeat() {
+        let ws = temp_ws("store-complete-fail");
+        let store = Store::for_workspace(&ws);
+        store.init().unwrap();
+        store
+            .create_session("sesja-complete-fail", "write out.txt :: alfa")
+            .unwrap();
+        fs::create_dir_all(ws.join(".agent")).unwrap();
+        fs::write(ws.join(".agent/resume"), "sesja-complete-fail").unwrap();
+        crate::store::test_faults::fail_next_complete_for("sesja-complete-fail");
+
+        let report = run("write out.txt :: alfa", &config(&ws, true));
+        assert_eq!(report.status, "DONE_UNVERIFIED", "{}", report.reason);
+        assert_eq!(
+            fs::read_to_string(ws.join("out.txt")).unwrap(),
+            "alfa",
+            "efekt zaszedl przed bledem zapisu"
+        );
+        let steps = store.steps_for_session("sesja-complete-fail").unwrap();
+        assert_eq!(
+            steps[0].status, "proposed",
+            "wynik nie zostal zapisany, wiec krok zostaje proposed"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_store_read_failure_aborts_before_the_effect() {
+        let ws = temp_ws("store-fetch-fail");
+        let store = Store::for_workspace(&ws);
+        store.init().unwrap();
+        store
+            .create_session("sesja-fetch-fail", "write out.txt :: alfa")
+            .unwrap();
+        fs::create_dir_all(ws.join(".agent")).unwrap();
+        fs::write(ws.join(".agent/resume"), "sesja-fetch-fail").unwrap();
+        crate::store::test_faults::fail_next_fetch_for("sesja-fetch-fail");
+
+        let report = run("write out.txt :: alfa", &config(&ws, true));
+        assert_eq!(report.status, "FAILED_STORE", "{}", report.reason);
+        assert!(
+            !ws.join("out.txt").exists(),
+            "bez odczytu stanu nie wolno wykonac efektu"
         );
         let _ = fs::remove_dir_all(&ws);
     }

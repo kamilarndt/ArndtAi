@@ -190,6 +190,13 @@ fn call_tool(params: &Value, workspace: &Path) -> Value {
                     "krok przerwany przed wynikiem — nie powtarzam (at-most-once)",
                 )
             }
+            Ok(Some(row)) => tools::ToolResult::error(
+                "DENIED",
+                format!(
+                    "krok {} ma nieobslugiwany status '{}' — nie powtarzam",
+                    step, row.status
+                ),
+            ),
             Err(e) => tools::ToolResult::error(
                 "IO_ERROR",
                 format!("stan niedostepny, efekt nie wykonany: {}", e),
@@ -639,6 +646,43 @@ mod tests {
                 .contains("stan niedostepny"),
             "blad stanu musi byc widoczny dla modelu: {}",
             result
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_failed_complete_reports_unknown_and_leaves_the_step_proposed() {
+        let ws = temp_ws("complete-fail");
+        crate::store::test_faults::fail_next_complete_for("s1");
+
+        let result = call_tool(&params("efekt"), &ws);
+        assert_eq!(result["isError"], json!(true), "{}", result);
+        assert!(
+            ws.join("x.txt").exists(),
+            "efekt zaszedl przed bledem zapisu wyniku"
+        );
+        assert!(
+            result["structuredContent"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("unknown"),
+            "model musi dostac 'unknown', nie 'nie udalo sie': {}",
+            result
+        );
+        let store = crate::store::Store::for_workspace(&ws);
+        let row = store.fetch_step("s1", 1).unwrap().unwrap();
+        assert_eq!(row.status, "proposed", "wynik nie zostal zapisany");
+
+        // Retry tego samego kroku: proposed -> abandoned, zero drugiego efektu.
+        let retry = call_tool(&params("efekt"), &ws);
+        assert_eq!(retry["isError"], json!(true), "{}", retry);
+        assert!(
+            retry["structuredContent"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("at-most-once"),
+            "{}",
+            retry
         );
         let _ = fs::remove_dir_all(&ws);
     }

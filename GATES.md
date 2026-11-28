@@ -272,3 +272,30 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `without_cases_the_gate_refuses_the_change`, `eval_reports_pass_and_fail_with_exit_codes`,
   `eval_without_cases_fails`. Na żywo: 3 przypadki PASS; `improve --gate`
   z dobrym zestawem zostawia regułę, z psującym przypadkiem wycofuje.
+
+- [x] G39: błąd stanu zatrzymuje efekt, a `unknown` nie kłamie `DONE` (T0, #2)
+  CHECK: cd app && cargo test --quiet && cargo run --quiet -- demo
+  EXPECT: 271 unit + 29 integration, exit 0; demo 47/47
+  CWD: app
+  EVIDENCE: 2026-11-28 — `agent.rs`: błąd `proposed`/`fetch_step`/konflikt `step_id`
+  → `FAILED_STORE` bez wywołania narzędzia; błąd `complete` po efekcie →
+  `DONE_UNVERIFIED` („unknown"); `context.rs`: `Session::transcript_failed`
+  sprawdzane przed i po `summary`; MCP: brak stanu → `IO_ERROR` bez efektu,
+  nieobsługiwany status → `DENIED`. Testy: `a_store_failure_before_the_effect_aborts_the_step`,
+  `a_store_failure_after_the_effect_reports_unknown_and_does_not_repeat`,
+  `a_store_read_failure_aborts_before_the_effect`,
+  `a_broken_state_database_blocks_the_effect_before_it_runs`,
+  `a_failed_complete_reports_unknown_and_leaves_the_step_proposed`,
+  `a_failed_transcript_write_is_visible_on_the_session`.
+  `make verify` 5/5. Dowód: commit T0 + poprawki review.
+
+- [x] G40: Landlock w trust core (T4, #6)
+  CHECK: git -C ../ArndtAi-t4 log -1 --format=%H
+  EXPECT: commit 5e38df0 na branchu t4-landlock; testy probe 3/3
+  CWD: .
+  EVIDENCE: 2026-11-28 — kernel 7.0.0-44, Landlock ABI 8; probe: plik w workspace
+  exit 0, `/etc/hostname` exit 3, symlink→/etc exit 3, `~/.bashrc` i
+  `/proc/self/status` exit 3; `mcp` pod Landlockiem: `initialize` + `fs.write` OK;
+  brak Landlocka → exit 77 (fail-closed). `cargo test`: 268+32 na branchu;
+  `make verify` 5/5. Hash kodów probe `339f8fdc…d27b73`.
+  NOTE: fail-closed i brak `/tmp` poza workspace — ryzyka opisane w review T4.

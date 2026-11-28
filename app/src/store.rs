@@ -17,6 +17,8 @@ pub mod test_faults {
     use std::sync::Mutex;
 
     static FAIL_PROPOSED_FOR: Mutex<Option<String>> = Mutex::new(None);
+    static FAIL_COMPLETE_FOR: Mutex<Option<String>> = Mutex::new(None);
+    static FAIL_FETCH_FOR: Mutex<Option<String>> = Mutex::new(None);
 
     pub fn fail_next_proposed_for(session_id: &str) {
         if let Ok(mut slot) = FAIL_PROPOSED_FOR.lock() {
@@ -24,8 +26,20 @@ pub mod test_faults {
         }
     }
 
-    pub fn take_failure(session_id: &str) -> bool {
-        let Ok(mut slot) = FAIL_PROPOSED_FOR.lock() else {
+    pub fn fail_next_complete_for(session_id: &str) {
+        if let Ok(mut slot) = FAIL_COMPLETE_FOR.lock() {
+            *slot = Some(session_id.to_string());
+        }
+    }
+
+    pub fn fail_next_fetch_for(session_id: &str) {
+        if let Ok(mut slot) = FAIL_FETCH_FOR.lock() {
+            *slot = Some(session_id.to_string());
+        }
+    }
+
+    fn take(slot: &Mutex<Option<String>>, session_id: &str) -> bool {
+        let Ok(mut slot) = slot.lock() else {
             return false;
         };
         if slot.as_deref() == Some(session_id) {
@@ -33,6 +47,18 @@ pub mod test_faults {
             return true;
         }
         false
+    }
+
+    pub fn take_failure(session_id: &str) -> bool {
+        take(&FAIL_PROPOSED_FOR, session_id)
+    }
+
+    pub fn take_complete_failure(session_id: &str) -> bool {
+        take(&FAIL_COMPLETE_FOR, session_id)
+    }
+
+    pub fn take_fetch_failure(session_id: &str) -> bool {
+        take(&FAIL_FETCH_FOR, session_id)
     }
 }
 
@@ -383,6 +409,10 @@ impl Store {
 
     /// Pelny wiersz kroku — do decyzji replay/skip/execute.
     pub fn fetch_step(&self, session_id: &str, step_id: u64) -> Result<Option<StepRow>, String> {
+        #[cfg(test)]
+        if test_faults::take_fetch_failure(session_id) {
+            return Err("test: wymuszony blad odczytu kroku".to_string());
+        }
         let c = self.conn()?;
         let mut stmt = c
             .prepare(
@@ -465,6 +495,10 @@ impl Store {
         step_id: u64,
         result_json: &str,
     ) -> Result<(), String> {
+        #[cfg(test)]
+        if test_faults::take_complete_failure(session_id) {
+            return Err("test: wymuszony blad zapisu complete".to_string());
+        }
         let c = self.conn()?;
         let changed = c
             .execute(

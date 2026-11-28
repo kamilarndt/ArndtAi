@@ -253,7 +253,12 @@ class SessionLog:
 # ---------------------------------------------------------------------------
 
 
-def recover_interrupted(store: store_mod.Store, out: Callable[[str], None]) -> list[StepOutcome]:
+def recover_interrupted(
+    store: store_mod.Store,
+    out: Callable[[str], None],
+    *,
+    events=None,
+) -> list[StepOutcome]:
     """Zadania `running` z krokiem `proposed` → `abandoned` + raport.
 
     Polityka jest wspólna z rdzeniem (`EffectClass::retry_after_crash`):
@@ -263,16 +268,22 @@ def recover_interrupted(store: store_mod.Store, out: Callable[[str], None]) -> l
     bez planu nie wiemy, czy powtórka w ogóle nastąpi.
     """
     recovered: list[StepOutcome] = []
+
+    def _store_error(message: str) -> None:
+        out(message)
+        if events is not None:
+            events.emit("store_error", stage="recover", message=message)
+
     try:
         tasks = store.unfinished_tasks()
     except store_mod.StoreError as exc:
-        out("STORE_ERROR nie mozna odczytac zadan: {}".format(exc))
+        _store_error("STORE_ERROR nie mozna odczytac zadan: {}".format(exc))
         return recovered
     for task in tasks:
         try:
             steps = store.steps_for_session(task.session_id)
         except store_mod.StoreError as exc:
-            out("STORE_ERROR {}".format(exc))
+            _store_error("STORE_ERROR {}".format(exc))
             continue
         interrupted = False
         for row in steps:
@@ -282,7 +293,7 @@ def recover_interrupted(store: store_mod.Store, out: Callable[[str], None]) -> l
             try:
                 store.mark_abandoned(task.session_id, row.step_id, store_mod.crash_note())
             except store_mod.StoreError as exc:
-                out("STORE_ERROR abandoned: {}".format(exc))
+                _store_error("STORE_ERROR abandoned: {}".format(exc))
                 continue
             if effect in RETRY_AFTER_CRASH:
                 outcome = StepOutcome(
@@ -316,7 +327,7 @@ def recover_interrupted(store: store_mod.Store, out: Callable[[str], None]) -> l
         try:
             store.set_task_status(task.id, "unknown" if interrupted else "failed")
         except store_mod.StoreError as exc:
-            out("STORE_ERROR task status: {}".format(exc))
+            _store_error("STORE_ERROR task status: {}".format(exc))
     return recovered
 
 
@@ -404,8 +415,16 @@ class StepRunner:
         if self.events is not None:
             self.events.emit(kind, **payload)
 
+    def _store_error(self, stage: str, message: str, *, step=None):
+        payload = {"stage": stage, "message": message}
+        if step is not None:
+            payload["step"] = step
+        self._event("store_error", **payload)
+        self._emit("store_error", **payload)
+
     def attempt(self, index: int, tool: str, args: dict) -> _Attempt:
         effect = EFFECT_CLASS.get(tool, "irreversible")
+        self._emit("gate", stage="STEP_PROPOSED", detail=tool)
 
         # Bramka profilu (T7): narzędzie spoza profilu nie jest wołane, nawet
         # jeśli jest w tools/list. Brak profilu = brak tej bramki.
@@ -441,11 +460,12 @@ class StepRunner:
             )
 
         schema = self.tools[tool]["inputSchema"]
+        self._emit("gate", stage="SCOPE_CHECK", detail=tool)
         problems = validate_arguments(schema, args)
         if problems:
             detail = "; ".join(problems)
             self._out("GATE SCHEMA_ERROR {}: {}".format(tool, detail))
-            self._event("store_error", step=index, stage="schema", message=detail)
+            self._store_error("schema", detail, step=index)
             return _Attempt(
                 outcome=StepOutcome(
                     index, tool, "failed", code="SCHEMA_ERROR",
@@ -462,7 +482,7 @@ class StepRunner:
             prior = self.store.fetch_step(self.session, index)
         except store_mod.StoreError as exc:
             self._out("FAILED_STORE stan niedostepny: {}".format(exc))
-            self._event("store_error", step=index, stage="fetch", message=str(exc))
+            self._store_error("fetch", str(exc), step=index)
             return _Attempt(status=FAILED_STORE, reason="stan niedostepny: {}".format(exc))
 
         if prior is not None:
@@ -512,10 +532,7 @@ class StepRunner:
                         except store_mod.StoreError as exc:
                             reason = "nie mozna otworzyc kroku do powtorki: {}".format(exc)
                             self._out("FAILED_STORE {}".format(reason))
-                            self._event(
-                                "store_error", step=index, stage="reopen",
-                                message=str(exc),
-                            )
+                            self._store_error("reopen", str(exc), step=index)
                             return _Attempt(status=FAILED_STORE, reason=reason)
                     self._out(
                         "STEP {} {} retry ({}) — wczesniej przerwany".format(
@@ -570,13 +587,14 @@ class StepRunner:
         else:
             effect = EFFECT_CLASS.get(tool, "irreversible")
 
+        self._emit("gate", stage="POLICY_CHECK", detail=tool)
         try:
             self.store.proposed(self.session, index, tool, args_json)
         except store_mod.StoreError as exc:
             # Bez wiersza `proposed` nie ma dowodu — efekt NIE wykonany.
             reason = "nie zapisano kroku proposed: {}".format(exc)
             self._out("FAILED_STORE {} — efekt nie wykonany".format(reason))
-            self._event("store_error", step=index, stage="proposed", message=str(exc))
+            self._store_error("proposed", str(exc), step=index)
             return _Attempt(status=FAILED_STORE, reason=reason)
 
         self._out("STEP {} {} proposed".format(index, tool))
@@ -677,7 +695,7 @@ class StepRunner:
         except store_mod.StoreError as exc:
             reason = "efekt wykonany, wynik niezapisany (unknown): {}".format(exc)
             self._out("UNKNOWN step {} — {}".format(index, reason))
-            self._event("store_error", step=index, stage="complete", message=str(exc))
+            self._store_error("complete", str(exc), step=index)
             self._emit(
                 "tool_result_unknown",
                 step=index,
@@ -840,12 +858,14 @@ def _run_agent(
         except provider_mod.ProviderAuthError as exc:
             message = provider_mod.redact(str(exc), secret)
             log.event("provider_error", step=index, code="AUTH", message=message)
-            if events is not None:
-                events.emit("error", code="AUTH", message=message)
             if not steps:
+                # Wyjatek leci do CLI: `events.failure` emituje JEDEN `error`
+                # i `summary`; tutaj nie dublujemy eventu.
                 store.set_task_status(task_id, "failed")
                 log.event("task_end", status=FAILED, reason="provider: " + message)
                 raise
+            if events is not None:
+                events.emit("error", code="AUTH", message=message)
             status, reason = FAILED, "provider: " + message
             break
         except provider_mod.ProviderError as exc:
@@ -961,6 +981,10 @@ def _run_agent(
         store.set_task_status(task_id, status.lower())
     except store_mod.StoreError as exc:
         out("STORE_ERROR task status: {}".format(exc))
+        if events is not None:
+            events.emit(
+                "store_error", stage="task_status", message=str(exc)
+            )
     log.event("task_end", status=status, reason=reason, usage=usage_total)
     outcome = Outcome(
         task=task,
@@ -1010,16 +1034,23 @@ def run_task(
     """
     workspace = Path(workspace).resolve()
     store = store or store_mod.Store.for_workspace(workspace)
-    store.init()
 
     def _emit(kind, **data):
         """Eventy kontraktu (T8a) — niezależne od transkryptu i logów."""
         if events is not None:
             events.emit(kind, **data)
 
+    store.init()
+    # `store` na starcie — jak `Session::event("store", …)` w rdzeniu.
+    _emit(
+        "store",
+        path=str(store.path),
+        journal_mode=store_mod.JOURNAL_MODE,
+        busy_timeout=store_mod.BUSY_TIMEOUT_MS,
+    )
     if task:
         _emit("task", text=task)
-    recovered = recover_interrupted(store, out)
+    recovered = recover_interrupted(store, out, events=events)
 
     if resume:
         pointer = _read_resume_pointer(workspace)
@@ -1134,6 +1165,7 @@ def run_task(
         store.set_task_status(task_id, final_status.lower())
     except store_mod.StoreError as exc:
         out("STORE_ERROR task status: {}".format(exc))
+        _emit("store_error", stage="task_status", message=str(exc))
     log.event("task_end", status=final_status, reason=reason)
     _emit("gate", stage="STOP_CHECK", detail=final_status)
 

@@ -301,7 +301,9 @@ Zgodnie z `docs/contracts/events.md` v3:
 | `kind` | `data` |
 |---|---|
 | `task` | `text` |
-| `gate` | `stage` (`RECEIVED`, `PLANNING`, `EXECUTING`, `OBSERVE`, `STOP_CHECK`), `detail` |
+| `store` | `path`, `journal_mode`, `busy_timeout` (stan na starcie) |
+| `store_error` | `stage`, `message` (+ `step`, gdy dotyczy kroku) |
+| `gate` | `stage` (`RECEIVED`, `PLANNING`, `STEP_PROPOSED`, `SCOPE_CHECK`, `POLICY_CHECK`, `EXECUTING`, `OBSERVE`, `STOP_CHECK`), `detail` |
 | `thought` | `step`, `thought` (w trybie mock: `plan: <tool>`) |
 | `tool_call` | `step`, `tool`, `args`, `effect_class` |
 | `tool_result` | `step`, `tool`, `ok`, `code`, `bytes`, `output`, `effect_class` |
@@ -311,11 +313,13 @@ Zgodnie z `docs/contracts/events.md` v3:
 | `error` | `message`, opcjonalnie `code` |
 | `summary` | `status`, `host_status`, `steps`, `tool_calls`, `denied`, `drift`, `reason` |
 
-`summary` jest zawsze ostatnim eventem zadania. `status` używa słownika
-kontraktu (`DONE`, `UNKNOWN`, `FAILED_BUDGET`, `FAILED_ERROR`), a
-`host_status` niesie surowy status hosta (`FAILED`, `FAILED_STORE`) — kody
-wyjścia się nie zmieniają. Konsument ignoruje nieznane `kind` i nieznane
-pola w `data` (v3 jest przyrostowe wobec v2).
+`summary` jest zawsze ostatnim eventem zadania. `steps` to liczba wierszy
+kroków, a `tool_calls` i `denied` liczą realne eventy `tool_call`/`denied`
+(nie statusy wierszy). `status` używa słownika kontraktu (`DONE`, `UNKNOWN`,
+`FAILED_BUDGET`, `FAILED_ERROR`), a `host_status` niesie surowy status hosta
+(`FAILED`, `FAILED_STORE`) — kody wyjścia się nie zmieniają. Konsument
+ignoruje nieznane `kind` i nieznane pola w `data` (v3 jest przyrostowe wobec
+v2).
 
 Każdy event przechodzi przez `provider.redact_obj`: klucz providera nie
 pojawia się w `thought`, `args`, `output` ani w `reason`. Błąd providera lub
@@ -335,10 +339,11 @@ printf 'write a.txt :: alfa\nread a.txt\n' | \
 ```
 
 `--once` (domyślne, gdy zadanie jest w argv) wykonuje jedno zadanie i kończy
-proces. W trybie stdin exit code to ostatni niezerowy kod zadań (0, gdy
-wszystkie `DONE`); błąd jednej linii nie zabija pętli, chyba że to błąd
-providera, stanu albo perimetru. `--json-events` nie łączy się z `--json`
-(oba piszą raport na stdout) ani z `--show-context`.
+proces; **nie czyta stdin**, nawet gdy jest podłączony. W trybie stdin exit
+code to ostatni niezerowy kod zadań (0, gdy wszystkie `DONE`); błąd jednej
+linii nie zabija pętli, chyba że to błąd providera, stanu albo perimetru.
+`--json-events` nie łączy się z `--json` (oba piszą raport na stdout) ani
+z `--show-context`.
 
 ## Testy
 

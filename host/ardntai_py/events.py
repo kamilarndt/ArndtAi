@@ -58,14 +58,27 @@ class EventStream:
     ) -> None:
         self._write = write
         self.secret = secret
+        #: Liczniki per zadanie: `summary.tool_calls` liczy realne `tool_call`
+        #: (nie wiersze `steps`), a `denied` — eventy `denied`.
+        self._tool_calls = 0
+        self._denied = 0
 
     @property
     def enabled(self) -> bool:
         return self._write is not None
 
+    def start_task(self) -> None:
+        """Zeruje liczniki przed kolejnym zadaniem (tryb `--stdin-tasks`)."""
+        self._tool_calls = 0
+        self._denied = 0
+
     def emit(self, kind: str, **data) -> None:
         if self._write is None:
             return
+        if kind == "tool_call":
+            self._tool_calls += 1
+        elif kind == "denied":
+            self._denied += 1
         payload = provider_mod.redact_obj(data, self.secret)
         line = json.dumps(
             {"at": store_mod.now_ts(), "kind": kind, "data": payload},
@@ -75,15 +88,13 @@ class EventStream:
 
     def summary(self, outcome) -> None:
         """`summary` zawsze na końcu zadania (`kind=summary`)."""
-        denied = sum(1 for step in outcome.steps if step.status == "denied")
-        calls = sum(1 for step in outcome.steps if step.status != "denied")
         self.emit(
             "summary",
             status=SUMMARY_STATUS.get(outcome.status, "FAILED_ERROR"),
             host_status=outcome.status,
             steps=len(outcome.steps),
-            tool_calls=calls,
-            denied=denied,
+            tool_calls=self._tool_calls,
+            denied=self._denied,
             drift=0,
             reason=outcome.reason,
         )

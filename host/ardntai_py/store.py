@@ -69,6 +69,11 @@ def now_ts() -> int:
     return int(time.time())
 
 
+#: Parametry połączenia — jedno źródło prawdy dla `connect()` i eventu `store`.
+JOURNAL_MODE = "wal"
+BUSY_TIMEOUT_MS = 5000
+
+
 class Store:
     """Połączenie otwierane per operacja (jak `Store::conn` w Rust)."""
 
@@ -91,10 +96,10 @@ class Store:
         except sqlite3.Error as exc:
             raise StoreError("sqlite open: {}".format(exc)) from exc
         try:
-            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA busy_timeout = {}".format(BUSY_TIMEOUT_MS))
             if write:
                 try:
-                    conn.execute("PRAGMA journal_mode = WAL")
+                    conn.execute("PRAGMA journal_mode = {}".format(JOURNAL_MODE.upper()))
                     conn.execute("PRAGMA synchronous = NORMAL")
                 except sqlite3.Error:
                     # Baza read-only: trybu dziennika nie zmienimy, ale odczyt

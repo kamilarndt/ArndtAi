@@ -124,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--once",
         action="store_true",
-        help="wykonaj jedno zadanie i wyjdz (domyslne, gdy zadanie jest w argv)",
+        help="jedno zadanie z argv i wyjdz; nie czyta stdin (domyslne)",
     )
     parser.add_argument("--quiet", action="store_true", help="bez linii postepu (zostaje raport koncowy)")
     parser.add_argument("task", nargs="*", help="zadanie (gramatyka planu offline)")
@@ -149,19 +149,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.once and args.stdin_tasks:
         parser.error("--once i --stdin-tasks wykluczaja sie")
 
+    # Strumien eventow powstaje PRZED walidacja workspace: nawet blad startu
+    # musi byc czytelny dla klienta (error + summary), a nie pusty stdout.
+    events = events_mod.EventStream(
+        (lambda line: print(line, flush=True)) if args.json_events else None
+    )
+
     workspace = Path(args.workspace).resolve()
     if not workspace.is_dir():
-        print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+        message = "workspace nie istnieje: {}".format(workspace)
+        print("blad: {}".format(message), file=sys.stderr)
+        events.failure(message)
         return 2
 
     def emit(line: str) -> None:
         if not args.quiet:
             # W trybie eventow stdout jest zarezerwowany na JSON; logi na stderr.
             print(line, file=sys.stderr if args.json_events else sys.stdout, flush=True)
-
-    events = events_mod.EventStream(
-        (lambda line: print(line, flush=True)) if args.json_events else None
-    )
 
     try:
         if args.profile_file:
@@ -358,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
                     exit_code = 2
                     continue
 
+            events.start_task()
             try:
                 outcome = loop_mod.run_task(
                     current,

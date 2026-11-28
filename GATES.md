@@ -642,17 +642,21 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G49: strumien eventow v3 i zadania ze stdin (T8a, #10)
   CHECK: cd host && python3 -m unittest discover -s tests
-  EXPECT: 180 testow OK (skipped=1; w tym 8 nowych `test_events.py`;
+  EXPECT: 182 testow OK (skipped=1; w tym 10 w `test_events.py`;
           reszta bez zmian jak G48: e2e 3, crash 2, gates 24, mcp 12,
           profiles 22, memory 24, persona 33, provider 51, live 1 skipped);
           `--json-events` pisze na stdout wylacznie JSONL `{at,kind,data}`,
-          a logi na stderr; kolejnosc `task` → `gate`(RECEIVED/PLANNING/
-          EXECUTING/OBSERVE/STOP_CHECK)/`thought`/`tool_call`/`tool_result`
-          → `summary`; `--stdin-tasks` wykonuje dwa zadania i wysyla pierwsze
-          `summary` przed EOF; `tool_result_unknown` przy bledzie transportu
-          append; blad providera i 401 daja `error` + `summary`; klucz nigdy
-          w stdout/stderr/transkrypcie; kazdy test ma deadline
-          CWD: .
+          a logi na stderr; pierwszy event to `store`, potem `task`, a
+          `summary` jest ostatni; bramki `RECEIVED`/`PLANNING`/
+          `STEP_PROPOSED`/`SCOPE_CHECK`/`POLICY_CHECK`/`EXECUTING`/
+          `OBSERVE`/`STOP_CHECK`; `--stdin-tasks` wykonuje dwa zadania i
+          wysyla pierwsze `summary` przed EOF; `--once` nie czyta stdin;
+          zly `-w` daje `error` + `summary` (exit 2) zamiast pustego
+          stdout; 401 daje dokladnie JEDEN `error`; `tool_result_unknown`
+          przy bledzie transportu append; klucz nigdy w
+          stdout/stderr/transkrypcie (thought, args, output i
+          summary.reason); kazdy test ma deadline
+  CWD: .
   EVIDENCE: 2026-11-28 — `host/ardntai_py/events.py`: `EventStream` pisze
   jedna linie `{"at": <u64>, "kind": ..., "data": {...}}` (czas z
   `store.now_ts`), kazdy event przez `provider.redact_obj` z kluczem
@@ -669,9 +673,20 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `cli.py`: `--json-events`, `--stdin-tasks`, `--once`; w trybie eventow
   stdout jest zarezerwowany na JSON (logi, `--json` i `--show-context`
   rozdzielone), stdin czytany leniwie (zadanie startuje po swojej linii),
-  `summary` po kazdym zadaniu, exit code = ostatni niezerowy. `README.md`
-  opisuje format i podlaczenie TUI/web; `app/` nietkniete, zero nowych
-  zaleznosci (stdlib). `make verify-full` zielone.
+  `summary` po kazdym zadaniu, exit code = ostatni niezerowy.
+  Po review T8a: `error` przy 401/403 jest dokladnie jeden (petla nie
+  dubluje eventu, ktory `cli.events.failure` emituje z wyjatku); zly `-w`
+  daje `error` + `summary` (`FAILED_ERROR`, exit 2), bo strumien powstaje
+  przed walidacja workspace; petla emituje tez `store_error` (z `redact`)
+  i `store` (`path`, `journal_mode=wal`, `busy_timeout=5000` z
+  `store.JOURNAL_MODE`/`BUSY_TIMEOUT_MS`, wspolnych z `connect()`); bramki
+  maja pelny zestaw v3 (STEP_PROPOSED/SCOPE_CHECK/POLICY_CHECK + wczesniej
+  uzywane); `summary.tool_calls`/`denied` licza eventy, nie wiersze
+  `steps`; `--once` to jawny single-shot, ktory nie czyta stdin (test na
+  pipe z drugim zadaniem); testy redakcji obejmuja `thought`, `args`,
+  `output` i `summary.reason`; tautologiczny test pustego strumienia
+  usuniety. `README.md` opisuje format i podlaczenie TUI/web; `app/`
+  nietkniete, zero nowych zaleznosci (stdlib). `make verify-full` zielone.
   NOTE: eventy `tool_result_unknown` dla sciezki `store.complete` nie maja
   testu CLI (wymagalby awarii SQLite po efekcie); pokryta jest sciezka
   transportu. TUI jako konsument i rysowanie eventow to T8.

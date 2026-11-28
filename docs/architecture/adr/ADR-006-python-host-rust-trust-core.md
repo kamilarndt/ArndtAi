@@ -78,6 +78,23 @@ agentów, z Rustem rozszerzającym możliwości, których Python nie daje.
   krokowej gwarancji at-most-once ani audytu; oddajemy kontrolę nad rdzeniem.
   Zostaje jako plan awaryjny, jeśli skeleton nie dowiedzie stabilności.
 
+## Nowelizacja 2026-11-28 (T2): przejściowy dual-writer
+
+Walking skeleton hosta Pythona ujawnił kolizję: perimetr MCP **nadal zapisuje**
+`proposed`/`done` do `steps`, bo obsługuje stary rdzeń Rust (wyjątek single-writer
+z ADR-001). Host Pythona jest jedynym writerem własnej bazy, więc woła perimetr
+z `session_id="<sesja>#core"`, a perimetr tworzy fantomową sesję `task='mcp'`
+pod tym kluczem.
+
+To stan **przejściowy**, nie docelowy:
+
+- w T3 perimetr dostaje flagę `--stateless` (nie dotyka `store`), a host zdejmuje
+  sufiks `#core`;
+- do tego czasu dwa klucze na ten sam krok są świadome; host nie odtwarza
+  wierszy perimetru, a `unknown` opiera na własnym `steps`;
+- warunek zamknięcia: test, że host bez sufiksu i perimetr `--stateless` dają
+  jeden wiersz `steps` na krok i zero fantomowych sesji.
+
 ## Warunki powrotu do Rust-only
 
 Zmiana decyzji wymaga nowego ADR i dowodu, że Python host nie osiąga parytetu

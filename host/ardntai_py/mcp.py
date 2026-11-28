@@ -1,8 +1,14 @@
 """Klient MCP po stdio (JSON-RPC 2.0) do trust core.
 
-Trust core to osobny proces: `ardntai mcp --workspace FOLDER` (Rust). Ten
-moduł zna tylko kontrakt: `initialize` (handshake wersji), `tools/list`
-(schematy), `tools/call` (koperta task_id/session_id/step_id), `shutdown`.
+Trust core to osobny proces: `ardntai mcp --workspace FOLDER --stateless`
+(Rust). Ten moduł zna tylko kontrakt: `initialize` (handshake wersji),
+`tools/list` (schematy), `tools/call` (koperta task_id/session_id/step_id),
+`shutdown`.
+
+`--stateless` jest domyślnie włączony (T3b): perimetr nie czyta i nie pisze
+`steps`, więc host jest jedynym writerem i woła go z tym samym `session_id`,
+pod którym sam zapisuje. Jeden krok = jeden wiersz `steps`, zero sesji
+`task='mcp'`.
 
 Zasady, które ten klient trzyma:
 
@@ -175,11 +181,14 @@ def validate_arguments(schema: dict | None, args: Any) -> list[str]:
     return errors
 
 
-def contract_compatible(reported: str, expected: str = "0.1") -> bool:
+def contract_compatible(reported: str, expected: str = "0.3") -> bool:
     """Zgodność kontraktu po major version.
 
-    Serwer 0.1–0.3 różni się dodatkami, nie semantyką wywołania, więc
-    ten sam host rozmawia z każdym 0.x. Różny major to jawne zerwanie.
+    Negocjacja `initialize` akceptuje starszy minor (0.2), żeby dało się
+    rozpoznać stary perimetr i powiedzieć to wprost. To NIE znaczy, że host
+    z nim pracuje: host wymaga perimetru 0.3+ (T3), bo spawnuje go z
+    `--stateless`; starsza binarka odrzuca flagę i start kończy się
+    `McpTransport` z wymogiem wersji. Różny major to jawne zerwanie.
     """
 
     def major(version: str) -> str:
@@ -219,9 +228,12 @@ def resolve_binary(explicit: str | None = None, repo_root: Path | None = None) -
 class McpClient:
     """Jeden proces trust core, jedno stdio, sekwencyjne wywołania."""
 
-    def __init__(self, binary: Path, workspace: Path) -> None:
+    def __init__(
+        self, binary: Path, workspace: Path, *, stateless: bool = True
+    ) -> None:
         self.binary = Path(binary)
         self.workspace = Path(workspace)
+        self.stateless = stateless
         self.contract_version: str | None = None
         self.server_info: dict = {}
         self._next_id = 0
@@ -240,16 +252,20 @@ class McpClient:
         workspace: Path,
         binary: Path | None = None,
         *,
-        expected_contract: str = "0.1",
+        expected_contract: str = "0.3",
+        stateless: bool = True,
     ) -> "McpClient":
-        client = cls(binary or resolve_binary(), workspace)
+        client = cls(binary or resolve_binary(), workspace, stateless=stateless)
         client.start(expected_contract=expected_contract)
         return client
 
-    def start(self, *, expected_contract: str = "0.1") -> None:
+    def start(self, *, expected_contract: str = "0.3") -> None:
+        argv = [str(self.binary), "mcp", "--workspace", str(self.workspace)]
+        if self.stateless:
+            argv.append("--stateless")
         try:
             self._proc = subprocess.Popen(
-                [str(self.binary), "mcp", "--workspace", str(self.workspace)],
+                argv,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -268,17 +284,29 @@ class McpClient:
         self._err_reader = threading.Thread(target=self._pump_stderr, daemon=True)
         self._err_reader.start()
 
-        info = self.request(
-            "initialize",
-            {
-                "protocolVersion": PROTOCOL_VERSION,
-                "clientInfo": {"name": "ardntai-py", "version": "0.1.0"},
-            },
-        )
+        try:
+            info = self.request(
+                "initialize",
+                {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "clientInfo": {"name": "ardntai-py", "version": "0.1.0"},
+                },
+            )
+        except McpError as exc:
+            tail = "; ".join(self.stderr_tail(3))
+            self.close()
+            raise McpTransport(
+                "handshake MCP nieudany: {}. Host wymaga perimetru 0.3+ "
+                "(T3, `--stateless`); starsza binarka odrzuca te flage{}.".format(
+                    exc.message, ": " + tail if tail else ""
+                )
+            ) from exc
         reported = str(info.get("contractVersion", ""))
         if not contract_compatible(reported, expected_contract):
+            self.close()
             raise McpTransport(
-                "serwer MCP zglasza kontrakt '{}', host oczekuje '{}' (zgodnosc po major)".format(
+                "serwer MCP zglasza kontrakt '{}', host wymaga '{}' "
+                "((T3, `--stateless`); zgodnosc po major)".format(
                     reported, expected_contract
                 )
             )

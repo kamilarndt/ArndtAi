@@ -7,7 +7,7 @@ Kolejność czytania: `README.md` (korzeń) → ten plik → `STATUS.md` →
 |---|---|---|
 | `../README.md` | czym jest projekt, jak uruchomić, gwarancje | żywy |
 | `../AGENTS.md` | zasady pracy agenta w tym repo, układ katalogów | żywy |
-| `../GATES.md` | bramki akceptacji G1–G46 + komendy i dowody | żywy (dopisywany) |
+| `../GATES.md` | bramki akceptacji G1–G47 + komendy i dowody | żywy (dopisywany) |
 | `STATUS.md` | co działa, co zamknięte po audycie, co otwarte | żywy (aktualizuj przy zmianie stanu) |
 | `ARCHITECTURE.md` | moduły, pętla, magazyn, sandbox, provider, web | żywy (opis stanu faktycznego) |
 | `contracts/mcp.md` | koperta wywołań MCP, kody błędów, timeouty | **zamrożony v0.3** (kod: `CONTRACT_VERSION = 0.3`) |

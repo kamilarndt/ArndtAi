@@ -84,6 +84,23 @@ class WorkspaceCase(unittest.TestCase):
                 (session_id,),
             ).fetchall()
 
+    def steps_in(self, workspace, session_id: str | None = None) -> list[tuple]:
+        """Jak `steps`, ale dla wskazanego workspace (testy z podkatalogami)."""
+        import sqlite3
+
+        path = Path(workspace) / ".agent" / "state.db"
+        with sqlite3.connect(str(path)) as conn:
+            if session_id is None:
+                return conn.execute(
+                    "SELECT session_id, step_id, tool, status, result_json FROM steps"
+                    " ORDER BY session_id, step_id"
+                ).fetchall()
+            return conn.execute(
+                "SELECT session_id, step_id, tool, status, result_json FROM steps"
+                " WHERE session_id=? ORDER BY step_id",
+                (session_id,),
+            ).fetchall()
+
     def task_status(self, task_id: str) -> str | None:
         with self.db() as conn:
             row = conn.execute(

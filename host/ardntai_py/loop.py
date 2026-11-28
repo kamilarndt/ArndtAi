@@ -8,8 +8,10 @@ Bramki w T2:
   wysłaniem; niezgodność to `SCHEMA_ERROR` i brak efektu,
 - **budżet** — maksymalna liczba kroków (`--max-steps`, domyślnie 8),
 - **stan** — `proposed` przed `tools/call`, `done` + wynik po; brak wiersza
-  `proposed` (błąd zapisu) zatrzymuje efekt, a krok `proposed` po crashu jest
-  raportowany jako `UNKNOWN` i nigdy nie powtarzany (at-most-once).
+  `proposed` (błąd zapisu) zatrzymuje efekt. Krok przerwany przed wynikiem
+  dziedziczy politykę z klasy efektu (`app/src/tools.rs`): `read`/`idempotent`
+  wolno powtórzyć, `non_idempotent`/`irreversible` dają `UNKNOWN` bez
+  powtórki (at-most-once).
 
 Plan jest deterministyczny (ta sama gramatyka co mock w Rust: `write a.txt :: x;
 read a.txt`), więc walking skeleton nie potrzebuje modelu. Provider jest poza
@@ -32,15 +34,30 @@ from .mcp import ToolResult, validate_arguments
 
 MAX_STEPS_DEFAULT = 8
 
-#: Klasa efektu per narzędzie — zalążek T3 (`done`/`failed`/`unknown`).
+#: Klasa efektu per narzędzie — jedno źródło prawdy wspólne z rdzeniem
+#: (`app/src/tools.rs::effect_class`). Host nie może mieć własnej, rozjeżdżonej
+#: tabeli: `memory.ingest` jest `idempotent` (nadpisuje notatkę i dedupuje
+#: wpis w indeksie), a `notify.send` `non_idempotent` (powtórka wysyła drugi
+#: raz). Nieznana nazwa to bezpieczne `irreversible`.
 EFFECT_CLASS = {
     "fs.read": "read",
     "skill.load": "read",
     "fs.write": "idempotent",
+    "memory.ingest": "idempotent",
     "fs.append": "non_idempotent",
-    "memory.ingest": "non_idempotent",
-    "notify.send": "irreversible",
+    "notify.send": "non_idempotent",
 }
+
+#: Klasy, których krok przerwany przed wynikiem wolno powtórzyć (`Read` nie ma
+#: efektu, `Idempotent` daje ten sam stan). Reszta zostaje `unknown`
+#: (at-most-once). Ta sama polityka co `EffectClass::retry_after_crash`.
+RETRY_AFTER_CRASH = frozenset({"read", "idempotent"})
+
+
+def retry_after_crash(tool: str) -> bool:
+    """Czy krok `tool` przerwany przed wynikiem wolno wykonać ponownie."""
+    return EFFECT_CLASS.get(tool, "irreversible") in RETRY_AFTER_CRASH
+
 
 CRASH_ENV = "ARNDTAI_TEST_CRASH_AFTER_EFFECT"
 
@@ -232,10 +249,13 @@ class SessionLog:
 
 
 def recover_interrupted(store: store_mod.Store, out: Callable[[str], None]) -> list[StepOutcome]:
-    """Zadania `running` z krokiem `proposed` → `abandoned` + raport `UNKNOWN`.
+    """Zadania `running` z krokiem `proposed` → `abandoned` + raport.
 
-    To jest cała polityka at-most-once: host nie wie, czy efekt zdążył zajść,
-    więc mówi `UNKNOWN` i nie powtarza kroku.
+    Polityka jest wspólna z rdzeniem (`EffectClass::retry_after_crash`):
+    `read`/`idempotent` wolno powtórzyć w tej samej sesji (raport
+    `retryable`), `non_idempotent`/`irreversible` kończą się `UNKNOWN` bez
+    powtórki (at-most-once). Wiersz i tak jest zamykany jako `abandoned`, bo
+    bez planu nie wiemy, czy powtórka w ogóle nastąpi.
     """
     recovered: list[StepOutcome] = []
     try:
@@ -253,24 +273,41 @@ def recover_interrupted(store: store_mod.Store, out: Callable[[str], None]) -> l
         for row in steps:
             if row.status != "proposed":
                 continue
+            effect = EFFECT_CLASS.get(row.tool, "irreversible")
             try:
                 store.mark_abandoned(task.session_id, row.step_id, store_mod.crash_note())
             except store_mod.StoreError as exc:
                 out("STORE_ERROR abandoned: {}".format(exc))
                 continue
-            outcome = StepOutcome(
-                step_id=row.step_id,
-                tool=row.tool,
-                status="unknown",
-                effect_class=EFFECT_CLASS.get(row.tool, "unknown"),
-                detail="krok przerwany przed wynikiem; efekt mogl zajsc, nie powtarzam",
-            )
+            if effect in RETRY_AFTER_CRASH:
+                outcome = StepOutcome(
+                    step_id=row.step_id,
+                    tool=row.tool,
+                    status="retryable",
+                    effect_class=effect,
+                    detail=(
+                        "krok przerwany przed wynikiem; klasa {} — wolno "
+                        "powtorzyc bez duplikatu".format(effect)
+                    ),
+                )
+                out(
+                    "RETRYABLE session={} step={} tool={} — klasa {}, "
+                    "bezpieczna powtorka".format(task.session_id, row.step_id, row.tool, effect)
+                )
+            else:
+                outcome = StepOutcome(
+                    step_id=row.step_id,
+                    tool=row.tool,
+                    status="unknown",
+                    effect_class=effect,
+                    detail="krok przerwany przed wynikiem; efekt mogl zajsc, nie powtarzam",
+                )
+                out(
+                    "UNKNOWN session={} step={} tool={} — krok przerwany przed wynikiem, "
+                    "nie powtarzam (at-most-once)".format(task.session_id, row.step_id, row.tool)
+                )
             recovered.append(outcome)
             interrupted = True
-            out(
-                "UNKNOWN session={} step={} tool={} — krok przerwany przed wynikiem, "
-                "nie powtarzam (at-most-once)".format(task.session_id, row.step_id, row.tool)
-            )
         try:
             store.set_task_status(task.id, "unknown" if interrupted else "failed")
         except store_mod.StoreError as exc:
@@ -335,10 +372,17 @@ def run_task(
             raise PlanError("--resume: brak wskaznika .agent/resume")
         if recovered:
             status = UNKNOWN
-            reason = (
-                "sesja {} przerwana; kroki proposed zamkniete jako unknown, "
-                "zadanie nie jest powtarzane".format(pointer)
-            )
+            retryable = [step for step in recovered if step.status == "retryable"]
+            if retryable and len(retryable) == len(recovered):
+                reason = (
+                    "sesja {} przerwana; kroki read/idempotent mozna powtorzyc "
+                    "w tej samej sesji, --resume ich nie powtarza".format(pointer)
+                )
+            else:
+                reason = (
+                    "sesja {} przerwana; kroki proposed zamkniete jako unknown, "
+                    "zadanie nie jest powtarzane".format(pointer)
+                )
         else:
             status = FAILED
             reason = "sesja {} nie ma przerwanego kroku".format(pointer)
@@ -393,7 +437,7 @@ def run_task(
             out("GATE BUDGET przekroczony: {} > {}".format(index, max_steps))
             break
 
-        effect = EFFECT_CLASS.get(action.tool, "unknown")
+        effect = EFFECT_CLASS.get(action.tool, "irreversible")
 
         # Bramka profilu (T7): narzędzie spoza profilu nie jest wołane, nawet
         # jeśli jest w tools/list. Brak profilu = brak tej bramki.
@@ -451,6 +495,8 @@ def run_task(
 
         if prior is not None:
             same = prior.tool == action.tool and prior.args_json == args_json
+            # Klasa należy do ZAPISANEGO kroku: to jego efekt jest niepewny.
+            effect = EFFECT_CLASS.get(prior.tool, "irreversible")
             if same and prior.status == "done":
                 steps.append(
                     StepOutcome(
@@ -461,31 +507,72 @@ def run_task(
                 out("STEP {} {} replay (krok juz wykonany)".format(index, action.tool))
                 continue
             if prior.status in ("proposed", "abandoned"):
-                if prior.status == "proposed":
-                    try:
-                        store.mark_abandoned(session, index, store_mod.crash_note())
-                    except store_mod.StoreError as exc:
-                        out("STORE_ERROR abandoned: {}".format(exc))
-                steps.append(
-                    StepOutcome(
-                        index, action.tool, "unknown", effect_class=effect,
-                        detail="krok proposed przed wynikiem; nie powtarzam",
+                if not same:
+                    status, reason = FAILED, (
+                        "step {} jest juz uzyty z innymi argumentami (tool={})".format(
+                            index, prior.tool
+                        )
                     )
-                )
-                status, reason = UNKNOWN, "krok {} przerwany przed wynikiem".format(index)
-                out(
-                    "UNKNOWN step {} {} — proposed bez wyniku, nie powtarzam".format(
-                        index, action.tool
+                    out("FAILED {}".format(reason))
+                    break
+                if effect in RETRY_AFTER_CRASH:
+                    # At-least-once dla read/idempotent: powtórka z tą samą
+                    # treścią daje ten sam stan, więc krok wolno wykonać.
+                    if prior.status == "abandoned":
+                        try:
+                            store.reopen(session, index)
+                        except store_mod.StoreError as exc:
+                            status, reason = FAILED_STORE, (
+                                "nie mozna otworzyc kroku do powtorki: {}".format(exc)
+                            )
+                            out("FAILED_STORE {}".format(reason))
+                            log.event(
+                                "store_error", step=index, stage="reopen",
+                                message=str(exc),
+                            )
+                            break
+                    out(
+                        "STEP {} {} retry ({}) — wczesniej przerwany".format(
+                            index, action.tool, effect
+                        )
                     )
+                    log.event(
+                        "tool_retry", step=index, tool=action.tool,
+                        effect_class=effect,
+                    )
+                else:
+                    # At-most-once: efekt mógł zajść, więc `unknown`, nigdy
+                    # powtórka (append/notify mogłyby zdublować efekt).
+                    if prior.status == "proposed":
+                        try:
+                            store.mark_abandoned(session, index, store_mod.crash_note())
+                        except store_mod.StoreError as exc:
+                            out("STORE_ERROR abandoned: {}".format(exc))
+                    steps.append(
+                        StepOutcome(
+                            index, action.tool, "unknown", effect_class=effect,
+                            detail="krok proposed przed wynikiem; nie powtarzam",
+                        )
+                    )
+                    status, reason = UNKNOWN, (
+                        "krok {} przerwany przed wynikiem".format(index)
+                    )
+                    out(
+                        "UNKNOWN step {} {} — proposed bez wyniku, nie powtarzam".format(
+                            index, action.tool
+                        )
+                    )
+                    log.event("tool_result_skipped", step=index, tool=action.tool,
+                              reason="crash_before_result")
+                    break
+            else:
+                status, reason = FAILED, "step {} jest juz uzyty ze statusem '{}'".format(
+                    index, prior.status
                 )
-                log.event("tool_result_skipped", step=index, tool=action.tool,
-                          reason="crash_before_result")
+                out("FAILED {}".format(reason))
                 break
-            status, reason = FAILED, "step {} jest juz uzyty ze statusem '{}'".format(
-                index, prior.status
-            )
-            out("FAILED {}".format(reason))
-            break
+        else:
+            effect = EFFECT_CLASS.get(action.tool, "irreversible")
 
         try:
             store.proposed(session, index, action.tool, args_json)
@@ -504,7 +591,7 @@ def run_task(
             action.tool,
             action.args,
             task_id=task_id,
-            session_id=session + store_mod.CORE_SESSION_SUFFIX,
+            session_id=session,
             step_id=index,
         )
         log.event(

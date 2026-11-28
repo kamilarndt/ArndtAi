@@ -39,9 +39,13 @@ const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
 /// ten zestaw praw; roznica ABI 7/8 dotyczy praw, ktorych perimetr nie uzywa.
 const CRATE_MAX_ABI: ABI = ABI::V6;
 
-/// Katalogi, ktorych nie wolno podac jako workspace: sandbox na nich nie jest
-/// sandboxem (caly system albo dane uzytkownika bylyby "w workspace").
-const SYSTEM_DIRS: [&str; 8] = ["/", "/etc", "/usr", "/bin", "/lib", "/proc", "/dev", "/sys"];
+/// Drzewa systemowe, ktorych nie wolno podac jako workspace — ani one same,
+/// ani ich podkatalogi: `-w /etc/ssl` albo `-w /usr/lib` to nadal system,
+/// nie projekt. `/` obslugujemy osobno (dokladnie), bo `starts_with("/")`
+/// pasowaloby do kazdej sciezki.
+const SYSTEM_DIRS: [&str; 11] = [
+    "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/dev", "/sys", "/var", "/boot",
+];
 
 #[derive(Debug)]
 pub enum Error {
@@ -122,9 +126,13 @@ fn home_dir() -> Option<PathBuf> {
 /// katalog domowy albo jego przodek (np. `/home`). Sprawdzamy po kanonizacji,
 /// zeby `-w $HOME/..` nie omijalo reguly.
 fn validate_workspace(workspace: &Path) -> Result<(), Error> {
-    if SYSTEM_DIRS.iter().any(|dir| workspace == Path::new(dir)) {
+    if workspace == Path::new("/")
+        || SYSTEM_DIRS
+            .iter()
+            .any(|dir| workspace.starts_with(Path::new(dir)))
+    {
         return Err(Error::Workspace(format!(
-            "{} jest katalogiem systemowym; wybierz katalog projektu",
+            "{} jest katalogiem systemowym (albo jego podkatalogiem); wybierz katalog projektu",
             workspace.display()
         )));
     }
@@ -232,6 +240,18 @@ mod tests {
         ));
         assert!(matches!(
             validate_workspace(Path::new("/proc")),
+            Err(Error::Workspace(_))
+        ));
+        assert!(
+            matches!(validate_workspace(Path::new("/usr/lib")), Err(Error::Workspace(_))),
+            "podkatalog /usr musi byc odrzucony"
+        );
+        assert!(
+            matches!(validate_workspace(Path::new("/etc/ssl")), Err(Error::Workspace(_))),
+            "podkatalog /etc musi byc odrzucony"
+        );
+        assert!(matches!(
+            validate_workspace(Path::new("/var")),
             Err(Error::Workspace(_))
         ));
         if let Some(home) = home_dir() {

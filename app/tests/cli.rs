@@ -1673,6 +1673,23 @@ fn mcp_refuses_home_and_root_workspace() {
         root.stderr
     );
 
+    for bad in ["/etc/ssl", "/usr/lib"] {
+        let out = run(&dir, &["mcp", "-w", bad]);
+        assert_eq!(out.code, 2, "{} -> stderr: {}", bad, out.stderr);
+        assert!(
+            out.stderr.contains("katalogiem systemowym"),
+            "{} -> stderr: {}",
+            bad,
+            out.stderr
+        );
+    }
+    // Pozytyw: zwykly katalog projektu w /tmp ma byc przyjety (0 albo SKIP 77).
+    let ok = run(&dir, &["mcp", "-w", dir.to_str().unwrap()]);
+    if !skip_without_landlock(&ok, "mcp_refuses_home_and_root_workspace (pozytyw)") {
+        assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+        assert!(ok.stderr.contains("Landlock ABI"), "stderr: {}", ok.stderr);
+    }
+
     if let Ok(home) = std::env::var("HOME") {
         if !home.trim().is_empty() {
             let out = run(&dir, &["mcp", "-w", &home]);

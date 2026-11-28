@@ -291,8 +291,10 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   **Walidacja workspace (review, wysoka):** po kanonizacji `restrict` odrzuca
   `Error::Workspace` dla `/`, `/etc`, `/usr`, `/bin`, `/lib`, `/proc`, `/dev`,
   `/sys`, `$HOME` i kazdego przodka `$HOME` (np. `/home`) — exit 2, zanim
-  powstanie ruleset; `mcp -w $HOME` nie przepuszcza juz `~/.ssh`. `mcp`
-  tworzy brakujacy workspace (`create_dir_all`) przed walidacja, wiec
+  powstanie ruleset; `mcp -w $HOME` nie przepuszcza juz `~/.ssh`. Guard dziala
+  na poddrzewach (`starts_with`), nie tylko na dokladnych sciezkach: `/etc/ssl`,
+  `/usr/lib`, `/usr/share`, `/var`, `/lib64` -> 2, a `/tmp/<projekt>` -> 0.
+  `mcp` tworzy brakujacy workspace (`create_dir_all`) przed walidacja, wiec
   `mcp -w <nowy katalog>` startuje jak wczesniej.
   **Probe (review, srednie):** exit 3 tylko dla `PermissionDenied`/`EACCES`;
   `ENOENT` = 4, inny blad (np. `ENOTDIR`) = 5. Probe robi tez create+write+unlink
@@ -308,8 +310,18 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   (`crate_abi(8) == ABI::V6`).
   **Dowod reczny (surowy stdout+stderr, workspace `/tmp/arndtai-g34-ws`,
   2026-11-28):** `a.txt` -> 0, `/etc/hostname` -> 3, symlink -> `/etc/hostname`
-  -> 3; kazda odmowa to `EACCES` jadra. sha256 calego strumienia (trzy komendy,
-  w tej kolejnosci) = `ca482af9382db22182a806a4153149933d147d8d998b5af280bc24db90480bdc`.
+  -> 3; kazda odmowa to `EACCES` jadra. Receptura odtwarzajaca hash bez
+  zgadywania:
+      BIN=/home/karndt/projects/ArndtAi-t4/app/target/debug/ardntai
+      rm -rf /tmp/arndtai-g34-ws && mkdir -p /tmp/arndtai-g34-ws
+      echo ok > /tmp/arndtai-g34-ws/a.txt
+      ln -s /etc/hostname /tmp/arndtai-g34-ws/link
+      cd /tmp/arndtai-g34-ws
+      { BIN sandbox-probe a.txt; echo "exit=$?";
+        BIN sandbox-probe /etc/hostname; echo "exit=$?";
+        BIN sandbox-probe link; echo "exit=$?"; } > /tmp/g34.txt 2>&1
+      sha256sum /tmp/g34.txt
+  Wynik: `ca482af9382db22182a806a4153149933d147d8d998b5af280bc24db90480bdc`.
   Dodatkowo `~/.bashrc` i `/proc/self/status` -> 3; `brak.txt` -> 4;
   `a.txt/x` -> 5. Reprodukcja: `cd /tmp/arndtai-g34-ws && /home/karndt/projects/ArndtAi-t4/app/target/debug/ardntai sandbox-probe a.txt`.
   `make verify` (2026-11-28): 5/5 checkow, exit 0 (build, own-tests, demo,

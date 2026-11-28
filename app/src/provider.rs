@@ -337,6 +337,14 @@ impl MockBrain {
                         args: json!({ "message": rest }),
                     });
                 }
+                "ingest" | "wgraj" => {
+                    if let Some((path, title)) = rest.split_once("::") {
+                        script.push(Action::Tool {
+                            name: "memory.ingest".to_string(),
+                            args: json!({ "path": path.trim(), "title": title.trim() }),
+                        });
+                    }
+                }
                 _ => {}
             }
         }

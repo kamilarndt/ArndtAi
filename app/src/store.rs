@@ -14,39 +14,42 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// W buildzie produkcyjnym modul i wywolanie nie istnieja.
 #[cfg(test)]
 pub mod test_faults {
+    use std::collections::HashSet;
     use std::sync::Mutex;
 
-    static FAIL_PROPOSED_FOR: Mutex<Option<String>> = Mutex::new(None);
-    static FAIL_COMPLETE_FOR: Mutex<Option<String>> = Mutex::new(None);
-    static FAIL_FETCH_FOR: Mutex<Option<String>> = Mutex::new(None);
+    // Zbior, nie jeden slot: testy w jednym procesie biegna rownolegle, wiec
+    // drugi `fail_next_*` nie moze nadpisac awarii czekajacej dla innej sesji.
+    static FAIL_PROPOSED_FOR: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    static FAIL_COMPLETE_FOR: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    static FAIL_FETCH_FOR: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+    fn arm(slot: &Mutex<Option<HashSet<String>>>, session_id: &str) {
+        if let Ok(mut slot) = slot.lock() {
+            slot.get_or_insert_with(HashSet::new)
+                .insert(session_id.to_string());
+        }
+    }
 
     pub fn fail_next_proposed_for(session_id: &str) {
-        if let Ok(mut slot) = FAIL_PROPOSED_FOR.lock() {
-            *slot = Some(session_id.to_string());
-        }
+        arm(&FAIL_PROPOSED_FOR, session_id);
     }
 
     pub fn fail_next_complete_for(session_id: &str) {
-        if let Ok(mut slot) = FAIL_COMPLETE_FOR.lock() {
-            *slot = Some(session_id.to_string());
-        }
+        arm(&FAIL_COMPLETE_FOR, session_id);
     }
 
     pub fn fail_next_fetch_for(session_id: &str) {
-        if let Ok(mut slot) = FAIL_FETCH_FOR.lock() {
-            *slot = Some(session_id.to_string());
-        }
+        arm(&FAIL_FETCH_FOR, session_id);
     }
 
-    fn take(slot: &Mutex<Option<String>>, session_id: &str) -> bool {
+    fn take(slot: &Mutex<Option<HashSet<String>>>, session_id: &str) -> bool {
         let Ok(mut slot) = slot.lock() else {
             return false;
         };
-        if slot.as_deref() == Some(session_id) {
-            *slot = None;
-            return true;
+        match slot.as_mut() {
+            Some(pending) => pending.remove(session_id),
+            None => false,
         }
-        false
     }
 
     pub fn take_failure(session_id: &str) -> bool {
@@ -466,6 +469,12 @@ impl Store {
 
     /// Krok, ktory byl `proposed` w chwili crashu, jest zamykany jako `abandoned`:
     /// at-most-once — efekt mogl juz czesciowo zajsc, wiec nie powtarzamy.
+    ///
+    /// Od T3 pętla nie tworzy juz nowych `abandoned` (klasa decyduje o retry
+    /// albo `unknown`), ale metoda zostaje: stare bazy i testy maja wiersze
+    /// `abandoned`, a magazyn musi umiec je odtworzyc i otworzyc przez
+    /// [`Store::reopen`].
+    #[allow(dead_code)]
     pub fn mark_abandoned(
         &self,
         session_id: &str,
@@ -489,7 +498,60 @@ impl Store {
         Ok(())
     }
 
+    /// Krok `abandoned`, ktorego klasa efektu pozwala na powtorke
+    /// (`read`/`idempotent`), wraca do `proposed`: wynik zostaje wyczyszczony,
+    /// wiec `complete` znow ma z czego wyjsc. `done`/`unknown`/`proposed`
+    /// nie zmieniaja sie — tylko `abandoned` jest tu legalnym wejsciem.
+    pub fn reopen(&self, session_id: &str, step_id: u64) -> Result<(), String> {
+        let c = self.conn()?;
+        let changed = c
+            .execute(
+                "UPDATE steps SET status='proposed', result_json=NULL
+                 WHERE session_id=?1 AND step_id=?2 AND status='abandoned'",
+                params![session_id, step_id as i64],
+            )
+            .map_err(|e| format!("sqlite reopen: {}", e))?;
+        if changed == 0 {
+            return Err(format!(
+                "sqlite reopen: krok {} nie byl w stanie abandoned",
+                step_id
+            ));
+        }
+        Ok(())
+    }
+
+    /// T3 (#5): krok po efekcie, ktorego wyniku nie znamy, konczy sie jako
+    /// `unknown`, nie `failed`. To nie to samo co `abandoned`: `unknown` mowi
+    /// wprost „efekt mogl zajsc", wiec model nie moze go powtorzyc. Wolno go
+    /// zapisac tylko z `proposed` — `done`/`abandoned`/`unknown` zostaja.
+    pub fn mark_unknown(
+        &self,
+        session_id: &str,
+        step_id: u64,
+        note_json: &str,
+    ) -> Result<(), String> {
+        let c = self.conn()?;
+        let changed = c
+            .execute(
+                "UPDATE steps SET status='unknown', result_json=?3
+                 WHERE session_id=?1 AND step_id=?2 AND status='proposed'",
+                params![session_id, step_id as i64, note_json],
+            )
+            .map_err(|e| format!("sqlite unknown: {}", e))?;
+        if changed == 0 {
+            return Err(format!(
+                "sqlite unknown: krok {} nie byl w stanie proposed",
+                step_id
+            ));
+        }
+        Ok(())
+    }
+
     /// Po wykonaniu: `done` + wynik. Zwykly update (bez outbox).
+    ///
+    /// T3 (#5): tylko z `proposed`. Powtorka nie nadpisuje zapisanego wyniku
+    /// ani nie wskrzesza `abandoned`/`unknown` — inaczej replay po crashu
+    /// klamalby.
     pub fn complete(
         &self,
         session_id: &str,
@@ -503,13 +565,14 @@ impl Store {
         let c = self.conn()?;
         let changed = c
             .execute(
-                "UPDATE steps SET status='done', result_json=?3 WHERE session_id=?1 AND step_id=?2",
+                "UPDATE steps SET status='done', result_json=?3
+                 WHERE session_id=?1 AND step_id=?2 AND status='proposed'",
                 params![session_id, step_id as i64, result_json],
             )
             .map_err(|e| format!("sqlite complete: {}", e))?;
         if changed == 0 {
             return Err(format!(
-                "sqlite complete: krok {} nie istnieje w tabeli steps",
+                "sqlite complete: krok {} nie byl w stanie proposed",
                 step_id
             ));
         }
@@ -517,6 +580,9 @@ impl Store {
     }
 
     /// `notify.send`: zmiana statusu kroku + rekord w outbox w TEJ SAMEJ transakcji.
+    ///
+    /// Idempotentny tylko dla dokladnie tego samego wyniku na kroku `done`
+    /// (replay transakcji); inny wynik albo status inny niz `proposed` to blad.
     pub fn complete_with_outbox(
         &self,
         session_id: &str,
@@ -528,23 +594,38 @@ impl Store {
         let tx = c.transaction().map_err(|e| format!("sqlite tx: {}", e))?;
         let changed = tx
             .execute(
-                "UPDATE steps SET status='done', result_json=?3 WHERE session_id=?1 AND step_id=?2",
+                "UPDATE steps SET status='done', result_json=?3
+                 WHERE session_id=?1 AND step_id=?2 AND status='proposed'",
                 params![session_id, step_id as i64, result_json],
             )
             .map_err(|e| format!("sqlite complete: {}", e))?;
         if changed == 0 {
-            return Err(format!(
-                "sqlite complete: krok {} nie istnieje w tabeli steps",
-                step_id
-            ));
+            let existing: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT status, result_json FROM steps WHERE session_id=?1 AND step_id=?2",
+                    params![session_id, step_id as i64],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok();
+            match existing {
+                // Ta sama transakcja powtorzona: wynik juz zapisany, nic nie zmieniamy.
+                Some((status, Some(stored))) if status == "done" && stored == result_json => {}
+                _ => {
+                    return Err(format!(
+                        "sqlite complete: krok {} nie byl w stanie proposed",
+                        step_id
+                    ))
+                }
+            }
+        } else {
+            // Idempotentne: powtorka tej samej transakcji nie dubluje efektu.
+            tx.execute(
+                "INSERT OR IGNORE INTO outbox(session_id, step_id, payload, created_at)
+                 VALUES(?1, ?2, ?3, ?4)",
+                params![session_id, step_id as i64, outbox_payload, now_ts()],
+            )
+            .map_err(|e| format!("sqlite outbox: {}", e))?;
         }
-        // Idempotentne: powtorka tej samej transakcji nie dubluje efektu.
-        tx.execute(
-            "INSERT OR IGNORE INTO outbox(session_id, step_id, payload, created_at)
-             VALUES(?1, ?2, ?3, ?4)",
-            params![session_id, step_id as i64, outbox_payload, now_ts()],
-        )
-        .map_err(|e| format!("sqlite outbox: {}", e))?;
         tx.commit().map_err(|e| format!("sqlite commit: {}", e))?;
         Ok(())
     }
@@ -820,6 +901,89 @@ mod tests {
         store.init().unwrap();
         store.create_session("s1", "t").unwrap();
         assert!(store.complete("s1", 7, "{}").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T3 (#5): `unknown` wchodzi tylko z `proposed`; `complete` nie wskrzesza
+    /// `abandoned`/`unknown`, a zapisanego `done` nie da sie nadpisac.
+    #[test]
+    fn unknown_comes_only_from_proposed_and_done_cannot_be_overwritten() {
+        let dir = test_dir("unknown-guard");
+        let store = Store::for_workspace(&dir);
+        store.init().unwrap();
+        store.create_session("s-unknown-guard", "t").unwrap();
+
+        store
+            .proposed("s-unknown-guard", 1, "fs.append", "{}")
+            .unwrap();
+        store
+            .mark_unknown(
+                "s-unknown-guard",
+                1,
+                "{\"reason\":\"effect_may_have_happened\"}",
+            )
+            .unwrap();
+        let row = store.fetch_step("s-unknown-guard", 1).unwrap().unwrap();
+        assert_eq!(row.status, "unknown");
+        assert!(row
+            .result_json
+            .unwrap()
+            .contains("effect_may_have_happened"));
+        assert!(
+            store
+                .complete("s-unknown-guard", 1, "{\"ok\":true}")
+                .is_err(),
+            "unknown nie moze wrocic do done"
+        );
+        assert!(
+            store.mark_unknown("s-unknown-guard", 1, "{}").is_err(),
+            "nie z unknown"
+        );
+
+        store
+            .proposed("s-unknown-guard", 2, "fs.write", "{}")
+            .unwrap();
+        store
+            .complete("s-unknown-guard", 2, "{\"ok\":true}")
+            .unwrap();
+        assert!(
+            store
+                .complete("s-unknown-guard", 2, "{\"ok\":false}")
+                .is_err(),
+            "done nie moze byc nadpisany innym wynikiem"
+        );
+        assert!(
+            store.mark_abandoned("s-unknown-guard", 2, "{}").is_err(),
+            "done nie moze stac sie abandoned"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T3 (#5): `reopen` jest jedyna droga z `abandoned` z powrotem do
+    /// `proposed` — dla klas `read`/`idempotent` wolno wykonac krok jeszcze raz.
+    #[test]
+    fn reopen_resets_only_an_abandoned_step() {
+        let dir = test_dir("reopen");
+        let store = Store::for_workspace(&dir);
+        store.init().unwrap();
+        store.create_session("s-reopen", "t").unwrap();
+
+        store.proposed("s-reopen", 1, "fs.write", "{}").unwrap();
+        store
+            .mark_abandoned("s-reopen", 1, "{\"skipped\":true}")
+            .unwrap();
+        store.reopen("s-reopen", 1).unwrap();
+        let row = store.fetch_step("s-reopen", 1).unwrap().unwrap();
+        assert_eq!(row.status, "proposed");
+        assert!(row.result_json.is_none(), "stary wynik nie moze zostac");
+        store.complete("s-reopen", 1, "{\"ok\":true}").unwrap();
+        assert!(
+            store.reopen("s-reopen", 1).is_err(),
+            "done nie wraca do proposed"
+        );
+
+        store.proposed("s-reopen", 2, "fs.append", "{}").unwrap();
+        assert!(store.reopen("s-reopen", 2).is_err(), "proposed juz jest");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

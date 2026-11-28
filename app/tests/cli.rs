@@ -1219,28 +1219,28 @@ fn mcp_resume_replays_a_done_step_without_reexecuting_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Krok `proposed` bez wyniku (proces zabity w środku narzędzia) po
-/// wznowieniu jest `abandoned`: zero powtórzenia efektu, a tura idzie dalej.
-/// FIFO jest tu narzędziem: `fs.read` otwiera je do czytania i czeka na
-/// pisarza, więc proces naprawdę ginie „w środku" narzędzia, nie po nim.
+/// Krok `proposed` bez wyniku po SIGKILL w środku narzędzia. Od T3 klasa
+/// decyduje o wznowieniu: `notify.send` jest `non_idempotent`, więc krok
+/// kończy się `unknown` (exit 3) bez drugiego otwarcia FIFO; `fs.read`
+/// i `fs.write` wolno by było powtórzyć.
 #[test]
-fn killing_the_process_inside_the_tool_leaves_the_step_abandoned() {
+fn killing_the_process_inside_a_non_idempotent_tool_reports_unknown() {
     let dir = temp_dir("kill-tool");
     let ws = dir.join("ws");
-    std::fs::create_dir_all(&ws).unwrap();
-    let fifo = ws.join("cel.txt");
+    std::fs::create_dir_all(ws.join(".agent").join("outbox")).unwrap();
+    let fifo = ws.join(".agent").join("outbox").join("notifications.log");
     let made = Command::new("mkfifo")
         .arg(&fifo)
         .status()
         .expect("mkfifo powinien byc dostepny");
     assert!(made.success(), "mkfifo musi utworzyc fifo");
 
-    let (base, _) = fake_model(vec![
-        "{\"thought\":\"czytam\",\"tool\":\"fs.read\",\"args\":{\"path\":\"cel.txt\"}}".to_string(),
-    ]);
+    let notify =
+        "{\"thought\":\"powiadamiam\",\"tool\":\"notify.send\",\"args\":{\"message\":\"raz\"}}";
+    let (base, _) = fake_model(vec![notify.to_string()]);
     let mut child = spawn_bin(
         &ws,
-        &["run", "zapisz", "--provider", "openai", "--no-mcp", "-q"],
+        &["run", "powiadom", "--provider", "openai", "--no-mcp", "-q"],
         &[
             ("ARNDTAI_API_KEY", "test-key"),
             ("ARNDTAI_BASE_URL", base.as_str()),
@@ -1251,21 +1251,16 @@ fn killing_the_process_inside_the_tool_leaves_the_step_abandoned() {
         "\"kind\":\"tool_call\"",
         std::time::Duration::from_secs(10),
     );
-    // Zaraz po `tool_call` narzędzie blokuje się na FIFO; krok jest `proposed`.
+    // Zaraz po `tool_call` notify blokuje się na FIFO; krok jest `proposed`.
     child.kill().expect("SIGKILL na dziecku");
     let _ = child.wait();
 
-    // Ten sam krok jeszcze raz, a potem koniec: przerwany `proposed` musi
-    // zostać pominięty, zamiast czekać drugi raz na FIFO.
-    let (resume_base, _) = fake_model(vec![
-        "{\"thought\":\"czytam\",\"tool\":\"fs.read\",\"args\":{\"path\":\"cel.txt\"}}".to_string(),
-        FINISH_ANSWER.to_string(),
-    ]);
+    let (resume_base, _) = fake_model(vec![notify.to_string(), FINISH_ANSWER.to_string()]);
     let out = run_env_within(
         &ws,
         &[
             "run",
-            "zapisz",
+            "powiadom",
             "--provider",
             "openai",
             "--no-mcp",
@@ -1279,16 +1274,20 @@ fn killing_the_process_inside_the_tool_leaves_the_step_abandoned() {
         std::time::Duration::from_secs(30),
     );
     let both = format!("{}\n{}", out.stdout, out.stderr);
-    assert_eq!(out.code, 0, "wznowienie ma przejsc:\n{}", both);
+    assert_eq!(
+        out.code, 3,
+        "unknown to trzeci wynik, nie failed:\n{}",
+        both
+    );
     let text = transcript(&ws);
     assert!(
-        text.contains("\"kind\":\"tool_result_skipped\""),
-        "krok przerwany przed wynikiem ma byc pominiety:\n{}",
+        text.contains("\"kind\":\"tool_result_unknown\""),
+        "krok nieidempotentny po crashu ma byc unknown:\n{}",
         text
     );
     assert!(
-        text.contains("crash_before_result"),
-        "pominiecie ma powod `crash_before_result`:\n{}",
+        text.contains("crash_before_result") && text.contains("nie powtarzaj"),
+        "unknown ma powod i zakaz powtorki:\n{}",
         text
     );
     assert!(
@@ -1919,4 +1918,123 @@ fn screenshot_option_takes_a_custom_size_and_rejects_a_missing_path() {
         missing.stderr
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T3 (#5): `mcp --stateless` to prawdziwy proces bez `store` — narzedzie
+/// dziala, powtorka `step_id` nie jest deduplikowana (to rola hosta), a
+/// `.agent/state.db` nie powstaje. Na jadrze bez Landlocka test jest SKIP.
+#[test]
+fn mcp_stateless_executes_without_creating_a_state_database() {
+    use std::process::Stdio;
+
+    let dir = temp_dir("mcp-stateless");
+    let mut child = Command::new(bin_path())
+        .args(["mcp", "--stateless", "-w", dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("serwer mcp powinien wystartowac");
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fs.write","arguments":{"path":"a.txt","content":"pierwszy"},"task_id":"t1","session_id":"s1","step_id":1}}"#.to_string(),
+        // Ten sam `step_id`: bez stanu perimetr nie ma czym rozpoznac replayu.
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fs.write","arguments":{"path":"a.txt","content":"drugi"},"task_id":"t1","session_id":"s1","step_id":1}}"#.to_string(),
+        // Notify pisze outbox (efekt narzedzia) — to jeszcze nie stan perimetru.
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"notify.send","arguments":{"message":"hej"},"task_id":"t1","session_id":"s1","step_id":2}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":5,"method":"shutdown","params":{}}"#.to_string(),
+    ];
+    {
+        let stdin = child.stdin.as_mut().expect("stdin serwera");
+        for request in &requests {
+            writeln!(stdin, "{}", request).expect("zapis do serwera mcp");
+        }
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("serwer mcp konczy sie");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() == Some(NO_LANDLOCK) {
+        eprintln!(
+            "SKIP mcp_stateless_executes_without_creating_a_state_database: jadro bez Landlocka"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert!(
+        out.status.success(),
+        "exit={:?} stderr: {}",
+        out.status.code(),
+        stderr
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.matches("\"isError\":false").count(),
+        3,
+        "dwa zapisy z tym samym step_id i notify musza dojsc do narzedzia: {}",
+        stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "drugi",
+        "stateless wykonuje kazde wywolanie; dedup nalezy do jedynego writera"
+    );
+    assert!(
+        dir.join(".agent")
+            .join("outbox")
+            .join("notifications.log")
+            .exists(),
+        "outbox to efekt notify, nie stan perimetru"
+    );
+    assert!(
+        !dir.join(".agent").join("state.db").exists(),
+        "--stateless nie moze utworzyc .agent/state.db ani zadnych wierszy"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T3 (#5): `UNKNOWN` to trzeci wynik, nie `FAILED_*` — CLI wychodzi kodem 3
+/// (jak host Pythona), a zwykla porazka nadal kodem 1.
+#[test]
+fn unknown_status_exits_with_3_and_failed_stays_1() {
+    let dir = temp_dir("exit-unknown");
+    std::fs::create_dir_all(dir.join(".agent").join("outbox").join("notifications.log")).unwrap();
+    let unknown = run(
+        &dir,
+        &["run", "notify hej", "--provider", "mock", "--no-mcp"],
+    );
+    assert_eq!(
+        unknown.code, 3,
+        "stdout:\n{}\nstderr:\n{}",
+        unknown.stdout, unknown.stderr
+    );
+    assert!(
+        unknown.stdout.contains("Status: UNKNOWN"),
+        "stdout musi nazwac trzeci wynik:\n{}",
+        unknown.stdout
+    );
+    assert!(
+        unknown.stdout.contains("nie powtarzaj"),
+        "powod musi mowic modelowi, czego nie robic:\n{}",
+        unknown.stdout
+    );
+
+    let failed_dir = temp_dir("exit-failed");
+    let failed = run(
+        &failed_dir,
+        &[
+            "run",
+            "read ../a; read ../b; read ../c",
+            "--provider",
+            "mock",
+            "--no-mcp",
+        ],
+    );
+    assert_eq!(
+        failed.code, 1,
+        "trzy odmowy to FAILED_STALLED, nie UNKNOWN:\n{}\n{}",
+        failed.stdout, failed.stderr
+    );
+    assert!(failed.stdout.contains("FAILED_STALLED"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&failed_dir);
 }

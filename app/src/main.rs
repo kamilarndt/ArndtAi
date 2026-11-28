@@ -445,7 +445,7 @@ fn usage() {
     println!("                      bez zadania: ekran powitalny (ctrl+r sesje, ctrl+w lista)");
     println!("  arndtai demo      — sprawdzenia: petla z narzedziami, scope guard, allowlista,");
     println!("                      MCP, kontrakt narzedzi, dryf, poziomy pamieci");
-    println!("  arndtai mcp [--workspace FOLDER]   — serwer MCP po stdio (perimeter)");
+    println!("  arndtai mcp [--workspace FOLDER] [--stateless]  — serwer MCP po stdio (perimeter)");
     println!("  arndtai tools     — lista narzedzi perimeteru");
     println!("  arndtai skills [--memory lite|pro|ultra]  — osobowosc, skille i pamiec projektu");
     println!("  arndtai tick [--run]                       — reguly proaktywne z policies/*.json");
@@ -485,26 +485,14 @@ fn usage() {
 }
 
 fn serve_mcp(args: &[String]) -> i32 {
-    let mut workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-w" | "--workspace" => match args.get(i + 1) {
-                Some(v) => {
-                    workspace = PathBuf::from(v);
-                    i += 2;
-                }
-                None => {
-                    eprintln!("--workspace wymaga sciezki");
-                    return 2;
-                }
-            },
-            other => {
-                eprintln!("nieznany argument mcp: {}", other);
-                return 2;
-            }
+    let options = match mcp::parse_serve_args(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{}", message);
+            return 2;
         }
-    }
+    };
+    let workspace = options.workspace;
     // T4 (#6): perimetr zyje w granicy jadra, nie tylko w walidacji sciezek
     // w `tools.rs`. Landlock nalozony tutaj obejmuje caly proces `mcp` i jego
     // przyszle dzieci; workspace jest jedynym drzewem rw. Brak Landlocka to
@@ -544,7 +532,7 @@ fn serve_mcp(args: &[String]) -> i32 {
         restriction.abi,
         restriction.workspace.display()
     );
-    mcp::serve(workspace)
+    mcp::serve(workspace, options.stateless)
 }
 
 /// Sonda bramki G34. Nakłada Landlock na katalog biezacy, sprawdza zapis
@@ -798,6 +786,9 @@ fn run_task(args: &[String]) -> i32 {
     }
     match report.status.as_str() {
         "DONE" => 0,
+        // T3 (#5): `unknown` to nie porazka — efekt mogl zajsc. Ten sam kod
+        // co host Pythona (exit 3), zeby skrypty nie mylily ich z `FAILED_*`.
+        "UNKNOWN" | "DONE_UNVERIFIED" => 3,
         // Osobny kod: "ktos inny pracuje na tym workspace" to nie blad zadania.
         "FAILED_LOCKED" => 2,
         _ => 1,

@@ -1,6 +1,17 @@
-# Kontrakt eventów — v2 (2026-11-19)
+# Kontrakt eventów — v3 (2026-11-28)
 
-Zmiana v1 → v2: dodany typ `gate` (przejścia bramek w transkrypcie, wymóg
+Zmiana v2 → v3 (przyrostowa, T3/ADR-006):
+
+- `tool_call` i `tool_result` niosą nowe pole `effect_class`
+  (`read` / `idempotent` / `non_idempotent` / `irreversible`),
+- nowy typ `tool_result_unknown` — efekt mógł zajść, wyniku nie ma,
+- status kroku w `steps` może być `unknown` (obok `proposed`/`done`/`abandoned`),
+- `status` w `summary` może być `UNKNOWN`.
+
+Konsument v2 czyta v3 bez błędu: nieznane pole w `data` ignoruje, a nieznany
+`kind` pomija. Traci tylko rozróżnienie „efekt mógł zajść” i klasę efektu.
+Znaczenie istniejących pól i typów się nie zmienia. Zmiana v1 → v2 (2026-11-19):
+dodany typ `gate` (przejścia bramek w transkrypcie, wymóg
 `05-LOOP-AND-GATES.md`). Reszta bez zmian; konsument v1 czyta v2 bez błędu
 (nieznany `kind` pomija), ale traci telemetrię bramek.
 
@@ -8,7 +19,7 @@ Zmiana v1 → v2: dodany typ `gate` (przejścia bramek w transkrypcie, wymóg
 Każdy event to jedna linia JSONL w `.agent/sessions/<session_id>.jsonl`:
 
 ```json
-{"at": 1794534331, "kind": "tool_call", "data": {"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "x"}}}
+{"at": 1794534331, "kind": "tool_call", "data": {"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "x"}, "effect_class": "idempotent"}}
 ```
 
 - `at` — uniksowy czas w sekundach (u64),
@@ -24,10 +35,10 @@ wersja tego pliku, nie cicha zmiana.
 |---|---|---|
 | `task` | start sesji | `text` — zadanie |
 | `thought` | model zwrócił decyzję | `step`, `thought` |
-| `tool_call` | przed wykonaniem narzędzia | `step`, `tool`, `args` |
-| `tool_result` | po wykonaniu | `step`, `tool`, `ok`, `code`, `bytes`, `output` |
+| `tool_call` | przed wykonaniem narzędzia | `step`, `tool`, `args`, `effect_class` (v3) |
+| `tool_result` | po wykonaniu | `step`, `tool`, `ok`, `code`, `bytes`, `output`, `effect_class` (v3) |
+| `tool_result_unknown` | efekt mógł zajść, wyniku nie ma (v3) | `step`, `tool`, `effect_class`, `reason`, `message`, opcjonalnie `code` |
 | `tool_result_cached` | krok `done` odczytany z SQLite (wznowienie) | `step`, `tool`, `result` |
-| `tool_result_skipped` | krok `proposed` po crashu — at-most-once | `step`, `tool`, `reason` |
 | `denied` | bramka allowlisty/budżetu odrzuciła akcję | `step`, `tool`, `reason`, `drift` |
 | `store` | stan magazynu na starcie | `path`, `journal_mode`, `busy_timeout` |
 | `store_error` | błąd SQLite (nie zabija pętli) | `stage`, `message` |
@@ -36,12 +47,53 @@ wersja tego pliku, nie cicha zmiana.
 | `gate` | przejście etapu pętli (v2) | `stage`, `detail` |
 | `summary` | zawsze na końcu | `status`, `steps`, `tool_calls`, `denied`, `drift`, `reason` |
 
+`reason` w `tool_result_unknown` (v3): `crash_before_result` (krok `proposed`
+po crashu) albo `effect_may_have_happened` (błąd transportu/`IO_ERROR` po
+wywołaniu). `message` mówi modelowi wprost: „unknown — nie powtarzaj”.
+
+`tool_result_skipped` (v2) nie jest już emitowany od v3: krok po crashu
+dostaje `tool_result_unknown` (albo jest ponawiany, gdy klasa na to pozwala).
+Stare transkrypty nadal mogą go zawierać — to zapis historyczny, nie aktywny
+kontrakt; konsument może go pominąć albo pokazać jako historię.
+
+## Klasy efektu (v3, ADR-006)
+
+`effect_class` to jedno pole na narzędzie, wspólne dla pętli, eventów i
+przyszłego hosta. Mapowanie (`app/src/tools.rs::effect_class`):
+
+| narzędzie | `effect_class` | ponowienie po błędzie |
+|---|---|---|
+| `fs.read` | `read` | wolno — brak efektu ubocznego |
+| `skill.load` | `read` | wolno — tylko odczyt `SKILL.md` |
+| `fs.write` | `idempotent` | pełna treść + atomowy `rename`; powtórka daje ten sam stan |
+| `fs.append` | `non_idempotent` | nie — powtórka dopisuje tekst drugi raz |
+| `memory.ingest` | `idempotent` | notatka jest nadpisywana, wpis w `index.md` dedupowany |
+| `notify.send` | `non_idempotent` | nie — powtórka wysyła powiadomienie drugi raz |
+| nazwa spoza listy | `irreversible` | nie — bezpieczna klasa domyślna |
+
+`unknown` znaczy „efekt mógł zajść”, a nie „nie udało się”. Dlatego krok klasy
+innej niż `read`, po którym przyszedł błąd transportu albo `IO_ERROR`, kończy
+się `unknown` i nie jest powtarzany; dla `read` ten sam błąd to zwykły
+`failed`, a kolejna próba jest dozwolona.
+
+Niepewność bywa też **przed** efektem: `Rpc`, `Transport` i `InvalidJson`
+oznaczają, że nie wiemy, czy serwer zdążył wykonać narzędzie. Dla klasy innej
+niż `read` taki krok również dostaje `unknown` — świadomie akceptujemy koszt
+„nie powtarzamy czegoś, co może się nie stać” zamiast ryzyka duplikatu.
+Jawne odmowy (`DENIED`, `SCHEMA_ERROR`, `NOT_FOUND`) to `failed` bez efektu.
+
+Wyjątek `cfg.mcp` (stary rdzeń przez perimetr, TUI): kroki `steps` pisze
+serwer MCP, a rdzeń nie zapisuje `unknown` do cudzych wierszy. Raport zadania
+i eventy (`tool_result_unknown`, `summary.status = UNKNOWN`) mówią prawdę, ale
+wiersz kroku zostaje po stronie serwera — to osobny ticket (docelowo
+`--stateless` i jeden writer).
+
 `stage` w `gate`: `RECEIVED`, `PLANNING`, `STEP_PROPOSED`, `SCOPE_CHECK`,
 `POLICY_CHECK`, `EXECUTING`, `OBSERVE`, `STOP_CHECK`. Kolejność w pliku jest
 kolejnością wykonania; TUI tych eventów nie rysuje (telemetria), web UI rysuje.
 
-`status` w `summary`: `DONE`, `FAILED_BUDGET`, `FAILED_STALLED`, `FAILED_ERROR`,
-`FAILED_STEPS`.
+`status` w `summary`: `DONE`, `UNKNOWN` (v3), `FAILED_BUDGET`,
+`FAILED_STALLED`, `FAILED_ERROR`, `FAILED_STEPS`.
 
 ## Stan trwały (SQLite `.agent/state.db`)
 
@@ -50,14 +102,17 @@ Eventy to log; stan odtwarzalny jest w tabelach. Kontrakt między nimi:
 | tabela | kolumny | rola |
 |---|---|---|
 | `sessions` | `id`, `task`, `started_at` | jedna sesja = jeden plik JSONL |
-| `steps` | `session_id`, `step_id`, `tool`, `args_json`, `status`, `result_json` | `status` ∈ `proposed`/`done`/`abandoned`; klucz `(session_id, step_id)` |
+| `steps` | `session_id`, `step_id`, `tool`, `args_json`, `status`, `result_json` | `status` ∈ `proposed`/`done`/`abandoned`/`unknown` (v3); klucz `(session_id, step_id)` |
 | `outbox` | `session_id`, `step_id`, `payload`, `created_at` | unikalny per krok (`outbox_step_once`) |
 
 Reguły:
 
 1. `proposed` przed efektem ubocznym, `done` + `result_json` po nim — jedna transakcja z outboxem, gdy narzędziem jest `notify.send`.
-2. Wznowienie: `done` → wynik z `result_json`, zero wykonania. `proposed` → `abandoned`, zero wykonania (at-most-once).
-3. Jeden proces pisze (`PRAGMA journal_mode=WAL`, `busy_timeout=5000`); serwer MCP czyta i dopisuje własne kroki, ale nigdy nie dotyka cudzych wierszy.
+2. Wznowienie: `done` → wynik z `result_json`, zero wykonania. `proposed`/`abandoned` + klasa `read`/`idempotent` → krok wolno wykonać ponownie (at-least-once; `abandoned` wraca przez `reopen` do `proposed`). `proposed`/`abandoned` + klasa `non_idempotent`/`irreversible` → `unknown`, zero wykonania (at-most-once, reguła 4).
+3. `complete` przyjmuje wyłącznie krok `proposed`; nie wskrzesza `abandoned`/`unknown` i nie nadpisuje zapisanego wyniku.
+4. `unknown` (v3) powstaje wyłącznie z `proposed` i znaczy „efekt mógł zajść”: krok nie jest powtarzany, a zadanie kończy się `UNKNOWN`. Klasę bierze się z **zapisanego wiersza** (`row.tool`), nie z bieżącej propozycji modelu — nawet gdy model pod tym samym `step_id` proponuje inne narzędzie.
+5. Jeden proces pisze (`PRAGMA journal_mode=WAL`, `busy_timeout=5000`); serwer MCP czyta i dopisuje własne kroki, ale nigdy nie dotyka cudzych wierszy.
+6. Perimetr z `--stateless` (T3, ADR-006) nie czyta i nie pisze tej bazy: waliduje kopertę i schematy, wykonuje narzędzia, zostawia `sessions`/`steps` jedynemu writerowi (hostowi). Domyślnie flaga jest wyłączona — stary rdzeń bez zmian.
 
 ## Zdarzenie `repair` (od 2026-11-14)
 

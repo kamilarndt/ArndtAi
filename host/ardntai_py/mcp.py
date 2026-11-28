@@ -178,8 +178,8 @@ def validate_arguments(schema: dict | None, args: Any) -> list[str]:
 def contract_compatible(reported: str, expected: str = "0.1") -> bool:
     """Zgodność kontraktu po major version.
 
-    Serwer 0.1 i 0.2 różnią się dodatkami, nie semantyką wywołania, więc
-    ten sam host rozmawia z oboma. Różny major to jawne zerwanie.
+    Serwer 0.1–0.3 różni się dodatkami, nie semantyką wywołania, więc
+    ten sam host rozmawia z każdym 0.x. Różny major to jawne zerwanie.
     """
 
     def major(version: str) -> str:

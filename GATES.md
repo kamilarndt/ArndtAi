@@ -486,3 +486,57 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   z tokenami bez stanu. Kotwica usunieta z runtime (persona zawsze-on;
   wroci, gdy pojawi sie kompakcja historii). Testy `test_persona.py` (31);
   pelny zestaw hosta 108. `make verify` 5/5; `make verify-full` zielone.
+- [x] G43: `effect_class` i trzy wyniki — `unknown` nie jest `failed` (T3, #5)
+  CHECK: cd app && cargo test --quiet effect_class && cargo test --quiet unknown && cargo test --quiet stateless
+  EXPECT: exit 0; 305 unit + 38 integration; klasy `read`/`idempotent`/`non_idempotent`/`irreversible`; `fs.read`/`fs.write` po crashu ponawialne; `fs.append` po crashu `unknown` bez powtórki; `--stateless` bez `.agent/state.db`; `UNKNOWN` → exit 3
+  CWD: app
+  EVIDENCE: 2026-11-28 — `tools::effect_class` (filtry: 2+16+4 testy lib,
+  0+3+1 integration, exit=0,
+  output-sha256=ef37825667d3e61d02658a99cbf31225ee639a1d45e8f6ce53ea4073ab06ed12,
+  output-bytes=712; tree-sha256=9054e90076aa26ef0e9fd8e67ee35fdc10f9b2982e498bbceecf6d2574a30201).
+  Mapowanie: `fs.read`/`skill.load` → `read`, `fs.write`/`memory.ingest` →
+  `idempotent` (pełna treść + rename; ingest nadpisuje notatkę i dedupuje
+  index), `fs.append`/`notify.send` → `non_idempotent`, nazwa spoza listy →
+  `irreversible` (bezpieczna domyślna). `store::mark_unknown`/`reopen` zmieniają
+  tylko `proposed`/`abandoned`; `complete`/`complete_with_outbox` tylko
+  z `proposed` (identyczny replay to no-op). Semantyka crashu: `read`/
+  `idempotent` → ponowienie (at-least-once), `non_idempotent`/`irreversible` →
+  `unknown` bez efektu (at-most-once). Klasę bierze się z ZAPISANEGO wiersza
+  (`row.tool`), nie z bieżącej propozycji modelu. Ścieżki `unknown`: błąd
+  transportu MCP (`Timeout`/`InvalidJson`/`Rpc`/`Transport`) albo `IO_ERROR`
+  narzędzia po efekcie dla klasy ≠ `read`; `Rpc`/`Transport`/`InvalidJson`
+  oznaczają także niepewność przed efektem — koszt (możliwe „nie powtarzamy
+  czegoś, co się nie stało”) jest świadomie akceptowany. `--stateless`
+  (domyślnie off) nie czyta i nie pisze `store`; `.agent` może powstać jako
+  efekt narzędzia (outbox `notify.send`, `trigger_inbox`), ale `state.db` nie.
+  `UNKNOWN`/`DONE_UNVERIFIED` → exit 3 (jak host), `FAILED_*` → 1.
+  Testy: `effect_class_covers_every_tool_and_only_read_may_repeat`,
+  `unknown_comes_only_from_proposed_and_done_cannot_be_overwritten`,
+  `reopen_resets_only_an_abandoned_step`,
+  `crashed_write_is_retried_without_duplicating_content`,
+  `append_after_crash_is_unknown_and_is_not_repeated`,
+  `crash_class_comes_from_the_stored_row_not_the_new_action`,
+  `ingest_after_crash_is_retried_because_it_overwrites`,
+  `read_error_can_be_retried_and_is_not_unknown`,
+  `io_error_after_a_non_idempotent_tool_is_unknown_not_failed`,
+  `transport_fault_after_the_effect_is_unknown_and_does_not_repeat`,
+  `perimeter_unknown_code_is_unknown_not_failed` (kod `UNKNOWN` z perimetru
+  0.3 rozpoznany jak „nie powtarzaj”; `SKIPPED` z 0.2 tak samo),
+  `v3_events_carry_effect_class_and_stay_readable_for_v2` (prawdziwy widok v2),
+  `stateless_call_executes_the_tool_and_creates_no_state_database`,
+  `stateless_still_validates_the_envelope_and_the_schema`,
+  `stateless_does_not_deduplicate_step_ids`,
+  `mcp_stateless_executes_without_creating_a_state_database`,
+  `unknown_status_exits_with_3_and_failed_stays_1`.
+  Kontrakt perimetru: `CONTRACT_VERSION = "0.3"` (`docs/contracts/mcp.md`),
+  test `initialize_reports_contract_version_0_3`; klient 0.3 akceptuje 0.2
+  (minor ≤), więc stary perimetr działa.
+  `make verify-full` zielone: 305 unit + 38 integration, demo 47/47, fmt/clippy,
+  docs gate, 31 testów hosta.
+  NOTE: `notify.send` jest tu `non_idempotent` zgodnie z ticketem T3; host
+  Pythona (`host/ardntai_py/loop.py`, EFFECT_CLASS) ma `irreversible` — sama
+  etykieta do wyrównania w tickecie hosta. Host trzyma też `memory.ingest`
+  w `non_idempotent`, a rdzeń w `idempotent` — to różnica POLITYKI retry
+  (host nie powtórzy ingestu po crashu), nie etykiety; wyrównanie idzie
+  w tym samym tickecie hosta. Wyjątek `cfg.mcp`: perimetr pisze `steps`,
+  rdzeń nie zapisuje tam `unknown` — osobny ticket.

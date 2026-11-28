@@ -1,4 +1,4 @@
-//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.2.
+//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.3.
 //!
 //! Każde wywołanie działa wyłącznie w obrębie workspace'u. Wynik jest
 //! strukturalnym JSON-em, a błąd niesie jeden z kodów kontraktu:
@@ -9,9 +9,13 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CONTRACT_VERSION: &str = "0.2";
+pub const CONTRACT_VERSION: &str = "0.3";
 pub const MAX_WRITE_BYTES: usize = 1_048_576;
 pub const MAX_READ_BYTES: usize = 4_194_304;
+
+/// Komunikat dla modelu, gdy efekt mogl zajsc, a wyniku nie ma.
+/// Wspolny dla petli rdzenia i perimetru (`done`/`failed`/`unknown`).
+pub const UNKNOWN_MESSAGE: &str = "unknown — nie powtarzaj (efekt mógł zajść, wynik nie dotarł)";
 
 /// Runda 16: `skill.load` jest read-only jak `fs.read` — czyta odkryte skille
 /// z workspace'u i nie dotyka dysku poza odczytem `SKILL.md`.
@@ -24,13 +28,78 @@ pub const NAMES: [&str; 6] = [
     "memory.ingest",
 ];
 
+/// Klasa efektu narzedzia (ADR-006, T3). Mowi, co wolno zrobic z krokiem,
+/// ktory zmienil stan, a wynik nie dotarl:
+///
+/// - `Read` — brak efektu ubocznego; blad wolno ponowic bez ryzyka duplikatu.
+/// - `Idempotent` — powtorka z ta sama trescia daje ten sam stan (pelny zapis
+///   przez plik tymczasowy + `rename`); powtorka nie tworzy duplikatu.
+/// - `NonIdempotent` — powtorka moze zdublowac efekt (dopisanie tekstu, wpis
+///   w indexie); po bledzie po efekcie status to `unknown`, bez powtorki.
+/// - `Irreversible` — efektu nie da sie cofnac ani powtorzyc bezpiecznie;
+///   nieznane narzedzie dostaje te klase jako bezpieczna domyslna.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectClass {
+    Read,
+    Idempotent,
+    NonIdempotent,
+    Irreversible,
+}
+
+impl EffectClass {
+    /// Wartosc w kontrakcie eventow v3 (`data.effect_class`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EffectClass::Read => "read",
+            EffectClass::Idempotent => "idempotent",
+            EffectClass::NonIdempotent => "non_idempotent",
+            EffectClass::Irreversible => "irreversible",
+        }
+    }
+
+    /// Czy blad mozna ponowic bez ryzyka duplikatu. Tylko odczyt.
+    pub fn may_repeat(self) -> bool {
+        matches!(self, EffectClass::Read)
+    }
+
+    /// Czy krok przerwany przed wynikiem wolno wykonac ponownie?
+    ///
+    /// `Read` nie ma efektu, a `Idempotent` (pelna tresc + `rename`) daje ten
+    /// sam stan — powtorka jest bezpieczna (at-least-once). `NonIdempotent`
+    /// i `Irreversible` moga zdublowac efekt, wiec zostaje `unknown`
+    /// (at-most-once).
+    pub fn retry_after_crash(self) -> bool {
+        matches!(self, EffectClass::Read | EffectClass::Idempotent)
+    }
+}
+
+/// Mapowanie narzedzie -> klasa efektu. Jedno zrodlo prawdy dla petli,
+/// eventow v3 i przyszlego hosta Pythona:
+///
+/// | narzedzie | klasa | dlaczego |
+/// |---|---|---|
+/// | `fs.read` | `Read` | tylko odczyt |
+/// | `skill.load` | `Read` | czyta `SKILL.md`, nie zmienia dysku |
+/// | `fs.write` | `Idempotent` | pelna tresc + atomowy `rename` |
+/// | `fs.append` | `NonIdempotent` | powtorka dopisuje tekst drugi raz |
+/// | `memory.ingest` | `Idempotent` | notatka jest nadpisywana, wpis w indexie dedupowany |
+/// | `notify.send` | `NonIdempotent` | powtorka wysyla powiadomienie drugi raz |
+/// | inne/nazwa spoza listy | `Irreversible` | bezpieczna domyslna: nie powtarzaj |
+pub fn effect_class(name: &str) -> EffectClass {
+    match name {
+        "fs.read" | "skill.load" => EffectClass::Read,
+        "fs.write" | "memory.ingest" => EffectClass::Idempotent,
+        "fs.append" | "notify.send" => EffectClass::NonIdempotent,
+        _ => EffectClass::Irreversible,
+    }
+}
+
 /// Narzedzia zmieniajace stan. Detektor dryfu liczy tylko je — `fs.read`
 /// jest read-only, wiec nie wchodzi do okna i nie moze wywolac odmowy.
 pub fn is_mutating(name: &str) -> bool {
-    matches!(
-        name,
-        "fs.write" | "fs.append" | "notify.send" | "memory.ingest"
-    )
+    // Klasa `Read` to dokladnie `fs.read` i `skill.load`; reszta (w tym
+    // nieznana nazwa) jest traktowana jako mutacja — bezpieczniejsza strona.
+    !effect_class(name).may_repeat()
 }
 
 pub fn describe() -> Vec<(&'static str, &'static str, &'static str)> {
@@ -1245,5 +1314,59 @@ mod tests {
     fn skill_load_is_read_only_and_never_drifts() {
         assert!(!is_mutating("skill.load"));
         assert!(NAMES.contains(&"skill.load"));
+    }
+
+    /// T3 (#5): kazde narzedzie perimetru ma klase efektu, a klasy zgadzaja
+    /// sie z retry policy: tylko `Read` wolno powtorzyc po bledzie.
+    #[test]
+    fn effect_class_covers_every_tool_and_only_read_may_repeat() {
+        let expected = [
+            ("fs.read", EffectClass::Read),
+            ("skill.load", EffectClass::Read),
+            ("fs.write", EffectClass::Idempotent),
+            ("memory.ingest", EffectClass::Idempotent),
+            ("fs.append", EffectClass::NonIdempotent),
+            ("notify.send", EffectClass::NonIdempotent),
+            ("zupelnie.nowe", EffectClass::Irreversible),
+        ];
+        for (tool, class) in expected {
+            assert_eq!(effect_class(tool), class, "klasa efektu dla {}", tool);
+        }
+        // Kazda nazwa z perimetru jest pokryta mapa (zaden nie wpada w domyslna).
+        for name in NAMES {
+            assert_ne!(
+                effect_class(name),
+                EffectClass::Irreversible,
+                "narzedzie {} nie moze polegac na domyslnej klasie",
+                name
+            );
+        }
+        assert!(EffectClass::Read.may_repeat(), "odczyt wolno powtorzyc");
+        for class in [
+            EffectClass::Idempotent,
+            EffectClass::NonIdempotent,
+            EffectClass::Irreversible,
+        ] {
+            assert!(!class.may_repeat(), "{:?} nie wolno powtorzyc", class);
+        }
+        // Po crashu wolno powtorzyc tylko klasy bezpieczne (at-least-once).
+        assert!(EffectClass::Read.retry_after_crash());
+        assert!(EffectClass::Idempotent.retry_after_crash());
+        assert!(!EffectClass::NonIdempotent.retry_after_crash());
+        assert!(!EffectClass::Irreversible.retry_after_crash());
+        assert_eq!(
+            effect_class("memory.ingest"),
+            EffectClass::Idempotent,
+            "ingest nadpisuje notatke i dedupuje index"
+        );
+        assert_eq!(
+            EffectClass::Irreversible.as_str(),
+            "irreversible",
+            "nazwy klas w eventach v3"
+        );
+        // `is_mutating` wynika z tej samej mapy.
+        assert!(!is_mutating("fs.read"));
+        assert!(is_mutating("fs.write"));
+        assert!(is_mutating("zupelnie.nowe"));
     }
 }

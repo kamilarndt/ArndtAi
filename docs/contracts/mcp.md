@@ -1,11 +1,16 @@
 # MCP Contract — M0
 
-**Wersja:** 0.2 (2026-11-13)  
+**Wersja:** 0.3 (2026-11-28)  
 **Transport:** stdio (JSON-RPC)  
 **Właściciel cyklu życia:** rdzeń (spawn, healthcheck, shutdown)
 
 ## Zmiany
 
+- **0.3 (2026-11-28):** dodano kod błędu `UNKNOWN` (efekt mógł zajść — nie
+  powtarzaj; używany po crashu dla klas `non_idempotent`/`irreversible`)
+  oraz tryb serwera `--stateless` (perimetr nie czyta i nie pisze `steps`/
+  `sessions`; jedynym writerem jest host). Reszta bez zmian: klient 0.x
+  akceptuje serwer o minor ≤ swojego, więc perimetr 0.2 nadal działa.
 - **0.2 (2026-11-13):** dodano `fs.append`; doprecyzowano, że detektor dryfu
   dotyczy tylko narzędzi ze side-effectem (`fs.write`, `fs.append`,
   `notify.send`), a `fs.read` nie jest powtarzalnym dryfem.
@@ -38,6 +43,21 @@
 | `IO_ERROR` | Błąd I/O | tak (ograniczone) |
 | `TIMEOUT` | Przekroczony czas | nie |
 | `SCHEMA_ERROR` | Niepoprawne argumenty | nie |
+| `UNKNOWN` (0.3) | Efekt mógł zajść, wyniku nie ma (np. krok po crashu) | **nie — nie powtarzaj** |
+
+`UNKNOWN` jest jedynym kodem, który mówi „nie wiadomo”, a nie „nie udało
+się”. Klient nie może po nim powtórzyć tego samego efektu pod nowym
+`step_id`; dla klasy `read` perimetr nie używa `UNKNOWN` (błąd to zwykły
+`failed`). Historyczny kod `SKIPPED` z perimetru 0.2 ma to samo znaczenie
+dla klienta 0.3.
+
+## Tryb `--stateless` (0.3)
+
+`ardntai mcp --stateless` uruchamia ten sam perimetr bez własnego stanu:
+koperta i schematy są nadal walidowane, narzędzia wykonują się normalnie,
+ale serwer nie tworzy ani nie czyta `.agent/state.db` (`sessions`/`steps`).
+Deduplikacja `step_id` i `proposed → done/unknown` należą do jedynego
+writera — hosta. Domyślnie flaga jest wyłączona (stary rdzeń bez zmian).
 
 ## fs.read
 

@@ -55,7 +55,10 @@ pub fn consolidate(workspace: &Path, _now: u64) -> Result<Report, String> {
     let episodes = read_bullets(&memory.join("episodes.md"));
     let mut clusters: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     for line in facts.iter().chain(episodes.iter()) {
-        clusters.entry(topic_of(line)).or_default().push(line.clone());
+        clusters
+            .entry(topic_of(line))
+            .or_default()
+            .push(line.clone());
     }
 
     if facts.is_empty() && episodes.is_empty() {

@@ -99,9 +99,7 @@ fn invert(color: Color) -> Color {
         Color::Gray | Color::White => (220, 220, 220),
         _ => (128, 128, 128),
     };
-    let mix = |c: u8, target: u8| -> u8 {
-        ((c as u16 * 35 + target as u16 * 65) / 100) as u8
-    };
+    let mix = |c: u8, target: u8| -> u8 { ((c as u16 * 35 + target as u16 * 65) / 100) as u8 };
     let luminance = (r as u32 * 30 + g as u32 * 59 + b as u32 * 11) / 100;
     if luminance > 128 {
         // Jasne tło/akcent: przyciemnij w stronę czerni, żeby był czytelny.

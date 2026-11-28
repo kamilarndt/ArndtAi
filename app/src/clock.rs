@@ -15,7 +15,9 @@ pub fn offset_secs() -> i64 {
     static OFFSET: OnceLock<i64> = OnceLock::new();
     *OFFSET.get_or_init(|| {
         let out = match std::process::Command::new("date").arg("+%z").output() {
-            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            Ok(out) if out.status.success() => {
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            }
             _ => return 0,
         };
         parse_zone(&out).unwrap_or(0)
@@ -153,7 +155,11 @@ mod tests {
         if let Ok(out) = out {
             if out.status.success() {
                 let expected = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                assert_eq!(today(), expected, "data lokalna musi zgadzac sie z `date +%F`");
+                assert_eq!(
+                    today(),
+                    expected,
+                    "data lokalna musi zgadzac sie z `date +%F`"
+                );
             }
         }
         assert!(stamp_compact().starts_with(&today().replace('-', "")));

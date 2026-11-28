@@ -113,7 +113,6 @@ fn handle(method: &str, params: &Value, workspace: &Path) -> (Value, Option<(i64
     }
 }
 
-
 /// Odtworzenie wyniku z zapisanego kroku (`steps.result_json`).
 fn tool_result_from_json(stored: &Value) -> tools::ToolResult {
     let ok = stored.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1127,7 +1126,10 @@ mod tests {
             "/x/ardntai (deleted)",
             "odcinamy jeden sufiks, nie wszystkie"
         );
-        assert_eq!(strip_deleted_suffix("/x/my (deleted) app"), "/x/my (deleted) app");
+        assert_eq!(
+            strip_deleted_suffix("/x/my (deleted) app"),
+            "/x/my (deleted) app"
+        );
     }
 
     /// Scenariusz z rundy 13: plik podmieniony w trakcie pracy procesu, wiec
@@ -1177,7 +1179,10 @@ mod tests {
             err.contains("podmieniona w trakcie dzialania procesu"),
             "komunikat musi wyjasnic przyczyne: {err}"
         );
-        assert!(err.contains("ARNDTAI_SELF"), "musi wymienic fallbacki: {err}");
+        assert!(
+            err.contains("ARNDTAI_SELF"),
+            "musi wymienic fallbacki: {err}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

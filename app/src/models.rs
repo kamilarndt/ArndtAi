@@ -201,7 +201,10 @@ pub fn read_cache(workspace: &Path) -> Option<Catalog> {
     if models.is_empty() {
         return None;
     }
-    let fetched_ms = value.get("fetched_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+    let fetched_ms = value
+        .get("fetched_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     Some(Catalog {
         models,
         fetched_ms,
@@ -403,7 +406,10 @@ mod tests {
         assert_eq!(models[0].output, Some(131_072));
         assert_eq!(limit_label(models[0].context), "1.0M");
         assert_eq!(models[0].price_in, Some(0.05));
-        assert_eq!(price_label(models[0].price_in, models[0].price_out), "$0.05 / $0.20");
+        assert_eq!(
+            price_label(models[0].price_in, models[0].price_out),
+            "$0.05 / $0.20"
+        );
         // Brak `limit` to brak limitu — `?`, nie domyślne 200K.
         assert_eq!(models[1].context, None);
         assert_eq!(limit_label(models[1].context), "?");
@@ -491,8 +497,12 @@ mod tests {
         assert_eq!(loaded.source, Source::Cache, "świeży cache wygrywa");
 
         // Przeterminowany cache bez sieci: lista zostaje, źródło to Stale.
-        write_cache(&dir, &models, now_ms().saturating_sub((CACHE_TTL_SECS + 5) * 1000))
-            .unwrap();
+        write_cache(
+            &dir,
+            &models,
+            now_ms().saturating_sub((CACHE_TTL_SECS + 5) * 1000),
+        )
+        .unwrap();
         let stale = load(&dir, None);
         assert_eq!(stale.source, Source::Stale);
         assert_eq!(stale.models.len(), 1);

@@ -310,7 +310,8 @@ impl Store {
                     status: row.get(1).map_err(|e| format!("sqlite turn: {}", e))?,
                     base_step: row
                         .get::<_, i64>(2)
-                        .map_err(|e| format!("sqlite turn: {}", e))? as u64,
+                        .map_err(|e| format!("sqlite turn: {}", e))?
+                        as u64,
                 }),
                 None => None,
             }
@@ -524,9 +525,7 @@ impl Store {
         outbox_payload: &str,
     ) -> Result<(), String> {
         let mut c = self.conn()?;
-        let tx = c
-            .transaction()
-            .map_err(|e| format!("sqlite tx: {}", e))?;
+        let tx = c.transaction().map_err(|e| format!("sqlite tx: {}", e))?;
         let changed = tx
             .execute(
                 "UPDATE steps SET status='done', result_json=?3 WHERE session_id=?1 AND step_id=?2",
@@ -551,10 +550,8 @@ impl Store {
     }
 
     #[allow(dead_code)] // API diagnostyczne (testy)
-    pub fn outbox_for_session(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<String>, String> {        let c = self.conn()?;
+    pub fn outbox_for_session(&self, session_id: &str) -> Result<Vec<String>, String> {
+        let c = self.conn()?;
         let mut stmt = c
             .prepare("SELECT payload FROM outbox WHERE session_id=?1 ORDER BY id")
             .map_err(|e| format!("sqlite outbox read: {}", e))?;
@@ -772,7 +769,9 @@ mod tests {
         let store = Store::new(&dir.join("state.db"));
         store.init().unwrap();
         store.create_session("s1", "zadanie").unwrap();
-        store.proposed("s1", 1, "fs.write", "{\"path\":\"a.txt\"}").unwrap();
+        store
+            .proposed("s1", 1, "fs.write", "{\"path\":\"a.txt\"}")
+            .unwrap();
         store.complete("s1", 1, "{\"ok\":true}").unwrap();
         drop(store);
 
@@ -801,7 +800,9 @@ mod tests {
         let store = Store::for_workspace(&dir);
         store.init().unwrap();
         store.create_session("s1", "t").unwrap();
-        store.proposed("s1", 1, "notify.send", "{\"message\":\"a\"}").unwrap();
+        store
+            .proposed("s1", 1, "notify.send", "{\"message\":\"a\"}")
+            .unwrap();
         store
             .complete_with_outbox("s1", 1, "{\"ok\":true}", "{\"message\":\"a\"}")
             .unwrap();
@@ -902,10 +903,15 @@ mod tests {
 
         // Stare dane bez zmian.
         let task: String = c
-            .query_row("SELECT task FROM sessions WHERE id='stara'", [], |r| r.get(0))
+            .query_row("SELECT task FROM sessions WHERE id='stara'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(task, "stare zadanie");
-        assert_eq!(store.fetch_step("stara", 1).unwrap().unwrap().status, "done");
+        assert_eq!(
+            store.fetch_step("stara", 1).unwrap().unwrap().status,
+            "done"
+        );
         assert_eq!(store.steps_for_session("stara").unwrap().len(), 1);
 
         // Druga migracja jest idempotentna.
@@ -921,12 +927,17 @@ mod tests {
         let store = Store::for_workspace(&dir);
         store.init().unwrap();
 
-        store.start_task("s1", "s1", "write a.txt :: tresc").unwrap();
+        store
+            .start_task("s1", "s1", "write a.txt :: tresc")
+            .unwrap();
         assert_eq!(store.task("s1").unwrap().unwrap().status, "running");
 
         // `--resume` nie podmienia tekstu zadania.
         store.start_task("s1", "s1", "inne zadanie").unwrap();
-        assert_eq!(store.task("s1").unwrap().unwrap().text, "write a.txt :: tresc");
+        assert_eq!(
+            store.task("s1").unwrap().unwrap().text,
+            "write a.txt :: tresc"
+        );
 
         store.set_task_status("s1", "done").unwrap();
         let row = store.task("s1").unwrap().unwrap();

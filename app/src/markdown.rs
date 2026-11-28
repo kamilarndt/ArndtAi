@@ -193,7 +193,11 @@ pub fn render(text: &str, width: usize) -> Vec<Line> {
         ));
         i += 1;
     }
-    while out.last().map(|line| line.spans.is_empty()).unwrap_or(false) {
+    while out
+        .last()
+        .map(|line| line.spans.is_empty())
+        .unwrap_or(false)
+    {
         out.pop();
     }
     out
@@ -310,7 +314,10 @@ fn table_cells(line: &str) -> Vec<String> {
     let trimmed = line.trim();
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner.split('|').map(|cell| cell.trim().to_string()).collect()
+    inner
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
 }
 
 // ── Bloki: lista, cytat ─────────────────────────────────────────────────────
@@ -323,12 +330,7 @@ fn list_rows(item: &ListItem, width: usize) -> Vec<Line> {
         Span::styled(marker.clone(), dim()),
     ];
     let rest = vec![Span::styled(spaces(indent.len() + marker.len()), dim())];
-    let mut lines = wrap_segments(
-        inline_segments(&item.text, body(), 0),
-        width,
-        prefix,
-        rest,
-    );
+    let mut lines = wrap_segments(inline_segments(&item.text, body(), 0), width, prefix, rest);
     if lines.is_empty() {
         lines.push(Line::plain(vec![Span::styled(
             format!("{}{}", indent, marker),
@@ -535,7 +537,9 @@ fn highlight(lang: Lang, line: &str) -> Vec<Span<'static>> {
                     i = end;
                     continue;
                 }
-                if c.is_ascii_digit() || (c == b'-' && bytes.get(i + 1).map_or(false, |d| d.is_ascii_digit())) {
+                if c.is_ascii_digit()
+                    || (c == b'-' && bytes.get(i + 1).map_or(false, |d| d.is_ascii_digit()))
+                {
                     let end = scan_number(bytes, i);
                     marks.push((i, end, NUMBER));
                     i = end;
@@ -743,7 +747,10 @@ fn spans_from(line: &str, marks: &[(usize, usize, Color)]) -> Vec<Span<'static>>
         at = end;
     }
     if at < line.len() {
-        spans.push(Span::styled(line[at..].to_string(), Style::default().fg(FG)));
+        spans.push(Span::styled(
+            line[at..].to_string(),
+            Style::default().fg(FG),
+        ));
     }
     if spans.is_empty() {
         spans.push(Span::styled(String::new(), Style::default().fg(FG)));
@@ -784,7 +791,12 @@ fn table_rows(lines: &[String], width: usize) -> Vec<Line> {
     // Cała tabela: `│` + po `" " + cell + " │"` na kolumnę.
     let mut total: usize = 1 + widths.iter().map(|w| w + 3).sum::<usize>();
     while total > width {
-        let widest = widths.iter().enumerate().max_by_key(|(_, w)| **w).map(|(i, _)| i).unwrap_or(0);
+        let widest = widths
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, w)| **w)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
         if widths[widest] <= 1 {
             break;
         }
@@ -965,11 +977,7 @@ fn inline_segments(text: &str, base: Style, depth: usize) -> Vec<(String, Style)
                 let inner = &rest[1..end];
                 let after = rest[end + 1..].chars().next();
                 let word_boundary = after.map(|c| !c.is_alphanumeric()).unwrap_or(true);
-                if end > 1
-                    && !inner.starts_with(' ')
-                    && !inner.ends_with(' ')
-                    && word_boundary
-                {
+                if end > 1 && !inner.starts_with(' ') && !inner.ends_with(' ') && word_boundary {
                     flush(&mut out, &mut plain, base);
                     out.extend(inline_segments(inner, italic(), depth + 1));
                     i += end + 1;
@@ -1081,7 +1089,10 @@ fn wrap_segments(
         if used > 0 {
             // Sklejamy słowa o tym samym stylu: `` `cargo test` `` ma zostać
             // jednym odcinkiem z tłem, a nie dwoma rozdzielonymi spacją.
-            let merged = spans.last().map(|last| last.style == word.style).unwrap_or(false);
+            let merged = spans
+                .last()
+                .map(|last| last.style == word.style)
+                .unwrap_or(false);
             if merged {
                 if let Some(last) = spans.last_mut() {
                     let mut joined = last.content.to_string();

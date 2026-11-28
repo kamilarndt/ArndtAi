@@ -193,7 +193,11 @@ mod tests {
         assert_eq!(matches("/mo")[0].name, "/model");
         assert_eq!(matches("/t").len(), 1);
         assert_eq!(matches("/sk").len(), 2, "/skills i /skill");
-        assert_eq!(matches("/skills").len(), 1, "dokladna nazwa to jedna komenda");
+        assert_eq!(
+            matches("/skills").len(),
+            1,
+            "dokladna nazwa to jedna komenda"
+        );
         assert_eq!(matches("/t")[0].name, "/theme");
         assert_eq!(matches("/").len(), 11, "sam ukośnik pokazuje wszystkie");
         assert!(matches("/model cos").is_empty(), "argument to nie prefiks");
@@ -227,7 +231,11 @@ mod tests {
             columns
         );
         for command in all() {
-            assert!(text.contains(command.name), "brak {} w tabeli", command.name);
+            assert!(
+                text.contains(command.name),
+                "brak {} w tabeli",
+                command.name
+            );
         }
     }
 }

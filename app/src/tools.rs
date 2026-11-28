@@ -27,7 +27,10 @@ pub const NAMES: [&str; 6] = [
 /// Narzedzia zmieniajace stan. Detektor dryfu liczy tylko je — `fs.read`
 /// jest read-only, wiec nie wchodzi do okna i nie moze wywolac odmowy.
 pub fn is_mutating(name: &str) -> bool {
-    matches!(name, "fs.write" | "fs.append" | "notify.send" | "memory.ingest")
+    matches!(
+        name,
+        "fs.write" | "fs.append" | "notify.send" | "memory.ingest"
+    )
 }
 
 pub fn describe() -> Vec<(&'static str, &'static str, &'static str)> {
@@ -243,17 +246,14 @@ pub fn resolve(workspace: &Path, rel: &str) -> Result<PathBuf, ToolResult> {
             Component::CurDir => {}
             Component::ParentDir => {
                 log_trigger(workspace, "denied", "path", "scope");
-                return Err(ToolResult::error(
-                    "DENIED",
-                    "sciezka zawiera '..'",
-                ))
+                return Err(ToolResult::error("DENIED", "sciezka zawiera '..'"));
             }
             Component::RootDir | Component::Prefix(_) => {
                 log_trigger(workspace, "denied", "path", "scope");
                 return Err(ToolResult::error(
                     "DENIED",
                     "sciezka bezwzgledna jest zabroniona",
-                ))
+                ));
             }
         }
     }
@@ -280,7 +280,7 @@ pub fn resolve(workspace: &Path, rel: &str) -> Result<PathBuf, ToolResult> {
                             return Err(ToolResult::error(
                                 "DENIED",
                                 format!("nie mozna rozwiazac symlinku {}: {}", walk.display(), e),
-                            ))
+                            ));
                         }
                     };
                     if !target.starts_with(&root) {
@@ -411,13 +411,13 @@ fn atomic_write(root: &Path, full: &Path, content: &str) -> Result<(), (String, 
     if !canon_parent.starts_with(&canon_root) {
         return Err(err(
             "DENIED",
-            format!("katalog docelowy jest poza workspace: {}", canon_parent.display()),
+            format!(
+                "katalog docelowy jest poza workspace: {}",
+                canon_parent.display()
+            ),
         ));
     }
-    let name = full
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("plik");
+    let name = full.file_name().and_then(|n| n.to_str()).unwrap_or("plik");
     let tmp = canon_parent.join(format!(".{}.{}.tmp", name, unique_suffix()));
 
     let attempt = (|| -> std::io::Result<()> {
@@ -454,7 +454,10 @@ fn atomic_write(root: &Path, full: &Path, content: &str) -> Result<(), (String, 
                 format!("zapis wyszedl poza workspace: {}", actual.display()),
             ))
         }
-        Err(e) => Err(err("IO_ERROR", format!("nie mozna potwierdzic zapisu: {}", e))),
+        Err(e) => Err(err(
+            "IO_ERROR",
+            format!("nie mozna potwierdzic zapisu: {}", e),
+        )),
     }
 }
 
@@ -462,7 +465,12 @@ fn atomic_write(root: &Path, full: &Path, content: &str) -> Result<(), (String, 
 fn content_arg<'a>(args: &'a Value) -> Result<&'a str, ToolResult> {
     let content = match args.get("content").and_then(|v| v.as_str()) {
         Some(c) => c,
-        None => return Err(ToolResult::error("SCHEMA_ERROR", "brak argumentu 'content'")),
+        None => {
+            return Err(ToolResult::error(
+                "SCHEMA_ERROR",
+                "brak argumentu 'content'",
+            ))
+        }
     };
     if content.len() > MAX_WRITE_BYTES {
         return Err(ToolResult::error(
@@ -517,9 +525,7 @@ fn log_trigger(workspace: &Path, kind: &str, tool: &str, reason: &str) {
 pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
     let schema = match input_schema(name) {
         Some(s) => s,
-        None => {
-            return ToolResult::error("DENIED", format!("nieznane narzedzie: {}", name))
-        }
+        None => return ToolResult::error("DENIED", format!("nieznane narzedzie: {}", name)),
     };
     // Faza B, pkt 5: argumenty sprawdzone względem schematu z tools/list, zanim cokolwiek
     // dotknie dysku. Ten sam walidator obsługuje MCP i pętlę agenta.
@@ -567,7 +573,9 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
                     let content = String::from_utf8_lossy(&bytes).to_string();
                     ToolResult::success(json!({ "content": content, "size": size }), size)
                 }
-                Err(e) => ToolResult::error("IO_ERROR", format!("nie mozna odczytac {}: {}", rel, e)),
+                Err(e) => {
+                    ToolResult::error("IO_ERROR", format!("nie mozna odczytac {}: {}", rel, e))
+                }
             }
         }
         "fs.write" => {
@@ -592,11 +600,12 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
                 }
             }
             match atomic_write(workspace, &full, content) {
-                Ok(()) => ToolResult::success(json!({ "bytes_written": content.len() }), content.len()),
-                Err((code, msg)) => ToolResult::error(
-                    &code,
-                    format!("nie mozna zapisac {}: {}", rel, msg),
-                ),
+                Ok(()) => {
+                    ToolResult::success(json!({ "bytes_written": content.len() }), content.len())
+                }
+                Err((code, msg)) => {
+                    ToolResult::error(&code, format!("nie mozna zapisac {}: {}", rel, msg))
+                }
             }
         }
         "fs.append" => {
@@ -700,10 +709,9 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
             })();
             match attempt {
                 Ok(written) => ToolResult::success(json!({ "bytes_written": written }), written),
-                Err(e) => ToolResult::error(
-                    "IO_ERROR",
-                    format!("nie mozna dopisac {}: {}", rel, e),
-                ),
+                Err(e) => {
+                    ToolResult::error("IO_ERROR", format!("nie mozna dopisac {}: {}", rel, e))
+                }
             }
         }
         // Runda 16: `skill.load` — te same bramki co inne narzędzia: allowlista
@@ -806,11 +814,7 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
             }
             let file = dir.join("notifications.log");
             let line = format!("[{}] channel={} {}\n", now_ts(), channel, msg.trim());
-            match fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&file)
-            {
+            match fs::OpenOptions::new().create(true).append(true).open(&file) {
                 Ok(mut f) => {
                     use std::io::Write;
                     match f.write_all(line.as_bytes()) {
@@ -824,7 +828,9 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
                         ),
                     }
                 }
-                Err(e) => ToolResult::error("IO_ERROR", format!("nie mozna otworzyc outbox: {}", e)),
+                Err(e) => {
+                    ToolResult::error("IO_ERROR", format!("nie mozna otworzyc outbox: {}", e))
+                }
             }
         }
         other => ToolResult::error("DENIED", format!("nieznane narzedzie: {}", other)),
@@ -909,7 +915,11 @@ mod tests {
         symlink("../.agent", ws.join("dane/link")).unwrap();
 
         let r = call("fs.read", &json!({ "path": "dane/link/secret.txt" }), &ws);
-        assert_eq!(r.code.as_deref(), Some("DENIED"), "zagniezdzony symlink do .agent");
+        assert_eq!(
+            r.code.as_deref(),
+            Some("DENIED"),
+            "zagniezdzony symlink do .agent"
+        );
         assert_eq!(fs::read_to_string(&secret).unwrap(), "sekret");
         let _ = fs::remove_dir_all(&ws);
     }
@@ -1035,7 +1045,11 @@ mod tests {
             &json!({ "path": "ok.txt", "content": "a".repeat(TEXT_LIMIT) }),
             &ws,
         );
-        assert!(at_limit.ok, "dokladnie 64 KB ma przejsc: {:?}", at_limit.code);
+        assert!(
+            at_limit.ok,
+            "dokladnie 64 KB ma przejsc: {:?}",
+            at_limit.code
+        );
         let _ = fs::remove_dir_all(&ws);
     }
 
@@ -1215,7 +1229,11 @@ mod tests {
         );
         let r = call("skill.load", &json!({ "name": "duzy" }), &ws);
         assert!(r.ok, "{:?}", r.output);
-        let content = r.output.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        let content = r
+            .output
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         assert_eq!(content.len(), crate::skills::MAX_CONTENT_BYTES);
         assert_eq!(
             r.output.get("truncated").and_then(|v| v.as_bool()),

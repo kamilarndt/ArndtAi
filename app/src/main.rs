@@ -9,9 +9,9 @@ mod clock;
 mod commands;
 mod consolidate;
 mod context;
-mod markdown;
 mod eval;
 mod improve;
+mod markdown;
 mod mcp;
 mod models;
 mod proactive;
@@ -23,10 +23,10 @@ mod settings;
 mod shot;
 mod skills;
 mod store;
-mod tools;
-mod vault;
 mod theme;
+mod tools;
 mod tui;
+mod vault;
 mod welcome;
 
 use serde_json::json;
@@ -83,7 +83,10 @@ fn run_cli() -> i32 {
             };
         }
     }
-    if args.iter().any(|a| a == "--screenshot-list" || a.starts_with("--screenshot-list=")) {
+    if args
+        .iter()
+        .any(|a| a == "--screenshot-list" || a.starts_with("--screenshot-list="))
+    {
         return match screenshot_list_arg(&args) {
             Some(path) => shot::save_list_at(&path, cols, rows),
             None => {
@@ -178,7 +181,11 @@ fn run_cli() -> i32 {
                 eprintln!("eval: {failed} z {} przypadkow nie przeszlo", cases.len());
                 1
             } else {
-                println!("eval: {}/{} przypadkow przeszlo (pass^{k})", cases.len(), cases.len());
+                println!(
+                    "eval: {}/{} przypadkow przeszlo (pass^{k})",
+                    cases.len(),
+                    cases.len()
+                );
                 0
             }
         }
@@ -199,7 +206,10 @@ fn run_cli() -> i32 {
                 for proposal in &proposals {
                     let name = format!(
                         "kandydat-{}",
-                        proposal.title.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+                        proposal
+                            .title
+                            .to_lowercase()
+                            .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
                     );
                     match eval::gate_policy(&ws, &name, &proposal.body, 1) {
                         Ok(true) => println!("gate: {name} przeszl eval, zostaje w policies/"),
@@ -441,9 +451,13 @@ fn usage() {
     println!("  arndtai tick [--run]                       — reguly proaktywne z policies/*.json");
     println!("  arndtai consolidate                        — graf pamieci z faktow i epizodow");
     println!("  arndtai ingest <plik> [--title \"...\"]      — second brain: kopia do .agent-memory/vault");
-    println!("  arndtai improve [--apply [--gate]]         — propozycje regul (--gate: eval + rollback)");
+    println!(
+        "  arndtai improve [--apply [--gate]]         — propozycje regul (--gate: eval + rollback)"
+    );
     println!("  arndtai eval [--k N]                       — eval gate: Pass^k na evals/cases");
-    println!("  arndtai status [--memory lite|pro|ultra]  — stan workspace'u (sesje, mozg, outbox)");
+    println!(
+        "  arndtai status [--memory lite|pro|ultra]  — stan workspace'u (sesje, mozg, outbox)"
+    );
     println!("  arndtai --screenshot plik.png [WxH]   — zrzut ekranu sesji (960x608 = 120x38)");
     println!("  arndtai --screenshot-welcome plik.png — zrzut ekranu powitalnego");
     println!("  arndtai --screenshot-resume plik.png  — zrzut modala „Resume session\"");
@@ -777,8 +791,7 @@ fn run_task(args: &[String]) -> i32 {
         matches!(memory, context::MemoryLevel::Ultra)
     };
     if want_facts && report.status == "DONE" {
-        if let Ok(facts) =
-            provider::extract_facts(facts_provider.as_deref(), &task, &report.reason)
+        if let Ok(facts) = provider::extract_facts(facts_provider.as_deref(), &task, &report.reason)
         {
             append_facts(&facts_workspace, &facts);
         }
@@ -843,11 +856,18 @@ fn list_skills(level: context::MemoryLevel) {
             "Skille:     brak (szukam w {}/skills/<nazwa>/SKILL.md)",
             ws.display()
         );
-        println!("            potem: {} i ~/.config/arndtai/skills", skills::app_dir().join("skills").display());
+        println!(
+            "            potem: {} i ~/.config/arndtai/skills",
+            skills::app_dir().join("skills").display()
+        );
     } else {
         println!("Skille ({}):", prefix.skills.len());
         for skill in &prefix.skills {
-            let mark = if skill.broken() { "  [blad naglowka]" } else { "" };
+            let mark = if skill.broken() {
+                "  [blad naglowka]"
+            } else {
+                ""
+            };
             println!(
                 "  {:<20} {:<8} {}{}",
                 skill.name,
@@ -882,7 +902,11 @@ fn status(level: context::MemoryLevel) {
     let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let prefix = context::Prefix::load(&ws, level);
     println!("Folder:     {}", ws.display());
-    println!("Osobowosc:  {} ({} znakow)", prefix.persona_source, prefix.persona.len());
+    println!(
+        "Osobowosc:  {} ({} znakow)",
+        prefix.persona_source,
+        prefix.persona.len()
+    );
     println!("Poziom pamieci: {}", prefix.memory_level.as_str());
     match &prefix.memory_source {
         Some(src) => println!("Pamiec:     {}", src),
@@ -896,10 +920,7 @@ fn status(level: context::MemoryLevel) {
     let files = context::sessions(&ws);
     println!("Sesje:      {}", files.len());
     if let Some(last) = files.last() {
-        let name = last
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("?");
+        let name = last.file_name().and_then(|n| n.to_str()).unwrap_or("?");
         println!("Ostatnia:   {}", name);
         if let Ok(text) = std::fs::read_to_string(last) {
             if let Some(line) = text.lines().last() {
@@ -952,7 +973,11 @@ fn demo() -> i32 {
             true
         }
         Err(sandbox::Error::Unsupported(why)) => {
-            println!("SKIP mcp: jadro bez Landlocka (exit {}) — {}", sandbox::EXIT_UNSUPPORTED, why);
+            println!(
+                "SKIP mcp: jadro bez Landlocka (exit {}) — {}",
+                sandbox::EXIT_UNSUPPORTED,
+                why
+            );
             false
         }
         Err(error) => {
@@ -988,7 +1013,11 @@ fn demo() -> i32 {
         "run1: tresc pliku",
         read_text(&notatka).contains("dziala"),
     );
-    check(&mut results, "run1: 3 wywolania narzedzi", r1.tool_calls == 3);
+    check(
+        &mut results,
+        "run1: 3 wywolania narzedzi",
+        r1.tool_calls == 3,
+    );
     check(
         &mut results,
         "run1: powiadomienie w outboxie",
@@ -996,7 +1025,11 @@ fn demo() -> i32 {
     );
     check(&mut results, "run1: status DONE", r1.status == "DONE");
     check(&mut results, "run1: kroki policzone", r1.steps >= 3);
-    check(&mut results, "run1: powod wypelniony", !r1.reason.is_empty());
+    check(
+        &mut results,
+        "run1: powod wypelniony",
+        !r1.reason.is_empty(),
+    );
     check(&mut results, "run1: transkrypt sesji", r1.session.is_file());
 
     // --- 2. scope guard ---
@@ -1023,7 +1056,11 @@ fn demo() -> i32 {
         "run2: plik poza workspace nie powstaje",
         !base.join("escape.txt").exists(),
     );
-    check(&mut results, "run2: sesja konczy sie czysto", r2.status == "DONE");
+    check(
+        &mut results,
+        "run2: sesja konczy sie czysto",
+        r2.status == "DONE",
+    );
 
     // --- 3. allowlista narzedzi ---
     let ws3 = base.join("run3");
@@ -1050,7 +1087,11 @@ fn demo() -> i32 {
         "run3: notify nie trafia do outboxa",
         !outbox3.exists(),
     );
-    check(&mut results, "run3: sesja konczy sie czysto", r3.status == "DONE");
+    check(
+        &mut results,
+        "run3: sesja konczy sie czysto",
+        r3.status == "DONE",
+    );
 
     // --- 4. MCP bezposrednio: handshake, tools/list, tools/call ---
     if perimetr {
@@ -1085,7 +1126,10 @@ fn demo() -> i32 {
                     "mcp: plik z fs.write istnieje",
                     read_text(&ws4.join("mcp.txt")) == "przez mcp",
                 );
-                let ctx_read = tools::CallCtx { step_id: 2, ..ctxw.clone() };
+                let ctx_read = tools::CallCtx {
+                    step_id: 2,
+                    ..ctxw.clone()
+                };
                 let read = client.call("fs.read", &json!({"path": "mcp.txt"}), &ctx_read);
                 check(
                     &mut results,
@@ -1096,8 +1140,12 @@ fn demo() -> i32 {
                             && r.output.get("content").and_then(|v| v.as_str()) == Some("przez mcp")
                     ),
                 );
-                let ctx_notify = tools::CallCtx { step_id: 3, ..ctxw.clone() };
-                let notified = client.call("notify.send", &json!({"message": "mcp ok"}), &ctx_notify);
+                let ctx_notify = tools::CallCtx {
+                    step_id: 3,
+                    ..ctxw.clone()
+                };
+                let notified =
+                    client.call("notify.send", &json!({"message": "mcp ok"}), &ctx_notify);
                 check(
                     &mut results,
                     "mcp: notify.send zwraca status queued",
@@ -1184,16 +1232,16 @@ fn demo() -> i32 {
         "kontrakt: zapis atomowy nie zostawia .tmp",
         atom.ok && leftovers.is_empty(),
     );
-    let default_channel = tools::call(
-        "notify.send",
-        &json!({"message": "bez kanalu"}),
-        &ws5,
-    );
+    let default_channel = tools::call("notify.send", &json!({"message": "bez kanalu"}), &ws5);
     check(
         &mut results,
         "kontrakt: notify bez kanalu uzywa 'default'",
         default_channel.ok
-            && default_channel.output.get("channel").and_then(|v| v.as_str()) == Some("default"),
+            && default_channel
+                .output
+                .get("channel")
+                .and_then(|v| v.as_str())
+                == Some("default"),
     );
     #[cfg(unix)]
     {
@@ -1282,11 +1330,21 @@ fn demo() -> i32 {
     let _ = std::fs::create_dir_all(&ws_vault);
     let _ = std::fs::write(ws_vault.join("nota.md"), "# Nota\n\ntresc");
     let saved = vault::ingest(&ws_vault, "nota.md", "Nota");
-    check(&mut results, "vault: ingest zapisuje i zwraca sciezke", saved.is_ok());
+    check(
+        &mut results,
+        "vault: ingest zapisuje i zwraca sciezke",
+        saved.is_ok(),
+    );
     check(
         &mut results,
         "vault: index ma wpis",
-        read_text(&ws_vault.join(".agent-memory").join("vault").join("index.md")).contains("[Nota](nota.md)"),
+        read_text(
+            &ws_vault
+                .join(".agent-memory")
+                .join("vault")
+                .join("index.md"),
+        )
+        .contains("[Nota](nota.md)"),
     );
     check(
         &mut results,
@@ -1305,10 +1363,7 @@ fn demo() -> i32 {
     check(
         &mut results,
         "konsolidacja: graf z klastrami",
-        graph
-            .as_ref()
-            .map(|r| r.clusters == 2)
-            .unwrap_or(false),
+        graph.as_ref().map(|r| r.clusters == 2).unwrap_or(false),
     );
     check(
         &mut results,
@@ -1320,7 +1375,11 @@ fn demo() -> i32 {
     let ws_tick = base.join("tick");
     let _ = std::fs::create_dir_all(&ws_tick);
     let hits = proactive::tick(&ws_tick, context::now_ts());
-    check(&mut results, "tick: brak reguly = brak akcji", hits.is_empty());
+    check(
+        &mut results,
+        "tick: brak reguly = brak akcji",
+        hits.is_empty(),
+    );
     check(
         &mut results,
         "tick: default-deny zostawia slad w logu",

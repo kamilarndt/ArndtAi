@@ -258,7 +258,11 @@ pub fn tick(workspace: &Path, now: u64) -> Vec<Hit> {
                 && entry
                     .get("effect")
                     .and_then(|v| v.as_str())
-                    .map(|e| !e.starts_with("brak") && !e.starts_with("cisza") && !e.starts_with("budzet"))
+                    .map(|e| {
+                        !e.starts_with("brak")
+                            && !e.starts_with("cisza")
+                            && !e.starts_with("budzet")
+                    })
                     .unwrap_or(false)
                 && now.saturating_sub(at) < 86_400
         })
@@ -307,7 +311,9 @@ pub fn tick(workspace: &Path, now: u64) -> Vec<Hit> {
             continue;
         }
 
-        let created = workspace.join("policies").join(format!("{}.json", policy.name));
+        let created = workspace
+            .join("policies")
+            .join(format!("{}.json", policy.name));
         let created_at = fs::metadata(&created)
             .and_then(|m| m.created())
             .ok()
@@ -410,11 +416,8 @@ mod tests {
     use super::*;
 
     fn setup(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "arndtai-proactive-{}-{}",
-            name,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("arndtai-proactive-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("policies")).unwrap();
         fs::create_dir_all(dir.join(".agent").join("sessions")).unwrap();
@@ -422,7 +425,8 @@ mod tests {
     }
 
     fn write_session(dir: &Path, status: &str, denied: u64) {
-        let line = json!({"at": 100, "kind": "summary", "data": {"status": status, "denied": denied}});
+        let line =
+            json!({"at": 100, "kind": "summary", "data": {"status": status, "denied": denied}});
         fs::write(
             dir.join(".agent").join("sessions").join("s1.jsonl"),
             format!("{line}\n"),
@@ -454,7 +458,10 @@ mod tests {
         assert_eq!(hits.len(), 1);
         let notes = fs::read_to_string(dir.join(".agent-memory").join("notes.md")).unwrap();
         assert!(notes.contains("zadanie padlo"), "notatka: {notes}");
-        assert!(notes.contains("FAILED_ERROR"), "notatka bez statusu: {notes}");
+        assert!(
+            notes.contains("FAILED_ERROR"),
+            "notatka bez statusu: {notes}"
+        );
 
         let again = tick(&dir, 1000 + 60);
         assert!(again.is_empty(), "cooldown ma trzymac: {again:?}");
@@ -477,7 +484,10 @@ mod tests {
         .unwrap();
         // Sesja musi byc "swieza", inaczej idle liczy sie inaczej — tu nieistotne.
         let hits = tick(&dir, now);
-        assert!(hits.is_empty(), "w godzinach ciszy nic nie wychodzi: {hits:?}");
+        assert!(
+            hits.is_empty(),
+            "w godzinach ciszy nic nie wychodzi: {hits:?}"
+        );
         assert!(!dir.join(".agent-memory").join("notes.md").exists());
         let log = fs::read_to_string(dir.join(".agent").join("policies.log")).unwrap();
         assert!(log.contains("cisza"), "log ma mowic o ciszy: {log}");
@@ -499,7 +509,11 @@ mod tests {
         )
         .unwrap();
         let hits = tick(&dir, 1000);
-        assert_eq!(hits.len(), 1, "budzet uwagi: jedna notatka na okno: {hits:?}");
+        assert_eq!(
+            hits.len(),
+            1,
+            "budzet uwagi: jedna notatka na okno: {hits:?}"
+        );
         let notes = fs::read_to_string(dir.join(".agent-memory").join("notes.md")).unwrap();
         assert_eq!(notes.matches("- [").count(), 1, "notatki: {notes}");
         let _ = fs::remove_dir_all(&dir);
@@ -540,10 +554,14 @@ mod tests {
             r#"{"name":"failed","when":"session_failed","cooldown_hours":1,"note":"padlo"}"#,
         )
         .unwrap();
-        let before = fs::read_dir(dir.join(".agent").join("sessions")).unwrap().count();
+        let before = fs::read_dir(dir.join(".agent").join("sessions"))
+            .unwrap()
+            .count();
         let hits = tick_run(&dir, 1000, Path::new("/bin/true"));
         assert_eq!(hits.len(), 1);
-        let after = fs::read_dir(dir.join(".agent").join("sessions")).unwrap().count();
+        let after = fs::read_dir(dir.join(".agent").join("sessions"))
+            .unwrap()
+            .count();
         assert_eq!(before, after, "bez action nie ma nowej sesji");
         let _ = fs::remove_dir_all(&dir);
     }

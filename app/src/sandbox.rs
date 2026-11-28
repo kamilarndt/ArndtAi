@@ -213,7 +213,11 @@ mod tests {
     fn crate_abi_caps_newer_kernels_at_the_known_set() {
         assert_eq!(crate_abi(1), ABI::V1);
         assert_eq!(crate_abi(6), ABI::V6);
-        assert_eq!(crate_abi(8), ABI::V6, "ABI 7/8 nie dodaje praw plikowych, ktorych uzywamy");
+        assert_eq!(
+            crate_abi(8),
+            ABI::V6,
+            "ABI 7/8 nie dodaje praw plikowych, ktorych uzywamy"
+        );
     }
 
     /// Uwaga: `restrict()` jest **nieodwracalne** — po `restrict_self` proces
@@ -233,7 +237,10 @@ mod tests {
 
     #[test]
     fn workspace_validation_rejects_system_and_home_directories() {
-        assert!(matches!(validate_workspace(Path::new("/")), Err(Error::Workspace(_))));
+        assert!(matches!(
+            validate_workspace(Path::new("/")),
+            Err(Error::Workspace(_))
+        ));
         assert!(matches!(
             validate_workspace(Path::new("/etc")),
             Err(Error::Workspace(_))
@@ -243,11 +250,17 @@ mod tests {
             Err(Error::Workspace(_))
         ));
         assert!(
-            matches!(validate_workspace(Path::new("/usr/lib")), Err(Error::Workspace(_))),
+            matches!(
+                validate_workspace(Path::new("/usr/lib")),
+                Err(Error::Workspace(_))
+            ),
             "podkatalog /usr musi byc odrzucony"
         );
         assert!(
-            matches!(validate_workspace(Path::new("/etc/ssl")), Err(Error::Workspace(_))),
+            matches!(
+                validate_workspace(Path::new("/etc/ssl")),
+                Err(Error::Workspace(_))
+            ),
             "podkatalog /etc musi byc odrzucony"
         );
         assert!(matches!(

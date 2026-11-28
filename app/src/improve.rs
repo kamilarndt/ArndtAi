@@ -126,11 +126,8 @@ mod tests {
     use super::*;
 
     fn setup(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "arndtai-improve-{}-{}",
-            name,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("arndtai-improve-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(".agent").join("sessions")).unwrap();
         dir
@@ -143,7 +140,9 @@ mod tests {
             "data": {"step": 1, "tool": "fs.write", "reason": reason, "drift": false}
         });
         fs::write(
-            dir.join(".agent").join("sessions").join(format!("{id}.jsonl")),
+            dir.join(".agent")
+                .join("sessions")
+                .join(format!("{id}.jsonl")),
             format!("{line}\n"),
         )
         .unwrap();
@@ -167,8 +166,16 @@ mod tests {
         let proposals = propose(&dir);
         assert_eq!(proposals.len(), 1, "{proposals:?}");
         assert_eq!(proposals[0].kind, "policy");
-        assert!(proposals[0].body.contains("\"when\": \"denied\""), "{}", proposals[0].body);
-        assert!(proposals[0].body.contains("\"threshold\": 3"), "{}", proposals[0].body);
+        assert!(
+            proposals[0].body.contains("\"when\": \"denied\""),
+            "{}",
+            proposals[0].body
+        );
+        assert!(
+            proposals[0].body.contains("\"threshold\": 3"),
+            "{}",
+            proposals[0].body
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

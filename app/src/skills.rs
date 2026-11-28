@@ -192,10 +192,7 @@ pub fn find<'a>(skills: &'a [Skill], name: &str) -> Option<&'a Skill> {
 
 /// Czy nazwa wygląda na ścieżkę — takie `skill.load` odrzuca jak inne bramki.
 pub fn is_path_like(name: &str) -> bool {
-    name.contains('/')
-        || name.contains('\\')
-        || name.contains("..")
-        || name.contains('\0')
+    name.contains('/') || name.contains('\\') || name.contains("..") || name.contains('\0')
 }
 
 /// Lista do promptu systemowego: `- <name>: <description>`, maks. 20 pozycji.
@@ -211,7 +208,10 @@ pub fn prompt_lines(skills: &[Skill]) -> Vec<String> {
 
 /// Ile znaków dodaje lista do promptu — liczba do notatki `docs/re/skills.md`.
 pub fn list_chars(skills: &[Skill]) -> usize {
-    prompt_lines(skills).iter().map(|l| l.chars().count() + 1).sum()
+    prompt_lines(skills)
+        .iter()
+        .map(|l| l.chars().count() + 1)
+        .sum()
 }
 
 fn one_line(text: &str) -> String {
@@ -400,13 +400,21 @@ mod tests {
             "---\nname: notatki\ndescription: zapisuje notatki\n---\ntresc\n",
         );
         let found = discover_in(dirs(&ws));
-        assert_eq!(found.len(), 2, "{:?}", found.iter().map(|s| &s.name).collect::<Vec<_>>());
+        assert_eq!(
+            found.len(),
+            2,
+            "{:?}",
+            found.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
         assert_eq!(found[0].name, "notatki", "lista sortowana po nazwie");
         assert_eq!(found[1].name, "raport");
         let list = prompt_lines(&found);
         assert_eq!(list.len(), 2);
         assert_eq!(list[1], "- raport: dzienny raport z postepu");
-        assert_eq!(found[1].when.as_deref(), Some("gdy trzeba podsumowac dzien"));
+        assert_eq!(
+            found[1].when.as_deref(),
+            Some("gdy trzeba podsumowac dzien")
+        );
         assert!(found[1].body.starts_with("Tresc skilla raport."));
         // Ścieżka i źródło są widoczne w CLI/modalu.
         assert_eq!(found[1].source, Source::Workspace);
@@ -445,13 +453,21 @@ mod tests {
     fn broken_yaml_is_listed_but_not_injected() {
         let (ws, _app, _cfg) = sandbox("broken");
         put(&ws, "dobry", GOOD);
-        put(&ws, "zepsuty", "---\nname: zepsuty\nto nie jest yaml\n---\ntresc\n");
+        put(
+            &ws,
+            "zepsuty",
+            "---\nname: zepsuty\nto nie jest yaml\n---\ntresc\n",
+        );
         let found = discover_in(dirs(&ws));
         assert_eq!(found.len(), 2, "zepsuty skill zostaje na liscie");
         let broken = find(&found, "zepsuty").expect("skill na liscie");
         assert!(broken.broken());
         assert!(
-            broken.header_error.as_deref().unwrap_or("").contains("klucz"),
+            broken
+                .header_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("klucz"),
             "{:?}",
             broken.header_error
         );

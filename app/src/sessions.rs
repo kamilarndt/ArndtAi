@@ -61,7 +61,6 @@ impl State {
             State::Failed => "Blad",
         }
     }
-
 }
 
 /// Badge wiersza — `RowBadge` z oryginału, ograniczony do tego, co ArndtAi
@@ -300,10 +299,7 @@ fn counters(events: &[Value]) -> (u64, u64, u64) {
                 })
                 .count() as u64;
             let denied = events.iter().filter(|e| kind(e) == "denied").count() as u64;
-            let steps = events
-                .iter()
-                .filter(|e| kind(e) == "thought")
-                .count() as u64;
+            let steps = events.iter().filter(|e| kind(e) == "thought").count() as u64;
             (steps, tools, denied)
         }
     }
@@ -628,7 +624,11 @@ mod tests {
             .map(|v| format!("{}\n", v))
             .collect::<Vec<_>>()
             .join("");
-        std::fs::write(ws.join(".agent/sessions").join(format!("{}.jsonl", id)), body).unwrap();
+        std::fs::write(
+            ws.join(".agent/sessions").join(format!("{}.jsonl", id)),
+            body,
+        )
+        .unwrap();
     }
 
     fn event(at: u64, kind: &str, data: Value) -> Value {
@@ -642,11 +642,27 @@ mod tests {
             &ws,
             "100",
             &[
-                event(100, "task", json!({"text": "write a.txt :: alfa; read a.txt"})),
+                event(
+                    100,
+                    "task",
+                    json!({"text": "write a.txt :: alfa; read a.txt"}),
+                ),
                 event(101, "thought", json!({"step": 1, "thought": "krok 1"})),
-                event(102, "tool_call", json!({"step": 1, "tool": "fs.write", "args": {"path": "a.txt"}})),
-                event(103, "tool_result", json!({"step": 1, "tool": "fs.write", "ok": true, "bytes": 4})),
-                event(104, "summary", json!({"status": "DONE", "steps": 1, "tool_calls": 1, "denied": 0, "reason": "gotowe"})),
+                event(
+                    102,
+                    "tool_call",
+                    json!({"step": 1, "tool": "fs.write", "args": {"path": "a.txt"}}),
+                ),
+                event(
+                    103,
+                    "tool_result",
+                    json!({"step": 1, "tool": "fs.write", "ok": true, "bytes": 4}),
+                ),
+                event(
+                    104,
+                    "summary",
+                    json!({"status": "DONE", "steps": 1, "tool_calls": 1, "denied": 0, "reason": "gotowe"}),
+                ),
             ],
         );
         write_session(
@@ -655,7 +671,11 @@ mod tests {
             &[
                 event(200, "task", json!({"text": "read nie_ma.txt"})),
                 event(201, "error", json!({"message": "brak pliku"})),
-                event(202, "summary", json!({"status": "FAILED_ERROR", "steps": 1, "tool_calls": 1, "denied": 0})),
+                event(
+                    202,
+                    "summary",
+                    json!({"status": "FAILED_ERROR", "steps": 1, "tool_calls": 1, "denied": 0}),
+                ),
             ],
         );
         let rows = scan_at(&ws, 300);
@@ -688,7 +708,11 @@ mod tests {
             "300",
             &[
                 event(300, "task", json!({"text": "write b.txt :: x"})),
-                event(301, "tool_call", json!({"step": 1, "tool": "fs.write", "args": {"path": "b.txt"}})),
+                event(
+                    301,
+                    "tool_call",
+                    json!({"step": 1, "tool": "fs.write", "args": {"path": "b.txt"}}),
+                ),
             ],
         );
         let rows = scan_at(&ws, 400);
@@ -763,7 +787,11 @@ mod tests {
             "400",
             &[
                 event(400, "task", json!({"text": "cokolwiek"})),
-                event(401, "summary", json!({"status": "DONE", "steps": 0, "tool_calls": 0, "denied": 0})),
+                event(
+                    401,
+                    "summary",
+                    json!({"status": "DONE", "steps": 0, "tool_calls": 0, "denied": 0}),
+                ),
             ],
         );
         let rows = scan_at(&ws, 500);

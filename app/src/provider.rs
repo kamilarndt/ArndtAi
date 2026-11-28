@@ -30,7 +30,6 @@ pub struct Delta {
     pub text: String,
 }
 
-
 #[derive(Clone)]
 pub struct Turn {
     pub role: String,
@@ -96,7 +95,6 @@ pub struct Usage {
     pub prompt: u64,
     pub completion: u64,
 }
-
 
 pub struct MockBrain {
     script: Vec<Action>,
@@ -191,7 +189,11 @@ impl Brain {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()))
+            .or_else(|| {
+                model
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+            })
             .unwrap_or(default_model);
         let base_url = env::var("ARNDTAI_BASE_URL").unwrap_or(default_base);
 
@@ -460,7 +462,6 @@ pub fn publish_delta(step: u64, channel: Channel, text: &str) {
     }
 }
 
-
 /// Gorny limit tokenow odpowiedzi. 1200 ucinalo JSON przy dluzszym `thought`
 /// albo `args`: model urywal obiekt i zadanie konczylo sie `FAILED_ERROR`
 /// bez zadnej proby naprawy (runda 12).
@@ -621,8 +622,7 @@ impl RemoteBrain {
         });
         if fell_back.load(Ordering::Relaxed) {
             self.repairs.push(
-                "strumien przerwany — jedna proba bez strumienia (bez powtorki efektu)"
-                    .to_string(),
+                "strumien przerwany — jedna proba bez strumienia (bez powtorki efektu)".to_string(),
             );
         }
         result
@@ -722,10 +722,9 @@ impl RemoteBrain {
 
         let url = match self.kind {
             RemoteKind::Anthropic => format!("{}/v1/messages", self.base_url.trim_end_matches('/')),
-            RemoteKind::OpenAi => format!(
-                "{}/chat/completions",
-                self.base_url.trim_end_matches('/')
-            ),
+            RemoteKind::OpenAi => {
+                format!("{}/chat/completions", self.base_url.trim_end_matches('/'))
+            }
         };
 
         Wire {
@@ -778,10 +777,7 @@ pub fn extract_facts(
     };
     let url = match remote.kind {
         RemoteKind::Anthropic => format!("{}/v1/messages", remote.base_url.trim_end_matches('/')),
-        RemoteKind::OpenAi => format!(
-            "{}/chat/completions",
-            remote.base_url.trim_end_matches('/')
-        ),
+        RemoteKind::OpenAi => format!("{}/chat/completions", remote.base_url.trim_end_matches('/')),
     };
     let headers = request_headers(remote.kind, &remote.api_key, &remote.session);
     let response = http_post(&url, &body.to_string(), &headers)?;
@@ -1049,9 +1045,9 @@ fn response_text(kind: RemoteKind, response: &Value) -> Option<String> {
                 .iter()
                 .find(|block| block.get("type").and_then(|v| v.as_str()) == Some("text"))
                 .or_else(|| {
-                    blocks.iter().find(|block| {
-                        block.get("text").and_then(|v| v.as_str()).is_some()
-                    })
+                    blocks
+                        .iter()
+                        .find(|block| block.get("text").and_then(|v| v.as_str()).is_some())
                 })
                 .and_then(|block| block.get("text"))
                 .and_then(|v| v.as_str())
@@ -1085,12 +1081,7 @@ struct Sse {
 }
 
 impl Sse {
-    fn push<F>(
-        &mut self,
-        channel: Channel,
-        text: Option<&str>,
-        on: &mut Option<&mut F>,
-    )
+    fn push<F>(&mut self, channel: Channel, text: Option<&str>, on: &mut Option<&mut F>)
     where
         F: FnMut(Channel, &str) + ?Sized,
     {
@@ -1111,12 +1102,7 @@ impl Sse {
 
     /// Jedna linia SSE. Błąd pojedynczej linii to nie błąd strumienia:
     /// rozłączenie rozpoznaje warstwa czytająca `curl`.
-    fn feed<F>(
-        &mut self,
-        line: &str,
-        kind: RemoteKind,
-        on: &mut Option<&mut F>,
-    )
+    fn feed<F>(&mut self, line: &str, kind: RemoteKind, on: &mut Option<&mut F>)
     where
         F: FnMut(Channel, &str) + ?Sized,
     {
@@ -1312,8 +1298,12 @@ where
 }
 
 fn parse_decision(text: &str) -> Result<Decision, String> {
-    let start = text.find('{').ok_or_else(|| "brak JSON-a w odpowiedzi".to_string())?;
-    let end = text.rfind('}').ok_or_else(|| "brak konca JSON-a".to_string())?;
+    let start = text
+        .find('{')
+        .ok_or_else(|| "brak JSON-a w odpowiedzi".to_string())?;
+    let end = text
+        .rfind('}')
+        .ok_or_else(|| "brak konca JSON-a".to_string())?;
     if end < start {
         return Err("uszkodzony JSON w odpowiedzi".to_string());
     }
@@ -1493,7 +1483,10 @@ mod tests {
             joined
         );
         assert!(!joined.contains("x-api-key"), "naglowki ida poza argv");
-        assert!(joined.contains("--config"), "curl musi czytac naglowki z pliku");
+        assert!(
+            joined.contains("--config"),
+            "curl musi czytac naglowki z pliku"
+        );
         assert!(!joined.contains("-H"), "zadnego -H w argv");
     }
 
@@ -1555,7 +1548,11 @@ mod tests {
             300,
         )
         .join(" ");
-        assert!(!argv.contains("sess-abc123"), "sesja nie moze byc w argv: {}", argv);
+        assert!(
+            !argv.contains("sess-abc123"),
+            "sesja nie moze byc w argv: {}",
+            argv
+        );
     }
 
     #[test]
@@ -1613,7 +1610,10 @@ mod tests {
         assert_eq!(resolve_session(Some("moja-sesja")), "moja-sesja");
         assert_eq!(resolve_session(Some("  moja-sesja  ")), "moja-sesja");
         let generated = resolve_session(None);
-        assert!(!generated.is_empty(), "brak ARNDTAI_SESSION musi dac identyfikator");
+        assert!(
+            !generated.is_empty(),
+            "brak ARNDTAI_SESSION musi dac identyfikator"
+        );
         let first = session_id();
         let second = session_id();
         assert_eq!(first, second, "identyfikator jest losowany raz na proces");
@@ -1668,7 +1668,10 @@ mod tests {
                 .expect("poprawna odpowiedz musi wystarczyc");
             assert!(matches!(decision.action, Action::Finish { .. }));
         }
-        assert_eq!(calls, 1, "poprawna odpowiedz nie moze placic drugim zadaniem");
+        assert_eq!(
+            calls, 1,
+            "poprawna odpowiedz nie moze placic drugim zadaniem"
+        );
         assert!(
             brain.take_repairs().is_empty(),
             "bez bledu parsowania nie ma proby naprawy"
@@ -1772,11 +1775,7 @@ mod tests {
     // ── Runda 21: SSE i przyrosty ───────────────────────────────────────────
 
     /// Wszystkie linie jednego strumienia; callback zbiera przyrosty.
-    fn feed_lines(
-        sse: &mut Sse,
-        kind: RemoteKind,
-        lines: &[&str],
-    ) -> Vec<(Channel, String)> {
+    fn feed_lines(sse: &mut Sse, kind: RemoteKind, lines: &[&str]) -> Vec<(Channel, String)> {
         let mut seen: Vec<(Channel, String)> = Vec::new();
         {
             let mut callback = |channel: Channel, text: &str| {
@@ -1933,7 +1932,11 @@ mod tests {
             assert_eq!(body["max_tokens"], 4096);
             let plain = wire.without_stream();
             let body: Value = serde_json::from_str(&plain.body).expect("ciało to JSON");
-            assert_eq!(body["stream"], false, "retry bez strumienia: {}", plain.body);
+            assert_eq!(
+                body["stream"], false,
+                "retry bez strumienia: {}",
+                plain.body
+            );
         }
         // Nagłówek sesji OC-Go zostaje w żądaniu strumieniowym.
         let wire = remote(RemoteKind::OpenAi).wire("zadanie", "", &[], false);

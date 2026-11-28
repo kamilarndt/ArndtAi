@@ -38,8 +38,8 @@ pub fn ingest(workspace: &Path, rel_source: &str, title: &str) -> Result<String,
             .unwrap_or("odrzucone przez bramke zakresu");
         format!("zrodlo poza workspace albo nieczytelne: {detail}")
     })?;
-    let text = fs::read_to_string(&source)
-        .map_err(|e| format!("nie moge przeczytac zrodla: {e}"))?;
+    let text =
+        fs::read_to_string(&source).map_err(|e| format!("nie moge przeczytac zrodla: {e}"))?;
 
     let dir = workspace.join(".agent-memory").join("vault");
     fs::create_dir_all(&dir).map_err(|e| format!("brak katalogu vaulta: {e}"))?;
@@ -66,11 +66,8 @@ mod tests {
     use super::*;
 
     fn setup(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "arndtai-vault-{}-{}",
-            name,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("arndtai-vault-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -84,12 +81,18 @@ mod tests {
         assert_eq!(saved, ".agent-memory/vault/nota.md");
         let copy = fs::read_to_string(dir.join(".agent-memory").join("vault").join("nota.md"));
         assert_eq!(copy.unwrap(), "# Nota\n\ntresc");
-        let index = fs::read_to_string(dir.join(".agent-memory").join("vault").join("index.md")).unwrap();
+        let index =
+            fs::read_to_string(dir.join(".agent-memory").join("vault").join("index.md")).unwrap();
         assert!(index.contains("[Nota](nota.md)"), "index:\n{index}");
         // Drugi ingest tego samego tytulu nie duplikuje wpisu.
         ingest(&dir, "nota.md", "Nota").unwrap();
-        let index = fs::read_to_string(dir.join(".agent-memory").join("vault").join("index.md")).unwrap();
-        assert_eq!(index.matches("[Nota](nota.md)").count(), 1, "index:\n{index}");
+        let index =
+            fs::read_to_string(dir.join(".agent-memory").join("vault").join("index.md")).unwrap();
+        assert_eq!(
+            index.matches("[Nota](nota.md)").count(),
+            1,
+            "index:\n{index}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -228,14 +228,16 @@ const UNKNOWN_MESSAGE: &str = tools::UNKNOWN_MESSAGE;
 /// Czy blad po wywolaniu narzedzia moze znaczyc „efekt juz zaszedl"?
 ///
 /// Dla `Read` nigdy (brak efektu, blad wolno ponowic). Dla reszty: awaria
-/// transportu MCP albo `IO_ERROR` samego narzedzia. Jawne odmowy
+/// transportu MCP, `IO_ERROR` samego narzedzia, a takze jawny kod perimetru
+/// `UNKNOWN` (kontrakt 0.3) albo historyczny `SKIPPED` (0.2). Jawne odmowy
 /// (`DENIED`, `SCHEMA_ERROR`, `NOT_FOUND`) to `failed` bez efektu.
 fn effect_may_be_unknown(
     class: tools::EffectClass,
     transport_fault: bool,
     code: Option<&str>,
 ) -> bool {
-    !class.may_repeat() && (transport_fault || code == Some("IO_ERROR"))
+    !class.may_repeat()
+        && (transport_fault || matches!(code, Some("IO_ERROR" | "UNKNOWN" | "SKIPPED")))
 }
 
 pub fn run(task: &str, cfg: &Config) -> Report {
@@ -1774,6 +1776,18 @@ mod tests {
             effect_may_be_unknown(Idempotent, false, Some("IO_ERROR")),
             "IO_ERROR narzedzia tez moze znaczyc efekt po efekcie"
         );
+        assert!(
+            effect_may_be_unknown(NonIdempotent, false, Some("UNKNOWN")),
+            "perimetr 0.3 mowi wprost UNKNOWN — rdzen nie moze tego zgubic"
+        );
+        assert!(
+            effect_may_be_unknown(NonIdempotent, false, Some("SKIPPED")),
+            "historyczny SKIPPED z perimetru 0.2 znaczy to samo"
+        );
+        assert!(
+            !effect_may_be_unknown(Read, false, Some("UNKNOWN")),
+            "nawet jawny UNKNOWN przy odczycie nie wymaga unknown w rdzeniu"
+        );
         assert!(effect_may_be_unknown(Irreversible, true, None));
         assert!(
             !effect_may_be_unknown(Idempotent, false, Some("DENIED")),
@@ -2046,6 +2060,57 @@ done
             unknown_event["data"]["effect_class"],
             json!("non_idempotent")
         );
+        assert_eq!(
+            unknown_event["data"]["reason"],
+            json!("effect_may_have_happened")
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// T3 (#5): perimetr 0.3 moze sam zwrocic kod `UNKNOWN` (np. po crashu
+    /// `fs.append`). Rdzen musi to rozpoznac jako „nie powtarzaj”, a nie
+    /// zamienic na `failed` — inaczej model powtorzy efekt pod nowym krokiem.
+    #[test]
+    fn perimeter_unknown_code_is_unknown_not_failed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let ws = temp_ws("perimeter-unknown");
+        let script = ws.join("fake-mcp.sh");
+        let body = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","contractVersion":"0.3"}}' ;;
+    *'"method":"tools/list"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"fs.append","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}]}}' ;;
+    *'"method":"tools/call"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"isError":true,"structuredContent":{"error":"UNKNOWN","message":"krok przerwany — unknown — nie powtarzaj"}}}' ;;
+    *'"method":"shutdown"'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":null}'; exit 0 ;;
+  esac
+done
+"#
+        .to_string();
+        fs::write(&script, body).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let client = McpClient::spawn_at(&script, &ws).expect("fake serwer MCP");
+        let mut cfg = config(&ws, false);
+        cfg.mcp = true;
+        let report = run_with_client("append out.txt :: dopisek", &cfg, Some(client));
+
+        assert_eq!(report.status, "UNKNOWN", "{}", report.reason);
+        assert!(
+            report.reason.contains("nie powtarzaj"),
+            "powod: {}",
+            report.reason
+        );
+        assert!(
+            !ws.join("out.txt").exists(),
+            "UNKNOWN z perimetru nie moze wywolac narzedzia drugi raz"
+        );
+        assert_eq!(tool_call_steps(&report.session), vec![1]);
+        let unknown_event = events_of(&report.session)
+            .into_iter()
+            .find(|e| e["kind"] == json!("tool_result_unknown"))
+            .expect("event tool_result_unknown");
+        assert_eq!(unknown_event["data"]["code"], json!("UNKNOWN"));
         assert_eq!(
             unknown_event["data"]["reason"],
             json!("effect_may_have_happened")

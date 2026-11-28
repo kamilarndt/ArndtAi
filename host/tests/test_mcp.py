@@ -53,7 +53,8 @@ class LiveClientTest(WorkspaceCase):
     def test_handshake_lists_tools_with_schemas(self) -> None:
         binary = require_binary(self)
         with McpClient.spawn(self.ws, binary) as client:
-            self.assertIn(client.contract_version, ("0.1", "0.2"))
+            # T3: kontrakt perimetru to 0.3; host akceptuje 0.x po majorze.
+            self.assertIn(client.contract_version, ("0.1", "0.2", "0.3"))
             tools = client.list_tools()
             self.assertEqual(
                 sorted(tools),

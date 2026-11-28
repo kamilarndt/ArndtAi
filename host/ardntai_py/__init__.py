@@ -6,7 +6,7 @@ Moduły:
 - `loop`  — pętla: bramki (allowlista, schemat, budżet), plan, stan
 - `cli`   — `python3 host/run.py`
 
-Kontrakt: `docs/contracts/mcp.md` (v0.2). Spec: T2 w
+Kontrakt: `docs/contracts/mcp.md` (v0.3; klient akceptuje 0.x po majorze). Spec: T2 w
 `docs/specs/2026-11-27-python-host-trust-core.md`.
 """
 

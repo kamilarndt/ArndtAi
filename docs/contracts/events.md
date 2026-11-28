@@ -39,7 +39,6 @@ wersja tego pliku, nie cicha zmiana.
 | `tool_result` | po wykonaniu | `step`, `tool`, `ok`, `code`, `bytes`, `output`, `effect_class` (v3) |
 | `tool_result_unknown` | efekt mógł zajść, wyniku nie ma (v3) | `step`, `tool`, `effect_class`, `reason`, `message`, opcjonalnie `code` |
 | `tool_result_cached` | krok `done` odczytany z SQLite (wznowienie) | `step`, `tool`, `result` |
-| `tool_result_skipped` | krok `proposed` po crashu — at-most-once | `step`, `tool`, `reason` |
 | `denied` | bramka allowlisty/budżetu odrzuciła akcję | `step`, `tool`, `reason`, `drift` |
 | `store` | stan magazynu na starcie | `path`, `journal_mode`, `busy_timeout` |
 | `store_error` | błąd SQLite (nie zabija pętli) | `stage`, `message` |
@@ -51,6 +50,11 @@ wersja tego pliku, nie cicha zmiana.
 `reason` w `tool_result_unknown` (v3): `crash_before_result` (krok `proposed`
 po crashu) albo `effect_may_have_happened` (błąd transportu/`IO_ERROR` po
 wywołaniu). `message` mówi modelowi wprost: „unknown — nie powtarzaj”.
+
+`tool_result_skipped` (v2) nie jest już emitowany od v3: krok po crashu
+dostaje `tool_result_unknown` (albo jest ponawiany, gdy klasa na to pozwala).
+Stare transkrypty nadal mogą go zawierać — to zapis historyczny, nie aktywny
+kontrakt; konsument może go pominąć albo pokazać jako historię.
 
 ## Klasy efektu (v3, ADR-006)
 

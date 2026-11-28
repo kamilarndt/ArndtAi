@@ -368,8 +368,8 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `tools/call` (dowód: workspace bez `.agent/state.db`, bo serwer tworzy stan
   dopiero przy wywołaniu). `McpError::Schema` niesie kod do `ToolResult` przez
   `into_tool_result()`, więc agent nie gubi go w `IO_ERROR`; `message()` nie
-  dokleja kodu, więc `summary` ma go raz. Kontrakt: `CONTRACT_VERSION = "0.2"`
-  zgodne z `docs/contracts/mcp.md` v0.2; negocjacja — ten sam major i minor
+  dokleja kodu, więc `summary` ma go raz. Kontrakt: wtedy `CONTRACT_VERSION =
+  "0.2"` zgodne z `docs/contracts/mcp.md` v0.2 (od G43: 0.3); negocjacja — ten sam major i minor
   serwera ≤ minor klienta (serwer 0.1 OK, 1.0 odrzucony).
   Testy: `client_lists_tools_with_their_schemas`,
   `client_rejects_write_without_content_without_touching_the_server`,
@@ -379,7 +379,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `tools_list_entry_with_empty_schema_is_a_startup_error`,
   `tools_list_without_tools_is_a_startup_error`,
   `contract_version_negotiation_accepts_older_minor_only`,
-  `initialize_reports_contract_version_0_2`,
+  `initialize_reports_contract_version_0_2` (od G43: `_0_3`),
   `list_tools_exposes_input_schema_for_fs_write`.
   `make verify` 5/5: exit=0/0/0/0/0 (build/own-tests/demo/security/durability);
   tree-sha256=6a3a451211ebf17d1e2484a3bbeaf16665fbb6cae730c7fc8da50199035b4668
@@ -405,12 +405,12 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   jeszcze nie wymuszony.
 - [x] G43: `effect_class` i trzy wyniki — `unknown` nie jest `failed` (T3, #5)
   CHECK: cd app && cargo test --quiet effect_class && cargo test --quiet unknown && cargo test --quiet stateless
-  EXPECT: exit 0; 304 unit + 38 integration; klasy `read`/`idempotent`/`non_idempotent`/`irreversible`; `fs.read`/`fs.write` po crashu ponawialne; `fs.append` po crashu `unknown` bez powtórki; `--stateless` bez `.agent/state.db`; `UNKNOWN` → exit 3
+  EXPECT: exit 0; 305 unit + 38 integration; klasy `read`/`idempotent`/`non_idempotent`/`irreversible`; `fs.read`/`fs.write` po crashu ponawialne; `fs.append` po crashu `unknown` bez powtórki; `--stateless` bez `.agent/state.db`; `UNKNOWN` → exit 3
   CWD: app
-  EVIDENCE: 2026-11-28 — `tools::effect_class` (filtry: 2+15+4 testy lib,
+  EVIDENCE: 2026-11-28 — `tools::effect_class` (filtry: 2+16+4 testy lib,
   0+3+1 integration, exit=0,
-  output-sha256=d2ed1fa4c4ba221a5b75092a2bbe47974eb0d3c79576dfd1d373ce274cad0b61,
-  output-bytes=711; tree-sha256=51d1f6b9dcaf0ab5cd043a5b78df68844adf3eb3e8b7515adbf1b188e689c910).
+  output-sha256=ef37825667d3e61d02658a99cbf31225ee639a1d45e8f6ce53ea4073ab06ed12,
+  output-bytes=712; tree-sha256=9054e90076aa26ef0e9fd8e67ee35fdc10f9b2982e498bbceecf6d2574a30201).
   Mapowanie: `fs.read`/`skill.load` → `read`, `fs.write`/`memory.ingest` →
   `idempotent` (pełna treść + rename; ingest nadpisuje notatkę i dedupuje
   index), `fs.append`/`notify.send` → `non_idempotent`, nazwa spoza listy →
@@ -437,15 +437,23 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `read_error_can_be_retried_and_is_not_unknown`,
   `io_error_after_a_non_idempotent_tool_is_unknown_not_failed`,
   `transport_fault_after_the_effect_is_unknown_and_does_not_repeat`,
+  `perimeter_unknown_code_is_unknown_not_failed` (kod `UNKNOWN` z perimetru
+  0.3 rozpoznany jak „nie powtarzaj”; `SKIPPED` z 0.2 tak samo),
   `v3_events_carry_effect_class_and_stay_readable_for_v2` (prawdziwy widok v2),
   `stateless_call_executes_the_tool_and_creates_no_state_database`,
   `stateless_still_validates_the_envelope_and_the_schema`,
   `stateless_does_not_deduplicate_step_ids`,
   `mcp_stateless_executes_without_creating_a_state_database`,
   `unknown_status_exits_with_3_and_failed_stays_1`.
-  `make verify-full` zielone: 304 unit + 38 integration, demo 47/47, fmt/clippy,
+  Kontrakt perimetru: `CONTRACT_VERSION = "0.3"` (`docs/contracts/mcp.md`),
+  test `initialize_reports_contract_version_0_3`; klient 0.3 akceptuje 0.2
+  (minor ≤), więc stary perimetr działa.
+  `make verify-full` zielone: 305 unit + 38 integration, demo 47/47, fmt/clippy,
   docs gate, 31 testów hosta.
   NOTE: `notify.send` jest tu `non_idempotent` zgodnie z ticketem T3; host
-  Pythona (`host/ardntai_py/loop.py`, EFFECT_CLASS) ma na razie `irreversible`
-  — etykieta do wyrównania w tickecie hosta. Wyjątek `cfg.mcp`: perimetr pisze
-  `steps`, rdzeń nie zapisuje tam `unknown` — osobny ticket.
+  Pythona (`host/ardntai_py/loop.py`, EFFECT_CLASS) ma `irreversible` — sama
+  etykieta do wyrównania w tickecie hosta. Host trzyma też `memory.ingest`
+  w `non_idempotent`, a rdzeń w `idempotent` — to różnica POLITYKI retry
+  (host nie powtórzy ingestu po crashu), nie etykiety; wyrównanie idzie
+  w tym samym tickecie hosta. Wyjątek `cfg.mcp`: perimetr pisze `steps`,
+  rdzeń nie zapisuje tam `unknown` — osobny ticket.

@@ -6,8 +6,12 @@ verify:
 	python3 scripts/verify.py
 	cd scripts && python3 -m unittest test_check_docs.py
 	python3 scripts/check_docs.py
+	cd host && python3 -m unittest discover -s tests
 	python3 scripts/verify.py --assert
 	@echo "VERIFY OK"
+
+test-host:
+	cd host && python3 -m unittest discover -s tests
 
 # fmt + clippy. Brak komponentu = blad (exit 1), bo nie da sie potwierdzic
 # bramki; dlatego lint NIE jest w `verify` (pre-commit musi dzialac lokalnie

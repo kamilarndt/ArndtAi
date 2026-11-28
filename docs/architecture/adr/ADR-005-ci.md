@@ -22,6 +22,15 @@ są darmowe. Workflow `verify.yml` jest **aktywny**: przebieg
 przeszedł w całości (checkout, Rust, cache, `make verify`, artefakt dowodów).
 Hooki lokalne zostają — łapią błąd przed pushem i nie kosztują kolejki.
 
+## Nowelizacja 2026-11-27 (T9 — fmt i clippy)
+
+Workflow instaluje `rustfmt` i `clippy` (`dtolnay/rust-toolchain` z
+`components`) i woła `make verify-full` = `make verify` + `make lint`.
+`lint` **nie** wchodzi do `make verify`, bo lokalny toolchain 1.99.1 nie ma
+tych komponentów, a hook `pre-commit` musi działać bez nich; `make lint`
+w takim wypadku kończy się jawnym komunikatem „LINT SKIPPED”. `make verify`
+pilnuje dodatkowo `scripts/check_docs.py` (stare liczby i frazy w dokumentach).
+
 ## Konsekwencje
 
 - Dowód zmiany: lokalnie hooki, po pushu — przebieg Actions widoczny publicznie.

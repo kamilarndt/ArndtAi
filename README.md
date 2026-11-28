@@ -3,9 +3,10 @@
 [![make verify](https://github.com/kamilarndt/ArndtAi/actions/workflows/verify.yml/badge.svg)](https://github.com/kamilarndt/ArndtAi/actions/workflows/verify.yml) [![release](https://img.shields.io/github/v/release/kamilarndt/ArndtAi)](https://github.com/kamilarndt/ArndtAi/releases/tag/v1.0.0)
 
 Agent wykonawczy, który robi zadania na plikach w jednym katalogu roboczym:
-czyta, pisze, dopisuje, wysyła powiadomienie — i po crashu nie powtarza tego,
-co już zrobił. Dwa interfejsy: terminal (TUI) i przeglądarka (podgląd sesji).
-Rdzeń w Rust, bez zależności HTTP (provider woła `curl`).
+czyta, pisze, dopisuje, wysyła powiadomienie, ładuje skill i wciąga notatkę
+do pamięci — sześć narzędzi perimetru — a po crashu nie powtarza tego, co już
+zrobił. Dwa interfejsy: terminal (TUI) i przeglądarka (podgląd oraz sterowanie
+sesjami). Rdzeń w Rust, bez zależności HTTP (provider woła `curl`).
 
 ## Instalacja
 
@@ -41,15 +42,26 @@ cd /tmp/ws && python3 -m http.server 8765
 # otwórz http://127.0.0.1:8765/<ścieżka-do-ArndtAi>/app/web/
 ```
 
-## Znane ograniczenia (v0.1)
+Sterowanie zadaniami z przeglądarki (`serve.py`, Python stdlib):
 
-- Brak streamingu tokenów: model zwraca całą decyzję na krok.
-- Web UI tylko czyta; zadania wysyłasz z TUI albo CLI.
+```sh
+python3 app/web/serve.py --workspace /tmp/ws --port 8766 \
+  --bin ./app/target/debug/ardntai
+# otwórz http://127.0.0.1:8766/web/
+```
+
+## Znane ograniczenia (1.0.0)
+
+- Model odpowiada strumieniem (`stream: true`), a TUI pokazuje tekst w miejscu;
+  pętla nadal planuje jeden krok na raz, więc kolejny krok czeka na koniec
+  odpowiedzi.
+- Statyczna strona web tylko czyta; zadania wysyłasz przez `serve.py`, TUI albo CLI.
 - `demo` i część testów działają na atrapie providera; zachowanie prawdziwego
   modelu zależy od niego (format JSON, limity).
 - Jeden writer bazy: dwa procesy na tym samym workspace to nie jest wspierany
   scenariusz (poza perimetrem MCP, który ma własną bramkę).
-- Bez podpisu binarki, bez CI po stronie GitHuba, bez auto-update.
+- Bez podpisu binarki i bez auto-update. CI po stronie GitHuba jest aktywne
+  (`.github/workflows/verify.yml`).
 
 Stan szczegółowy: `docs/STATUS.md`; bramki i dowody: `GATES.md`.
 
@@ -58,7 +70,7 @@ Stan szczegółowy: `docs/STATUS.md`; bramki i dowody: `GATES.md`.
 ```
 app/                     kod (Cargo.toml, src/, tests/)
 docs/contracts/          mcp.md, events.md — formaty zamrożone
-docs/architecture/adr/   ADR-001..005
+docs/architecture/adr/   ADR-001..006 (dwie decyzje o numerze 004: język i pluginy)
 docs/re/                 notatki decyzyjne, odstępstwa
 docs/specs/              specyfikacje funkcji (Faza C)
 docs/ARCHITECTURE.md     jak zbudowane (moduły, pętla, magazyn)
@@ -79,7 +91,7 @@ Kod jest w `app/`, bo projekt jest prowadzony przez Craft Anything w trybie
 cd app
 cargo build
 cargo test
-cargo run -- demo                       # 39 sprawdzen na realnych artefaktach
+cargo run -- demo                       # 47 sprawdzen na realnych artefaktach
 cargo run -- -w /tmp/ws "write a.txt :: tresc; read a.txt"
 cargo run -- -w /tmp/ws "notify gotowe"
 cargo run -- -w /tmp/ws --resume        # wznowienie po przerwaniu
@@ -154,8 +166,10 @@ wykonaniu krok jest `done` w `.agent/state.db`. Odmowa kończy się wpisem
 
 ## CI
 
-`make verify` (build, testy, demo, dowody) uruchamia się w trzech miejscach:
-hook `pre-commit`, hook `pre-push` i GitHub Actions
-(`.github/workflows/verify.yml`). Repo jest publiczne, więc minuty Actions są
-darmowe — pierwszy przebieg: `success`
+`make verify` (build, testy, demo, dowody, spójność dokumentów) uruchamia się
+w trzech miejscach: hook `pre-commit`, hook `pre-push` i GitHub Actions
+(`.github/workflows/verify.yml`). CI instaluje `rustfmt` i `clippy` oraz woła
+`make verify-full` (= `verify` + `lint`); lokalnie `make lint` kończy się
+czytelnym komunikatem, gdy toolchain nie ma tych komponentów. Repo jest
+publiczne, więc minuty Actions są darmowe — pierwszy przebieg: `success`
 ([44702648228](https://github.com/kamilarndt/ArndtAi/actions/runs/44702648228)).

@@ -1,9 +1,12 @@
-# Podgląd sesji — web UI (Faza C)
+# Podgląd i sterowanie sesjami — web UI (Faza C)
 
-Statyczna strona czytająca zamrożony kontrakt `docs/contracts/events.md` (v1):
-pliki `.agent/sessions/<id>.jsonl`, jedna linia = jeden event.
+Strona czytająca zamrożony kontrakt `docs/contracts/events.md` (v1):
+pliki `.agent/sessions/<id>.jsonl`, jedna linia = jeden event. Do wysyłania
+zadań służy `serve.py` (sekcja „Tryb z uruchamianiem zadań").
 
-Bez frameworka, bez build-stepu, bez nowych zależności w Rust. Tylko odczyt.
+Bez frameworka, bez build-stepu, bez nowych zależności w Rust. Strona czyta
+tylko; sterowanie należy do `serve.py`, który uruchamia binarkę jako proces
+potomny.
 
 ## Jak otworzyć (jedna komenda)
 
@@ -60,7 +63,7 @@ tworzy `fixture-md.jsonl` (9 linii): `task` i `tool_result` z dosłownym `**`,
 dłuższą niż 120 znaków, `thought` z niepełnym markdownem, `thought` z blokiem
 205 linii (dowód obcięcia) oraz `summary` z markdownem w `reason`.
 
-## Tryb z uruchamianiem zadań (v0.3)
+## Tryb z uruchamianiem zadań
 
 Statyczna strona tylko czyta. Żeby wysłać zadanie z przeglądarki, uruchom serwer
 z katalogu repo:
@@ -161,8 +164,13 @@ Różnice świadome względem TUI (poza wyglądem samych znaków ramki):
 
 ## Czego nie robi
 
-- Nie uruchamia zadań, nie steruje agentem, nie dotyka SQLite ani `state.db`.
-- Nie zapisuje niczego na dysku (zero POST-ów, zero localStorage).
+- Statyczna strona (`python3 -m http.server`) nie uruchamia zadań ani nie
+  steruje agentem. Sterowanie jest wyłącznie w `serve.py` (`POST /api/run`,
+  `POST /api/stop`), który uruchamia binarkę jako proces potomny.
+- Ani strona, ani `serve.py` nie dotykają SQLite ani `state.db` — jedynym
+  pisarzem stanu jest rdzeń.
+- Strona nie zapisuje niczego na dysku (zero POST-ów, zero localStorage);
+  `serve.py` nie zapisuje nic poza transkryptami tworzonymi przez binarkę.
 - Nie ma logowania, wykresów, eksportów, edycji.
 - Nie czyta plików spoza `.agent/sessions`: lista sesji powstaje z zawartości
   katalogu, a nazwa z `/` albo `..` jest odrzucana przed zbudowaniem adresu.

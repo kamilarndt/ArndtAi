@@ -1,19 +1,35 @@
-# Stan projektu — 2026-11-19 14:20 (poprzednio 2026-11-14 03:20)
+# Stan projektu — 2026-11-27 (poprzednio 2026-11-19 14:20)
 
 ## Jednym zdaniem
 
-Rdzeń (M0 + Faza B), pełny TUI w zakresie bez runtime'u Groka (rundy 14–18)
-i testy na żywo są zamknięte. Zostaje M1: web UI, naprawa perimetru MCP
-po SIGKILL, Python core (ADR-004).
+Rdzeń (M0 + Faza B), TUI bez runtime'u Groka (rundy 14–18), testy na żywo
+i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
++ Rust trust core w osobnym procesie MCP; stary binarny rdzeń zostaje domyślny
+do parytetu. Najbliższa praca to T0 (ciche błędy starego rdzenia), potem
+T1–T9 według `docs/specs/2026-11-27-python-host-trust-core.md`.
+
+## 2026-11-27 — pomiar, decyzja i porządek w dokumentach
+
+- **Pomiar kodu:** 265 testów unit + 29 integration, demo 47/47, 25 plików
+  `app/src/*.rs` (23 583 linii), 6 narzędzi w `tools::NAMES`.
+- **ADR-006 przyjęty** (Python host + Rust trust core; zastępuje decyzję
+  „rdzeń zostaje w Rust" z ADR-004). Research: `docs/research/2026-11-27/`
+  (5 raportów + synteza). Spec i kolejność: `docs/specs/2026-11-27-python-host-trust-core.md`.
+- **Praca rozpisana:** GitHub issues #1–#11 odpowiadają ticketom T0–T9
+  (T0 zamknięcie cichych błędów, T1–T9 przebudowa i bramki G32–G37).
+- **Dokumenty przestały kłamać:** `README.md`, ten plik i `ARCHITECTURE.md`
+  podają zmierzone liczby; `scripts/check_docs.py` w `make verify` odrzuca
+  powrót starych fraz i liczb (pełna lista w skrypcie). `make lint`
+  (fmt + clippy) jest osobną bramką; CI woła `make verify-full`.
 
 ## Co działa (z dowodem)
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **232 unit + 21 integration**, exit 0; `cargo run -- demo` → 39/39 |
+| pętla + bramki | `cargo test` → **265 unit + 29 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests` |
-| narzędzia | 5: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load` |
+| narzędzia | 6: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
 | TUI — ekrany | powitanie, rozmowa, lista sesji, modal sesji, `/model`, `/settings`, `/skills`, wyszukiwanie |
 | TUI — dane | okno kontekstu z `limit.context` modelu; ceny z `cost.text.*`; licznik `skille N` |
 | TUI — komendy | `/help`, `/model`, `/settings`, `/skills`, `/skill`, `/copy`, `/export`, `/clear`, `/quit`, `/resume` |
@@ -25,7 +41,7 @@ po SIGKILL, Python core (ADR-004).
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
 | kontrakty | `mcp.md` v0.2 (+`fs.append`), `events.md` (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G13 z hashami |
+| bramki | `GATES.md` G1–G31 z hashami |
 
 ## Co pozostaje (M1)
 
@@ -35,11 +51,13 @@ po SIGKILL, Python core (ADR-004).
    przeniesienie renderu markdown z TUI i sterowanie zadaniami (poza MVP).
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
-3. Python core (ADR-004 Proposed).
-4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, prywatne, od 19 listopada);
+3. Python host (ADR-006 Accepted): ticket T0 domyka ciche błędy starego rdzenia,
+   T1–T9 prowadzą przebudowę (issues #1–#11); bramki G32–G37 po implementacji.
+4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
-5. Streaming tokenów: blok rośnie w miejscu, ale pętla dostaje jedną myśl na krok,
-   więc efekt będzie widoczny po zmianie providera.
+5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst
+   w miejscu (`provider::Delta`); pętla nadal dostaje jedną kompletną decyzję
+   na krok, więc kolejny krok planowania czeka na koniec strumienia.
 
 ## Znane ograniczenia (nie błędy)
 
@@ -50,14 +68,15 @@ po SIGKILL, Python core (ADR-004).
 - Glif `❯` w zrzutach PNG wychodzi jako `>` — font8x8 nie ma U+276F; w terminalu jest poprawny.
 
 
-## v0.1 (2026-11-19)
+## Wydanie 0.1.0 (2026-11-19)
 
 - `cargo install --path app` → `ardntai 0.1.0`; `--version` to flaga (G17).
 - Realne zadanie na żywym modelu (`mimo-v2.6-flash`, OC-Go): DONE w 3 krokach,
   2 wywołania narzędzi, plik `one.txt` = `alfa`; transkrypt
   `app/shots/live-v01b-sesja.jsonl`.
 - README przepisany pod użytkownika (instalacja, pierwsze zadanie, ograniczenia).
-- ADR-004 zamknięty: rdzeń zostaje w Rust.
+- ADR-004 zamknięty: rdzeń zostaje w Rust (decyzja zastąpiona przez ADR-006
+  2026-11-27; wpis zostaje jako historia).
 
 ## Audyt ustaleń (2026-11-19)
 

@@ -1,5 +1,6 @@
 <!-- open-steps:begin -->
-_Zmierzone 2026-11-19. Etapy datowane tam, gdzie stoją; wszystko bez daty w tym pliku nie jest zmierzone._
+_Snapshot historyczny: zmierzony 2026-11-19, zanim repo było w git. Aktualny stan: sekcja „2026-11-27” na końcu pliku i `docs/STATUS.md`._
+_Etapy datowane tam, gdzie stoją; wszystko bez daty w tym bloku nie jest zmierzone._
 
 ## Czym to jest
 
@@ -21,15 +22,18 @@ albo z linii poleceń. Napisany w Rust, buduje się i testuje lokalnie na Linuks
 | pamięć i wyszukiwanie | FTS5 po transkryptach, poziomy `lite`/`pro`, backfill starej bazy przy migracji (test 19 lis) | live (19 lis) | nie sprawdzono | nie sprawdzono |
 | testy na żywo | `scripts/live_test.py`, 8 scenariuszy, prawdziwy model, pty + pyte | live (14 lis) | nie sprawdzono | nie sprawdzono |
 
-Kolumny „Ostatnia praca" i „Sygnał" są **nie sprawdzone**: skrypt pomiarowy
-(`census.sh`) odmówił — katalog nie jest repozytorium git. Zmierzone ręcznie
-daty zapisu plików: `app/src/` 14 lis 03:07, `docs/STATUS.md` 14 lis 03:09.
+Kolumny „Ostatnia praca" i „Sygnał" są **historycznie nie sprawdzone**: skrypt
+pomiarowy (`census.sh`) odmówił — katalog nie był wtedy repozytorium git.
+Zmierzone ręcznie daty zapisu plików: `app/src/` 14 lis 03:07,
+`docs/STATUS.md` 14 lis 03:09. Od 19 listopada git istnieje, więc ten brak
+przestał obowiązywać — aktualne pomiary są w sekcji „2026-11-27" i w
+`docs/STATUS.md`.
 
 ## Warte wycofania
 
 Nie znaleziono — brak pomiaru (kolumna „Sygnał" nie istnieje bez git).
 
-## Co dalej
+## Co dalej (stan z 2026-11-19)
 
 - Faza C, web UI — źródło: `docs/STATUS.md` (M1, poz. 1).
 - Faza C (web UI) na kontrakcie `docs/contracts/events.md` — źródło: `docs/STATUS.md` (M1, poz. 1).
@@ -37,9 +41,28 @@ Nie znaleziono — brak pomiaru (kolumna „Sygnał" nie istnieje bez git).
 - Repozytorium git — źródło: `docs/STATUS.md` (M1, poz. 4): `app/` ma 984 MB, brak historii zmian.
 - Render markdown w `/export` i `/copy` — źródło: raport builda runda 18 (`build-activity.log`, 14 lis 03:09), „następny krok wart zlecenia".
 
-_Starzenie i okablowanie: nie zmierzone (brak git). Etap pochodzi z `docs/STATUS.md`
-z 14 listopada i jest tylko tak świeży, jak data obok niego._
+_Starzenie i okablowanie: w tym bloku nie zmierzone (wtedy brak git). Etap
+pochodzi z `docs/STATUS.md` z 14 listopada i jest tylko tak świeży, jak data
+obok niego. Blok zostaje jako historia._
 <!-- open-steps:end -->
+
+## 2026-11-27: gdzie jest prawda
+
+- **Git istnieje** od 19 listopada: `github.com/kamilarndt/ArndtAi`, publiczne;
+  historia zmian i `git blame` są dostępne, więc „brak pomiaru bez git" już
+  nie obowiązuje.
+- **Zmierzony stan kodu:** 265 testów unit + 29 integration, demo 47/47,
+  25 plików `app/src/*.rs` (23 583 linie), 6 narzędzi perimetru. Pełna tabela
+  LOC jest w `docs/ARCHITECTURE.md` §10.
+- **Kierunek:** ADR-006 (Accepted) — Python host + Rust trust core w osobnym
+  procesie MCP. Stary binarny rdzeń zostaje domyślny do parytetu; TUI zostaje
+  klientem kontraktu eventów. ADR-004 (język) jest oznaczony jako zastąpiony.
+- **Praca:** spec `docs/specs/2026-11-27-python-host-trust-core.md`, tickety
+  T0–T9, GitHub issues #1–#11.
+- **Prawda o stanie:** `docs/STATUS.md` (co działa), `docs/ARCHITECTURE.md`
+  (jak zbudowane), `GATES.md` (dowody). Ten plik jest mapą, nie źródłem liczb.
+- **Bramka dokumentów:** `scripts/check_docs.py` w `make verify` odrzuca powrót
+  starych fraz i liczb w README, ARCHITECTURE i STATUS.
 
 ## 2026-11-20: dokończenie agenta
 
@@ -48,4 +71,5 @@ Dodane i dowiedzione (G27-G30): `consolidate` (graf pamięci), `ingest` +
 `improve` (propozycje bez auto-apply). Decyzje: ADR-004 (pluginy poza zakresem),
 ADR-005 (CI lokalne). Doszło: eval gate Pass^k z auto-rollbackiem (G31),
 rozbiórki HyAtlas-Memory i Character Card V2 (`docs/re/`), demo 47 sprawdzeń.
-Bramka: 264 unit + 29 integration, `make verify` OK.
+Bramka: 264 unit + 29 integration (pomiar 2026-11-20; dziś 265 + 29 — patrz
+sekcja „2026-11-27”), `make verify` OK.

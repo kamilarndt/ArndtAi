@@ -389,3 +389,17 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   statusem `FAILED_ERROR` bez żadnego efektu (patrz `docs/STATUS.md`,
   „MCP: klient waliduje schematy”). Numeracja w kolejności wdrożenia:
   T0=G39, T4=G34, T1=G41 (spec 2026-11-27 rezerwował G32 dla T2).
+
+- [x] G42: walking skeleton hosta Python — to samo at-most-once, inny runtime (T2, #4)
+  CHECK: make test-host; cd app && cargo build --quiet
+  EXPECT: 31 testów OK; host startuje, wykonuje `write`+`read` przez MCP,
+          SIGKILL po efekcie → `unknown` bez duplikatu
+  CWD: .
+  EVIDENCE: 2026-11-28 — `host/` (stdlib): klient MCP ze schematami, SQLite
+  `proposed/done/abandoned`, `unknown` po efekcie (exit 3), `complete` z
+  `AND status='proposed'`. 31 testów Pythona (e2e 3, crash 2, gates 16, mcp 10),
+  w `make verify`. Pomiar: start max 4,95 ms (budżet 300), p99 stdio 3,68 ms
+  (budżet 20), zapis stanu p99 1,15 ms. Dewiacja `#core` (perimetr nadal pisze
+  `steps`) opisana w ADR-006 jako przejściowa; `--stateless` w T3.
+  NOTE: plan deterministyczny, nie realny provider; jeden host na workspace
+  jeszcze nie wymuszony.

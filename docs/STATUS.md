@@ -7,7 +7,7 @@ i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
 + Rust trust core w osobnym procesie MCP; stary binarny rdzeń zostaje domyślny
 do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
 T1 (walidacja schematów MCP), T9 (dokumenty + bramka) i T9b (fmt/clippy);
-zostają T2, T3, T5–T8.
+zostają T3, T5–T8.
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
@@ -24,7 +24,13 @@ zostają T2, T3, T5–T8.
   powrót starych fraz i liczb (7 plików). `make lint` (fmt + clippy) jest
   zielony, a `make verify-full` przechodzi lokalnie i w CI.
 - **Praca rozpisana:** GitHub issues #1–#11 odpowiadają ticketom T0–T9;
-  T0/T1/T4/T9/T9b zamknięte, otwarte T2, T3, T5–T8.
+  T0/T1/T2/T4/T9/T9b zamknięte, otwarte T3, T5–T8.
+- **T2 walking skeleton (2026-11-28):** `host/` w Pythonie (stdlib): klient MCP,
+  SQLite `proposed/done/abandoned`, `unknown` po efekcie zamiast `failed`,
+  strażnik `complete` (`AND status='proposed'`), SIGKILL bez duplikatu.
+  31 testów Pythona w `make verify` (0,7 s); start max 4,95 ms, p99 przez stdio
+  3,68 ms. Dewiacja `#core` (perimetr nadal pisze `steps`) opisana w ADR-006
+  jako przejściowa — znosi ją `--stateless` w T3.
 
 ## Co działa (z dowodem)
 
@@ -45,7 +51,7 @@ zostają T2, T3, T5–T8.
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
 | kontrakty | `mcp.md` v0.2 i `CONTRACT_VERSION = 0.2` (T1), `events.md` v2 (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G41 z hashami |
+| bramki | `GATES.md` G1–G42 z hashami |
 
 ## Co pozostaje (M1)
 
@@ -56,9 +62,9 @@ zostają T2, T3, T5–T8.
    `POST /api/run`, `POST /api/stop`) są w środku.
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
-3. Python host (ADR-006 Accepted): T0/T1/T4/T9/T9b zamknięte, T2/T3/T5–T8
-   przed nami (issues #1–#11); G34/G39/G41 już dowiedzione, reszta bramek
-   (G32–G40) po implementacji.
+3. Python host (ADR-006 Accepted): T0/T1/T2/T4/T9/T9b zamknięte, T3/T5–T8
+   przed nami (issues #1–#11); G34/G39/G41/G42 dowiedzione, reszta bramek
+   po implementacji.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

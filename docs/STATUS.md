@@ -26,7 +26,7 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
   powrót starych fraz i liczb (7 plików). `make lint` (fmt + clippy) jest
   zielony, a `make verify-full` przechodzi lokalnie i w CI.
 - **Praca rozpisana:** GitHub issues #1–#11 odpowiadają ticketom T0–T9;
-  T0–T7 oraz T9/T9b zamknięte; otwarte tylko T8 (#10) — `#core` domknął T3b.
+  T0–T7, T9/T9b, T8b i T10 zamknięte; w #10 zostaje lista sesji/`/resume` hosta.
 - **T2 walking skeleton (2026-11-28):** `host/` w Pythonie (stdlib): klient MCP,
   SQLite `proposed/done/abandoned`, `unknown` po efekcie zamiast `failed`,
   strażnik `complete` (`AND status='proposed'`), SIGKILL bez duplikatu.

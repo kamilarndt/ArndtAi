@@ -7,7 +7,7 @@ i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
 + Rust trust core w osobnym procesie MCP; stary binarny rdzeń zostaje domyślny
 do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
 T1 (walidacja schematów MCP), T3 (effect_class/unknown), T5 (pamięć),
-T6 (companion), T7 (profile), T9 (dokumenty + bramka), T9b (fmt/clippy)
+T6 (companion), T7 (profile), T9 (dokumenty + bramka), T9b (fmt/clippy),
 T3b (`--stateless`, koniec `#core`) i T10 (provider + realna pętla); zostaje T8
 (TUI jako klient hosta).
 
@@ -42,7 +42,12 @@ T3b (`--stateless`, koniec `#core`) i T10 (provider + realna pętla); zostaje T8
   `UNKNOWN`, exit 3). Retry to polityka biblioteczna dla wywołującego, który
   zachowa sesję i plan; `--resume` raportuje `UNKNOWN` bez powtórki.
   Wymagany perimetr 0.3+ (`--stateless`); starsza binarka kończy start
-  czytelnym błędem. Testy hosta: **120** (G47).
+  czytelnym błędem. Testy hosta: **120** (G47; dziś 172, G48).
+- **T10 — provider i realna pętla (2026-11-28):** host woła `deepseek-v4.1-flash`
+  (klucz z `~/.local/share/opencode/auth.json` albo `ARNDTAI_API_KEY`; nigdy
+  w argv, env dziecka, logach ani transkrypcie), narzędzia z `tools/list`,
+  natywne `tool_calls` + ścisły fallback JSON, wspólne bramki/stan/profil.
+  Live: `write`+`read` → DONE, 6778 tokenów, 3 żądania; 172 testy hosta.
 
 ## Co działa (z dowodem)
 
@@ -74,8 +79,8 @@ T3b (`--stateless`, koniec `#core`) i T10 (provider + realna pętla); zostaje T8
    `POST /api/run`, `POST /api/stop`) są w środku.
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
-3. Python host (ADR-006 Accepted): T0–T7, T9 i T3b zamknięte; przed nami tylko
-   T8 (TUI jako klient hosta). Parytet: G34, G39, G41–G47.
+3. Python host (ADR-006 Accepted): T0–T7, T9, T3b i T10 zamknięte; przed nami
+   tylko T8 (TUI jako klient hosta). Parytet: G34, G39, G41–G48. Host: 172 testy.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

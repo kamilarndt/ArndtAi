@@ -79,17 +79,25 @@ HTTP idzie przez `urllib.request` (stdlib), timeout 120 s, nagłówek
 `x-opencode-session` (routing; bez niego 400 `MissingSessionID`). Narzędzia
 z `tools/list` są konwertowane do
 `{type:"function",function:{name,description,parameters}}`. Provider bez
-natywnych `tool_calls` może zwrócić decyzję jako JSON w treści (także w bloku
-```` ```json ````); zwykły tekst to finish.
+natywnych `tool_calls` może zwrócić decyzję tylko jako **całą** treść będącą
+JSON-em obiektu albo blok ```` ```json ```` na początku/końcu; JSON decyzji
+w środku prozy jest traktowany jak zwykły tekst (finish, zero efektu). Więcej
+niż jeden `tool_calls` w odpowiedzi to `ProviderError` — host wykonuje jeden
+krok na żądanie, nigdy cichy finish po pierwszym z dwóch.
 
-Błędy: 401/403 → `FAILED provider` i exit 2 **przed** efektem; timeout, sieć,
-HTTP 5xx, zły JSON odpowiedzi albo złe `arguments` → `FAILED` (exit 4), bez
-powtórki efektu. Historia rozmowy niesie `assistant.tool_calls` i `role: tool`
+Błędy: 401/403 **przed pierwszym efektem** → `FAILED provider` i exit 2.
+401/403 po wykonanym kroku → `FAILED` (exit 4), bo efekt już zaszedł i exit 2
+kłamałby „zero efektu”. Timeout, sieć, HTTP 5xx, zły/pusty JSON odpowiedzi
+albo złe `arguments` → `FAILED` (exit 4), bez powtórki efektu. Historia rozmowy niesie `assistant.tool_calls` i `role: tool`
 (observation); fallback JSON używa `assistant` + `user [OBSERVATION]`.
 
 Bezpieczeństwo: klucz nie trafia do argv ani do env dziecka — `mcp.child_env()`
 usuwa `ARNDTAI_API_KEY` przed spawnem perimetru, a `provider.redact()` czyści
-komunikaty błędów. Transkrypt zawiera decyzje i `usage`, nigdy klucz.
+komunikaty błędów, myśl, `tool`, `args`, wynik i `finish`/`reason` przed
+stdout i transkryptem. Plik auth musi być regularny i ≤ 1 MB; uprawnienia
+szersze niż `0600` dają `RuntimeWarning`. `ARNDTAI_BASE_URL` po `http://`
+działa tylko dla localhost (`127.0.0.1`, `localhost`, `::1`), zdalny host
+wymaga `https://`. Transkrypt zawiera decyzje i `usage`, nigdy klucz.
 Test `test_openai_mode_writes_file_and_never_logs_key` sprawdza to na
 stdout/stderr/transkrypcie.
 
@@ -318,7 +326,8 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   JSON w treści, 401/403, zły JSON, sieć, brak klucza z ENV/auth file,
   redakcja klucza, pętla `fs.write` → finish = `DONE`, budżet kroków oraz
   brak klucza w env dziecka, stdout, stderr i transkrypcie (mock HTTP przez
-  `http.server`, bez sieci).
+  `http.server`, bez sieci). Opcjonalny `test_live.py` robi jedno żądanie
+  tylko z `ARNDTAI_LIVE=1` (skip bez flagi/klucza).
 
 ## Pomiar
 

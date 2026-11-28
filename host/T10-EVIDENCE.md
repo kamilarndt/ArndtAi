@@ -63,3 +63,16 @@ sesji; inne serwery OpenAI-compatible ignorują ten nagłówek.
   `list_cost`),
 - live fallbacku JSON w treści (model miał natywne `tool_calls`; fallback
   pokrywają testy mock HTTP).
+
+## Smoke po review (2026-11-28)
+
+Po poprawkach review wykonano opcjonalny test `host/tests/test_live.py`:
+
+```sh
+env -u ARNDTAI_API_KEY ARNDTAI_LIVE=1 \
+  python3 -m unittest discover -s tests -p 'test_live.py' -v
+```
+
+Wynik: `Ran 1 test … OK` — **jedno** żądanie do `deepseek-v4.1-flash`,
+niepusta odpowiedź; bez flagi test jest pomijany, bez klucza również.
+Pełnego zadania nie powtarzano.

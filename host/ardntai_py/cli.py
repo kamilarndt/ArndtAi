@@ -230,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     chat_provider = None
+    provider_secret = None
     if args.provider == "openai" and not args.resume:
         try:
             config = provider_mod.ProviderConfig.from_env()
@@ -238,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         # Klucz nie moze trafic do env dziecka (perimetr MCP). Auth file i tak
         # nie jest w env; zmienna z kluczem jest usuwana tu i w mcp.py.
+        provider_secret = config.api_key
         os.environ.pop(provider_mod.ENV_KEY, None)
         chat_provider = provider_mod.ChatProvider(config)
         chat_provider.profile = profile
@@ -304,7 +306,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except provider_mod.ProviderAuthError as exc:
         print(
-            "FAILED provider: {}".format(provider_mod.redact(str(exc))),
+            "FAILED provider: {}".format(
+                provider_mod.redact(str(exc), provider_secret)
+            ),
             file=sys.stderr,
         )
         return 2

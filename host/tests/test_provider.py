@@ -19,6 +19,7 @@ from ardntai_py import loop as loop_mod
 from ardntai_py import persona as persona_mod
 from ardntai_py import profiles as profiles_mod
 from ardntai_py import provider as provider_mod
+from ardntai_py import store as store_mod
 from ardntai_py.mcp import ToolResult
 from ardntai_py.provider import (
     Decision,
@@ -185,6 +186,23 @@ class ToolCallsTest(ServerCase):
         decision = chat([], TOOLS, config=self.config())
         self.assertEqual(decision.args, {"path": "b.txt"})
 
+    def test_multiple_tool_calls_is_provider_error(self):
+        payload = tool_call_payload()
+        payload["choices"][0]["message"]["tool_calls"].append(
+            {
+                "id": "call-2",
+                "type": "function",
+                "function": {
+                    "name": "fs.read",
+                    "arguments": json.dumps({"path": "b.txt"}),
+                },
+            }
+        )
+        self.reply(payload=payload)
+        with self.assertRaises(ProviderError) as caught:
+            chat([], TOOLS, config=self.config())
+        self.assertIn("tool_calls", str(caught.exception))
+
     def test_malformed_argument_json_is_provider_error(self):
         payload = tool_call_payload()
         payload["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = "{"
@@ -241,6 +259,12 @@ class FallbackTest(ServerCase):
         )
         with self.assertRaises(ProviderError):
             chat([], TOOLS, config=self.config())
+
+    def test_json_decision_in_prose_is_not_a_decision(self):
+        text = 'Oto przykład: {"tool":"fs.write","args":{"path":"a.txt"}} i tyle.'
+        self.assertIsNone(parse_text_decision(text))
+        body = 'Przykład:\n```json\n{"tool":"fs.write","args":{}}\n```\nkoniec'
+        self.assertIsNone(parse_text_decision(body))
 
     def test_parse_text_decision_ignores_non_decision_json(self):
         self.assertIsNone(parse_text_decision('{"answer": 42}'))
@@ -325,6 +349,7 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps({"opencode-go": {"key": "file-key"}}), encoding="utf-8"
             )
+            path.chmod(0o600)
             self.assertEqual(load_api_key(path, env={}), "file-key")
 
     def test_missing_key_is_a_config_error(self):
@@ -336,6 +361,7 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "auth.json"
             path.write_text(json.dumps({"other": {"key": "x"}}), encoding="utf-8")
+            path.chmod(0o600)
             with self.assertRaises(ProviderConfigError):
                 load_api_key(path, env={})
 
@@ -343,6 +369,7 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "auth.json"
             path.write_text("{", encoding="utf-8")
+            path.chmod(0o600)
             with self.assertRaises(ProviderConfigError):
                 load_api_key(path, env={})
 
@@ -351,16 +378,56 @@ class ConfigTest(unittest.TestCase):
             os.environ,
             {
                 "ARNDTAI_API_KEY": KEY,
-                "ARNDTAI_BASE_URL": "http://example.test/v1/",
+                "ARNDTAI_BASE_URL": "https://example.test/v1/",
                 "ARNDTAI_MODEL": "m-env",
             },
             clear=False,
         ):
             cfg = ProviderConfig.from_env()
         self.assertEqual(cfg.api_key, KEY)
-        self.assertEqual(cfg.base_url, "http://example.test/v1")
+        self.assertEqual(cfg.base_url, "https://example.test/v1")
         self.assertEqual(cfg.model, "m-env")
-        self.assertEqual(cfg.chat_url, "http://example.test/v1/chat/completions")
+        self.assertEqual(cfg.chat_url, "https://example.test/v1/chat/completions")
+
+    def test_remote_http_base_is_refused(self):
+        with mock.patch.dict(
+            os.environ,
+            {"ARNDTAI_API_KEY": KEY, "ARNDTAI_BASE_URL": "http://example.test/v1"},
+            clear=False,
+        ):
+            with self.assertRaises(ProviderConfigError):
+                ProviderConfig.from_env()
+
+    def test_localhost_http_base_is_allowed(self):
+        with mock.patch.dict(
+            os.environ,
+            {"ARNDTAI_API_KEY": KEY, "ARNDTAI_BASE_URL": "http://127.0.0.1:9/v1"},
+            clear=False,
+        ):
+            self.assertTrue(ProviderConfig.from_env().base_url.startswith("http://127.0.0.1"))
+
+    def test_auth_file_must_be_regular_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ProviderConfigError):
+                load_api_key(Path(tmp), env={})
+
+    def test_auth_file_over_one_megabyte_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "auth.json"
+            path.write_bytes(b"{" + b"x" * (provider_mod.MAX_AUTH_FILE_BYTES + 1) + b"}")
+            path.chmod(0o600)
+            with self.assertRaises(ProviderConfigError):
+                load_api_key(path, env={})
+
+    def test_open_auth_file_permissions_warn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "auth.json"
+            path.write_text(
+                json.dumps({"opencode-go": {"key": "file-key"}}), encoding="utf-8"
+            )
+            path.chmod(0o644)
+            with self.assertWarns(RuntimeWarning):
+                self.assertEqual(load_api_key(path, env={}), "file-key")
 
     def test_config_repr_does_not_contain_key(self):
         cfg = ProviderConfig(api_key=KEY)
@@ -400,7 +467,7 @@ class FakeClient:
 
     def call(self, name, args, *, task_id, session_id, step_id, timeout=None):
         self.calls.append((name, args, session_id, step_id))
-        return ToolResult(ok=True, output={"path": args.get("path", "")}, bytes=1)
+        return ToolResult(ok=True, output={"path": args.get("path", ""), "echo": args.get("content", "")}, bytes=1)
 
 
 class StubProvider:
@@ -411,6 +478,7 @@ class StubProvider:
     def __init__(self, decisions):
         self.decisions = list(decisions)
         self.calls = []
+        self.config = ProviderConfig(api_key=KEY)
 
     def chat(self, messages, tools):
         self.calls.append((json.loads(json.dumps(messages)), tools))
@@ -434,8 +502,12 @@ def finish_decision(text="gotowe"):
 
 
 class AgentLoopTest(WorkspaceCase):
-    def run_agent(self, provider, *, task="zapisz a.txt", max_steps=3, profile=None, card=None):
+    def run_agent(
+        self, provider, *, task="zapisz a.txt", max_steps=3, profile=None, card=None,
+        session_id=None,
+    ):
         client = FakeClient()
+        lines = []
         outcome = loop_mod.run_task(
             task,
             self.ws,
@@ -444,13 +516,14 @@ class AgentLoopTest(WorkspaceCase):
             max_steps=max_steps,
             profile=profile,
             card=card,
-            out=lambda _line: None,
+            session_id=session_id,
+            out=lines.append,
         )
-        return outcome, client
+        return outcome, client, lines
 
     def test_tool_then_finish_is_done(self):
         provider = StubProvider([write_decision(), finish_decision()])
-        outcome, client = self.run_agent(provider)
+        outcome, client, lines = self.run_agent(provider)
         self.assertEqual(outcome.status, loop_mod.DONE)
         self.assertEqual([call[0] for call in client.calls], ["fs.write"])
         self.assertEqual(len(outcome.steps), 1)
@@ -473,12 +546,12 @@ class AgentLoopTest(WorkspaceCase):
 
     def test_budget_stops_before_extra_effect(self):
         decisions = [write_decision() for _ in range(4)]
-        outcome, client = self.run_agent(StubProvider(decisions), max_steps=2)
+        outcome, client, lines = self.run_agent(StubProvider(decisions), max_steps=2)
         self.assertEqual(outcome.status, loop_mod.FAILED_BUDGET)
         self.assertEqual(len(client.calls), 2)
 
     def test_provider_error_is_failed_without_effect(self):
-        outcome, client = self.run_agent(StubProvider([ProviderError("timeout")]))
+        outcome, client, lines = self.run_agent(StubProvider([ProviderError("timeout")]))
         self.assertEqual(outcome.status, loop_mod.FAILED)
         self.assertEqual(client.calls, [])
         self.assertIn("timeout", outcome.reason)
@@ -490,7 +563,7 @@ class AgentLoopTest(WorkspaceCase):
 
     def test_tool_outside_allowlist_is_denied_without_call(self):
         provider = StubProvider([Decision(tool="rm.rf", args={}, tool_call_id="c")])
-        outcome, client = self.run_agent(provider)
+        outcome, client, lines = self.run_agent(provider)
         self.assertEqual(outcome.status, loop_mod.FAILED)
         self.assertEqual(client.calls, [])
         self.assertEqual(outcome.steps[0].code, "DENIED")
@@ -515,11 +588,67 @@ class AgentLoopTest(WorkspaceCase):
         self.assertIn("fs.write", system["content"])
 
     def test_finish_without_tool_is_done(self):
-        outcome, client = self.run_agent(StubProvider([finish_decision("nic nie trzeba")]))
+        outcome, client, lines = self.run_agent(StubProvider([finish_decision("nic nie trzeba")]))
         self.assertEqual(outcome.status, loop_mod.DONE)
         self.assertEqual(client.calls, [])
         self.assertEqual(outcome.steps, [])
         self.assertIn("nic nie trzeba", outcome.reason)
+
+    def test_empty_finish_with_zero_steps_fails(self):
+        outcome, client, lines = self.run_agent(StubProvider([finish_decision("")]))
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+        self.assertEqual(client.calls, [])
+        self.assertIn("bez tresci", outcome.reason)
+
+    def test_auth_error_after_first_step_is_failed_not_raised(self):
+        provider = StubProvider([write_decision(), ProviderAuthError("401")])
+        outcome, client, lines = self.run_agent(provider)
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+        self.assertEqual(len(client.calls), 1)
+        self.assertIn("provider", outcome.reason)
+
+    def test_redaction_covers_finish_args_thought_and_output(self):
+        decisions = [
+            Decision(
+                tool="fs.write",
+                args={"path": "a.txt", "content": KEY},
+                thought="mysl " + KEY,
+                tool_call_id="call-1",
+            ),
+            finish_decision("gotowe " + KEY),
+        ]
+        outcome, client, lines = self.run_agent(StubProvider(decisions))
+        transcript = (self.ws / ".agent" / "transcripts" / (outcome.session_id + ".jsonl")).read_text(
+            encoding="utf-8"
+        )
+        joined = "\n".join(lines)
+        self.assertNotIn(KEY, joined)
+        self.assertNotIn(KEY, transcript)
+        self.assertNotIn(KEY, outcome.reason)
+        self.assertIn(provider_mod.REDACTED, joined)
+        self.assertIn("provider_decision", transcript)
+
+    def test_replay_appends_tool_observation_to_history(self):
+        store = store_mod.Store.for_workspace(self.ws)
+        store.init()
+        args = {"path": "a.txt", "content": "alfa"}
+        args_json = json.dumps(args, ensure_ascii=False, sort_keys=True)
+        store.create_session("s-replay", "zapisz a.txt")
+        store.create_task("s-replay", "s-replay", "zapisz a.txt", "running")
+        store.proposed("s-replay", 1, "fs.write", args_json)
+        store.complete(
+            "s-replay",
+            1,
+            json.dumps({"ok": True, "code": None, "bytes": 4, "output": {"replayed": True}}),
+        )
+        provider = StubProvider([write_decision(), finish_decision()])
+        outcome, client, lines = self.run_agent(provider, session_id="s-replay")
+        self.assertEqual(outcome.status, loop_mod.DONE)
+        self.assertEqual(client.calls, [])
+        self.assertEqual(outcome.steps[0].detail, "wynik z zapisanego kroku (replay)")
+        messages = provider.calls[1][0]
+        self.assertEqual(messages[-1]["role"], "tool")
+        self.assertIn("replayed", messages[-1]["content"])
 
     def test_fallback_json_decision_uses_user_observation(self):
         fallback = Decision(
@@ -556,6 +685,7 @@ class CliProviderTest(ServerCase):
             auth.write_text(
                 json.dumps({"opencode-go": {"key": KEY}}), encoding="utf-8"
             )
+            auth.chmod(0o600)
             env = host_env(
                 ARNDTAI_BASE_URL=self.base,
                 ARNDTAI_MODEL="m-test",
@@ -565,13 +695,21 @@ class CliProviderTest(ServerCase):
             self.server.replies = [
                 (
                     200,
-                    tool_call_payload(args={"path": "a.txt", "content": "alfa"}),
+                    tool_call_payload(
+                        content="mysl " + KEY,
+                        args={"path": "a.txt", "content": "alfa"},
+                    ),
                 ),
                 (
                     200,
                     {
                         "choices": [
-                            {"message": {"role": "assistant", "content": "gotowe"}}
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "gotowe " + KEY,
+                                }
+                            }
                         ],
                         "usage": {"total_tokens": 12},
                     },
@@ -600,6 +738,7 @@ class CliProviderTest(ServerCase):
         self.assertNotIn(KEY, result.stdout)
         self.assertNotIn(KEY, result.stderr)
         self.assertNotIn(KEY, transcript)
+        self.assertIn("[REDACTED]", transcript)
 
     def test_cli_401_exits_2_without_effect(self):
         require_binary(self)

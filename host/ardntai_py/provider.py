@@ -9,13 +9,16 @@ błędów.
 Kontrakt decyzji:
 
 - `tool_calls[0]` → `Decision(tool=<nazwa>, args=<dict>)`,
-- brak `tool_calls`, a treść zawiera JSON `{"thought", "tool", "args"}` →
-  ta sama decyzja (fallback dla providerów bez natywnych tool_calls),
+- brak `tool_calls`, a **cała** treść to JSON `{"thought", "tool", "args"}`
+  (albo blok ```json na początku/końcu) → ta sama decyzja; JSON decyzji
+  w środku prozy nie jest decyzją,
+- więcej niż jeden `tool_calls` → `ProviderError` (jeden krok na żądanie),
 - brak jednego i drugiego → `Decision(finish=True, content=<tekst>)`.
 
-Błędy: 401/403 to `ProviderAuthError` (CLI: exit 2, zero efektu), timeout,
-sieć, zły JSON i złe argumenty to `ProviderError` (pętla: `FAILED`, zero
-efektu dla tej decyzji, bez retry efektu).
+Błędy: 401/403 przed pierwszym efektem to `ProviderAuthError` (CLI: exit 2,
+zero efektu); ten sam błąd po wykonanym kroku kończy pętlę jako `FAILED`
+(exit 4, bo efekt już zaszedł). Timeout, sieć, zły JSON i złe argumenty to
+`ProviderError` (pętla: `FAILED`, zero efektu dla tej decyzji, bez retry).
 """
 
 from __future__ import annotations
@@ -23,12 +26,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat as stat_mod
 import urllib.error
 import urllib.request
 import uuid
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
+from urllib.parse import urlsplit
 
 DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
@@ -40,6 +46,8 @@ ENV_AUTH_FILE = "ARNDTAI_AUTH_FILE"
 ENV_BASE_URL = "ARNDTAI_BASE_URL"
 ENV_MODEL = "ARNDTAI_MODEL"
 USER_AGENT = "ardntai/1.0"
+MAX_AUTH_FILE_BYTES = 1_000_000
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 REDACTED = "[REDACTED]"
 _BEARER = re.compile(r"(Bearer\s+)[^\s\"']+", re.IGNORECASE)
@@ -52,7 +60,11 @@ class ProviderError(Exception):
 
 
 class ProviderAuthError(ProviderError):
-    """401/403 albo brak klucza — zero efektu, CLI kończy się kodem 2."""
+    """401/403 albo brak klucza przed efektem — CLI kończy się kodem 2.
+
+    Gdy błąd zdarzy się po wykonanym kroku, pętla zamienia go na `FAILED`
+    (exit 4): „zero efektu” byłoby wtedy nieprawdą.
+    """
 
     code_name = "AUTH"
 
@@ -88,6 +100,36 @@ def load_api_key(
         return direct
 
     path = auth_file_path(auth_file if auth_file is not None else environ.get(ENV_AUTH_FILE))
+    if not path.exists():
+        raise ProviderConfigError(
+            "brak klucza providera: ustaw {} albo plik auth {} (wpis '{}')".format(
+                ENV_KEY, path, AUTH_PROVIDER
+            )
+        )
+    if not path.is_file():
+        raise ProviderConfigError(
+            "sciezka auth {} nie jest plikiem regularnym".format(path)
+        )
+    try:
+        info = path.stat()
+    except OSError as exc:
+        raise ProviderConfigError(
+            "nie mozna odczytac pliku auth {}: {}".format(path, exc.strerror or exc)
+        ) from exc
+    if info.st_size > MAX_AUTH_FILE_BYTES:
+        raise ProviderConfigError(
+            "plik auth {} jest wiekszy niz {} B; to nie jest plik auth OpenCode".format(
+                path, MAX_AUTH_FILE_BYTES
+            )
+        )
+    if stat_mod.S_IMODE(info.st_mode) & 0o077:
+        warnings.warn(
+            "plik auth {} ma uprawnienia {}; ustaw chmod 600".format(
+                path, oct(stat_mod.S_IMODE(info.st_mode))
+            ),
+            RuntimeWarning,
+            stacklevel=2,
+        )
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
@@ -136,6 +178,17 @@ def redact(text: str, key: str | None = None) -> str:
     return _BEARER.sub(r"\1" + REDACTED, text)
 
 
+def redact_obj(value, key: str | None = None):
+    """Rekurencyjna redakcja dict/list/str (args, output, thought)."""
+    if isinstance(value, str):
+        return redact(value, key)
+    if isinstance(value, list):
+        return [redact_obj(item, key) for item in value]
+    if isinstance(value, dict):
+        return {name: redact_obj(item, key) for name, item in value.items()}
+    return value
+
+
 @dataclass(frozen=True)
 class ProviderConfig:
     api_key: str
@@ -147,6 +200,16 @@ class ProviderConfig:
     def from_env(cls, env: dict | None = None) -> "ProviderConfig":
         environ = os.environ if env is None else env
         base = str(environ.get(ENV_BASE_URL, "")).strip() or DEFAULT_BASE_URL
+        parsed = urlsplit(base)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ProviderConfigError(
+                "{} musi byc URL-em http(s) z hostem: {!r}".format(ENV_BASE_URL, base)
+            )
+        if parsed.scheme == "http" and parsed.hostname not in LOCAL_HOSTS:
+            raise ProviderConfigError(
+                "{} po http:// tylko dla localhost ({}); dla zdalnego hosta uzyj "
+                "https://".format(ENV_BASE_URL, ", ".join(sorted(LOCAL_HOSTS)))
+            )
         model = str(environ.get(ENV_MODEL, "")).strip() or DEFAULT_MODEL
         key = load_api_key(env=environ)
         return cls(
@@ -233,92 +296,84 @@ def openai_tools(tools: dict[str, dict]) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def _json_objects(text: str) -> Iterable[dict]:
-    """Kolejne obiekty JSON w treści, także w bloku ```json … ```."""
-    candidates: list[str] = []
-    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
-    if fence:
-        candidates.append(fence.group(1))
-    candidates.append(text)
-    seen: set[str] = set()
-    for candidate in candidates:
-        if candidate in seen:
+_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _decision_payload(text: str) -> dict | None:
+    """Decyzja tylko jako cały JSON albo blok ```json na początku/końcu.
+
+    Środek prozy nie jest decyzją: model może cytować przykład, a host nie
+    może przez to wykonać efektu. Zepsuty JSON, który wygląda na decyzję,
+    to `ProviderError` (malformed), nie cichy finish.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if stripped.startswith("{"):
+        try:
+            payload = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            if '"tool"' in stripped:
+                raise ProviderError(
+                    "fallback JSON jest niepoprawny (malformed): {}".format(exc.msg)
+                ) from exc
+            return None
+        return payload if isinstance(payload, dict) and "tool" in payload else None
+
+    for match in _FENCE.finditer(stripped):
+        before = stripped[: match.start()].strip()
+        after = stripped[match.end() :].strip()
+        if before and after:
+            continue  # blok w środku prozy — nie decyzja
+        try:
+            payload = json.loads(match.group(1))
+        except json.JSONDecodeError as exc:
+            if '"tool"' in match.group(1):
+                raise ProviderError(
+                    "fallback JSON w bloku jest niepoprawny (malformed): {}".format(
+                        exc.msg
+                    )
+                ) from exc
             continue
-        seen.add(candidate)
-        for start, char in enumerate(candidate):
-            if char != "{":
-                continue
-            depth = 0
-            in_string = False
-            escaped = False
-            for index in range(start, len(candidate)):
-                current = candidate[index]
-                if in_string:
-                    if escaped:
-                        escaped = False
-                    elif current == "\\":
-                        escaped = True
-                    elif current == '"':
-                        in_string = False
-                    continue
-                if current == '"':
-                    in_string = True
-                elif current == "{":
-                    depth += 1
-                elif current == "}":
-                    depth -= 1
-                    if depth == 0:
-                        try:
-                            parsed = json.loads(candidate[start : index + 1])
-                        except json.JSONDecodeError:
-                            break
-                        if isinstance(parsed, dict):
-                            yield parsed
-                        break
+        if isinstance(payload, dict) and "tool" in payload:
+            return payload
+    if stripped.startswith("```") and '"tool"' in stripped:
+        raise ProviderError("fallback JSON w bloku jest niepoprawny (malformed)")
+    return None
 
 
 def parse_text_decision(text: str) -> Decision | None:
-    """Fallback: JSON `{"thought", "tool", "args"}` w treści odpowiedzi.
+    """Fallback: cały JSON `{"thought", "tool", "args"}` albo blok ```json.
 
-    Zwraca `None`, gdy tekst nie jest decyzją (zwykła odpowiedź modelu).
-    Wyglądający na decyzję, ale zepsuty JSON to `ProviderError` (malformed).
+    Zwraca `None`, gdy tekst nie jest decyzją (zwykła odpowiedź modelu),
+    także gdy JSON decyzji jest tylko cytatem w prozie.
     """
     if not isinstance(text, str):
         return None
-    for payload in _json_objects(text):
-        if "tool" not in payload:
-            continue
-        tool = payload.get("tool")
-        if not isinstance(tool, str):
-            raise ProviderError("fallback JSON: pole 'tool' musi byc stringiem")
-        args = payload.get("args", {})
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except json.JSONDecodeError as exc:
-                raise ProviderError(
-                    "fallback JSON: 'args' nie jest JSON-em: {}".format(exc.msg)
-                ) from exc
-        if args is None:
-            args = {}
-        if not isinstance(args, dict):
-            raise ProviderError("fallback JSON: pole 'args' musi byc obiektem")
-        thought = payload.get("thought") or payload.get("reason") or ""
-        if not isinstance(thought, str):
-            thought = str(thought)
-        if tool.strip().lower() in ("", "finish", "done", "stop", "end"):
-            return Decision(
-                finish=True, thought=thought, content=text, args={}
-            )
-        return Decision(tool=tool.strip(), args=args, thought=thought, content=text)
-
-    stripped = text.lstrip()
-    looks_like_decision = '"tool"' in text and (
-        stripped.startswith("{") or stripped.startswith("```")
-    )
-    if looks_like_decision:
-        raise ProviderError("fallback JSON jest niepoprawny (malformed)")
-    return None
+    payload = _decision_payload(text)
+    if payload is None:
+        return None
+    tool = payload.get("tool")
+    if not isinstance(tool, str):
+        raise ProviderError("fallback JSON: pole 'tool' musi byc stringiem")
+    args = payload.get("args", {})
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError as exc:
+            raise ProviderError(
+                "fallback JSON: 'args' nie jest JSON-em: {}".format(exc.msg)
+            ) from exc
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise ProviderError("fallback JSON: pole 'args' musi byc obiektem")
+    thought = payload.get("thought") or payload.get("reason") or ""
+    if not isinstance(thought, str):
+        thought = str(thought)
+    if tool.strip().lower() in ("", "finish", "done", "stop", "end"):
+        return Decision(finish=True, thought=thought, content=text, args={})
+    return Decision(tool=tool.strip(), args=args, thought=thought, content=text)
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +479,11 @@ def chat(
 
     tool_calls = message.get("tool_calls")
     if isinstance(tool_calls, list) and tool_calls:
+        if len(tool_calls) > 1:
+            raise ProviderError(
+                "provider zwrocil {} tool_calls; host wykonuje jeden na krok "
+                "— podziel odpowiedz".format(len(tool_calls))
+            )
         call = tool_calls[0]
         function = call.get("function") if isinstance(call, dict) else None
         if not isinstance(function, dict):
@@ -458,7 +518,7 @@ def chat(
         if decision.tool_call_id is None:
             decision.tool_call_id = None
         return decision
-    return Decision(finish=True, content=content, usage=usage)
+    return Decision(finish=True, content=content or reasoning, usage=usage)
 
 
 def __getattr__(name: str):  # pragma: no cover - tylko czytelny alias w testach

@@ -55,6 +55,8 @@ class LiveClientTest(WorkspaceCase):
         with McpClient.spawn(self.ws, binary) as client:
             # T3: kontrakt perimetru to 0.3; host akceptuje 0.x po majorze.
             self.assertIn(client.contract_version, ("0.1", "0.2", "0.3"))
+            # T3b: host zawsze prosi perimetr o tryb bezstanowy.
+            self.assertIn("--stateless", client._proc.args)
             tools = client.list_tools()
             self.assertEqual(
                 sorted(tools),
@@ -63,6 +65,15 @@ class LiveClientTest(WorkspaceCase):
             for name, spec in tools.items():
                 self.assertIsInstance(spec["inputSchema"], dict, name)
                 self.assertEqual(spec["inputSchema"].get("type"), "object", name)
+
+    def test_stateless_perimeter_creates_no_state_database(self) -> None:
+        binary = require_binary(self)
+        with McpClient.spawn(self.ws, binary, stateless=True) as client:
+            client.list_tools()
+        self.assertFalse(
+            (self.ws / ".agent" / "state.db").exists(),
+            "--stateless nie moze utworzyc state.db po stronie perimetru",
+        )
 
     def test_missing_file_returns_not_found_without_exception(self) -> None:
         binary = require_binary(self)
@@ -99,7 +110,11 @@ class LiveClientTest(WorkspaceCase):
         client.shutdown()  # idempotentne
 
     def test_nonzero_step_id_is_required_by_the_core(self) -> None:
-        """Kontrakt wymaga koperty; klient zawsze ją wysyła (tu: step 7)."""
+        """Kontrakt wymaga koperty; klient zawsze ją wysyła (tu: step 7).
+
+        T3b: `--stateless` nie zapisuje `steps` — koperta jest walidowana,
+        a wiersz stanu należy do hosta, nie do perimetru.
+        """
         binary = require_binary(self)
         with McpClient.spawn(self.ws, binary) as client:
             result = client.call(
@@ -107,9 +122,8 @@ class LiveClientTest(WorkspaceCase):
                 task_id="task-1", session_id="s-1", step_id=7,
             )
             self.assertTrue(result.ok, result.summary())
-            self.assertEqual(
-                [r[3] for r in self.steps("s-1")], ["done"]
-            )
+        self.assertEqual((self.ws / "b.txt").read_text(encoding="utf-8"), "x")
+        self.assertFalse((self.ws / ".agent" / "state.db").exists())
 
 
 if __name__ == "__main__":

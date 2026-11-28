@@ -1,8 +1,14 @@
 """Klient MCP po stdio (JSON-RPC 2.0) do trust core.
 
-Trust core to osobny proces: `ardntai mcp --workspace FOLDER` (Rust). Ten
-moduł zna tylko kontrakt: `initialize` (handshake wersji), `tools/list`
-(schematy), `tools/call` (koperta task_id/session_id/step_id), `shutdown`.
+Trust core to osobny proces: `ardntai mcp --workspace FOLDER --stateless`
+(Rust). Ten moduł zna tylko kontrakt: `initialize` (handshake wersji),
+`tools/list` (schematy), `tools/call` (koperta task_id/session_id/step_id),
+`shutdown`.
+
+`--stateless` jest domyślnie włączony (T3b): perimetr nie czyta i nie pisze
+`steps`, więc host jest jedynym writerem i woła go z tym samym `session_id`,
+pod którym sam zapisuje. Jeden krok = jeden wiersz `steps`, zero sesji
+`task='mcp'`.
 
 Zasady, które ten klient trzyma:
 
@@ -219,9 +225,12 @@ def resolve_binary(explicit: str | None = None, repo_root: Path | None = None) -
 class McpClient:
     """Jeden proces trust core, jedno stdio, sekwencyjne wywołania."""
 
-    def __init__(self, binary: Path, workspace: Path) -> None:
+    def __init__(
+        self, binary: Path, workspace: Path, *, stateless: bool = True
+    ) -> None:
         self.binary = Path(binary)
         self.workspace = Path(workspace)
+        self.stateless = stateless
         self.contract_version: str | None = None
         self.server_info: dict = {}
         self._next_id = 0
@@ -241,15 +250,19 @@ class McpClient:
         binary: Path | None = None,
         *,
         expected_contract: str = "0.1",
+        stateless: bool = True,
     ) -> "McpClient":
-        client = cls(binary or resolve_binary(), workspace)
+        client = cls(binary or resolve_binary(), workspace, stateless=stateless)
         client.start(expected_contract=expected_contract)
         return client
 
     def start(self, *, expected_contract: str = "0.1") -> None:
+        argv = [str(self.binary), "mcp", "--workspace", str(self.workspace)]
+        if self.stateless:
+            argv.append("--stateless")
         try:
             self._proc = subprocess.Popen(
-                [str(self.binary), "mcp", "--workspace", str(self.workspace)],
+                argv,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

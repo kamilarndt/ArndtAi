@@ -456,13 +456,14 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G46: companion — karta persony, character_book, containment (T6, #8)
   CHECK: cd host && python3 -m unittest discover -s tests -p 'test_persona.py'
-  EXPECT: 31 testow OK; kazde pole trafia do swojej sekcji, wpis ksiazki
+  EXPECT: 33 testow OK; kazde pole trafia do swojej sekcji, wpis ksiazki
           wchodzi tylko po slowie kluczowym (granica slowa, wielkosc liter
           bez znaczenia), budzet nie ucina `description`/`personality`/
           `scenario` (nawet przy 0), tnie `mes_example` → ksiazke →
           `first_mes`; pusta karta `{}` i zly/nie-UTF8 plik = czytelny
-          `CardError`; `--persona` poza `personality/` (`../`, absolutna,
-          symlink) = exit 2
+          `CardError`; `--persona` poza `personality/` (`../`, absolutna) =
+          exit 2, a symlink uciekajacy z roota bez odpowiednika w repo tez;
+          symlink `card.json` spada na karte z repo (exit 0)
   CWD: .
   EVIDENCE: 2026-11-28 — format karty to JSON `personality/card.json`
   (bez nowych zaleznosci; `character_book` jako lista obiektow nie wymaga
@@ -478,14 +479,17 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   (3-4) → `first_mes` (2), a `description`/`personality`/`scenario` zostaja
   nawet ponad budzet.
   Containment `--persona`: wzgledna sciezka od workspace, po `.resolve()`
-  musi zostac w `workspace/personality` albo `repo/personality`; `../`,
-  absolutna poza roots i symlink uciekajacy z roota = `FAILED persona`
-  exit 2. Domyslna karta zawsze z repo — workspace nie nadpisuje persony.
+  musi zostac w `workspace/personality` albo `repo/personality`; `../`
+  i absolutna poza roots = `FAILED persona` exit 2. Symlink uciekajacy
+  z roota jest odrzucany, ale gdy nazwa ma odpowiednik w repo (np.
+  `card.json`), wygrywa karta z repo — exit 0, nie blad. Domyslna karta
+  zawsze z repo — workspace nie nadpisuje persony.
   `--persona-file` to zaufane wejscie na dowolna sciezke. `--persona-budget`
   (600); `--show-context` dopisuje `PERSONA …` i `PERSONA_SECTION …`
   z tokenami bez stanu. Kotwica usunieta z runtime (persona zawsze-on;
-  wroci, gdy pojawi sie kompakcja historii). Testy `test_persona.py` (31);
-  pelny zestaw hosta 108. `make verify` 5/5; `make verify-full` zielone.
+  wroci, gdy pojawi sie kompakcja historii). Test `test_first_mes_is_the_third_cut_after_book`
+  pilnuje trzeciego kroku ciecia. Testy `test_persona.py` (33);
+  pelny zestaw hosta 117. `make verify` 5/5; `make verify-full` zielone.
 - [x] G43: `effect_class` i trzy wyniki — `unknown` nie jest `failed` (T3, #5)
   CHECK: cd app && cargo test --quiet effect_class && cargo test --quiet unknown && cargo test --quiet stateless
   EXPECT: exit 0; 305 unit + 38 integration; klasy `read`/`idempotent`/`non_idempotent`/`irreversible`; `fs.read`/`fs.write` po crashu ponawialne; `fs.append` po crashu `unknown` bez powtórki; `--stateless` bez `.agent/state.db`; `UNKNOWN` → exit 3
@@ -533,10 +537,35 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   (minor ≤), więc stary perimetr działa.
   `make verify-full` zielone: 305 unit + 38 integration, demo 47/47, fmt/clippy,
   docs gate, 31 testów hosta.
-  NOTE: `notify.send` jest tu `non_idempotent` zgodnie z ticketem T3; host
-  Pythona (`host/ardntai_py/loop.py`, EFFECT_CLASS) ma `irreversible` — sama
-  etykieta do wyrównania w tickecie hosta. Host trzyma też `memory.ingest`
-  w `non_idempotent`, a rdzeń w `idempotent` — to różnica POLITYKI retry
-  (host nie powtórzy ingestu po crashu), nie etykiety; wyrównanie idzie
-  w tym samym tickecie hosta. Wyjątek `cfg.mcp`: perimetr pisze `steps`,
-  rdzeń nie zapisuje tam `unknown` — osobny ticket.
+  NOTE: `notify.send` jest `non_idempotent`, `memory.ingest` `idempotent`
+  zgodnie z `app/src/tools.rs`. Host Pythona miał wcześniej inne etykiety;
+  T3b (G47) wyrównał je 1:1 i tę samą politykę retry po crashu. Wyjątek
+  `cfg.mcp` (perimetr pisze `steps`) znosi `--stateless` + host bez sufiksu —
+  patrz G47.
+
+- [x] G47: host bez `#core` — `--stateless`, klasy efektów i jeden wiersz `steps` (T3b, #12)
+  CHECK: cd host && python3 -m unittest discover -s tests
+  EXPECT: 117 testow OK (e2e 3, crash 2, gates 22, mcp 11, profiles 22,
+          memory 24, persona 33); zero sesji `task='mcp'`, jeden wiersz
+          `steps` na krok, `--stateless` bez `state.db` po stronie perimetru,
+          crash `fs.append` → `UNKNOWN` (exit 3) bez duplikatu, retry
+          `fs.write`/`memory.ingest` bez duplikatu
+  CWD: .
+  EVIDENCE: 2026-11-28 — `host/ardntai_py/mcp.py`: `McpClient.spawn(…,
+  stateless=True)` dokłada `--stateless` do `ardntai mcp --workspace …`;
+  `store.CORE_SESSION_SUFFIX` usunięty, `loop.py` woła
+  `client.call(…, session_id=session)` (jeden klucz). `EFFECT_CLASS` jest 1:1
+  z `app/src/tools.rs`: `fs.read`/`skill.load` `read`, `fs.write`/
+  `memory.ingest` `idempotent`, `fs.append`/`notify.send` `non_idempotent`,
+  nieznane `irreversible`; `loop.retry_after_crash` = `read|idempotent`,
+  a `store.reopen` przenosi `abandoned`→`proposed` tylko dla tej klasy.
+  Testy: `test_e2e.py::test_write_then_read_is_done_and_persisted` (dwa
+  wiersze na dwa kroki, jedna sesja, brak `task='mcp'`),
+  `test_mcp.py::test_stateless_perimeter_creates_no_state_database`
+  oraz handshake (`--stateless` w `proc.args`),
+  `test_gates.py::EffectClassTest` (3), `test_proposed_write_left_by_a_crash_is_retried_not_duplicated`,
+  `test_proposed_append_left_by_a_crash_is_unknown_and_not_retried`,
+  `test_proposed_with_other_arguments_is_a_client_error`,
+  `test_crash.py` (bez wiersza perimetru). `UNKNOWN` = exit 3
+  (`loop.EXIT_CODES`). Host 117 testow (+9), `make verify-full` zielone;
+  `app/` nietkniete (drzewo kodu bez zmian).

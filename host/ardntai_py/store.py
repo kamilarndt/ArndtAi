@@ -4,12 +4,10 @@ Ten host jest **jedynym writerem** stanu sesji. Tabele `sessions`, `steps`
 i `tasks` mają ten sam kształt co w Rust, więc baza jest czytelna dla starego
 rdzenia i odwrotnie.
 
-Jedna dewiacja, świadoma i opisana w `host/README.md`: dzisiejszy perimetr
-(`ardntai mcp`, do czasu gdy T1/ADR-006 pkt 2 usunie jego własny zapis) nadal
-prowadzi własną bramkę w `steps`. Dlatego host wysyła mu `session_id`
-z sufiksem [`CORE_SESSION_SUFFIX`], żeby wiersze perimetru nie kolidowały
-z wierszami hosta. Bez tego prefiksu host zapisany `proposed` wyglądałby dla
-perimetru jak crash i krok zostałby pominięty (`SKIPPED`).
+Perimetr MCP od T3b chodzi z `--stateless`: nie czyta i nie pisze `steps`,
+więc host woła go z tym samym `session_id`, pod którym sam zapisuje. Jeden
+krok to jeden wiersz `steps` i jedna sesja `task=<zadanie>` — bez sufiksów
+ani fantomowych sesji `task='mcp'`.
 """
 
 from __future__ import annotations
@@ -21,9 +19,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
-
-#: Sufiks `session_id` dla wierszy, które zapisuje perimetr (jego bramka).
-CORE_SESSION_SUFFIX = "#core"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
@@ -237,6 +232,23 @@ class Store:
         if changed == 0:
             raise StoreError(
                 "sqlite complete: krok {} nie byl w stanie proposed".format(step_id)
+            )
+
+    def reopen(self, session_id: str, step_id: int) -> None:
+        """`abandoned` → `proposed`: pozwala bezpiecznie powtórzyć krok.
+
+        Woła się to tylko dla klas `read`/`idempotent` (`retry_after_crash`),
+        nigdy dla `non_idempotent`/`irreversible`.
+        """
+        changed = self._exec(
+            "UPDATE steps SET status='proposed', result_json=NULL"
+            " WHERE session_id=? AND step_id=? AND status='abandoned'",
+            (session_id, step_id),
+            "reopen",
+        )
+        if changed == 0:
+            raise StoreError(
+                "sqlite reopen: krok {} nie byl w stanie abandoned".format(step_id)
             )
 
     def mark_abandoned(self, session_id: str, step_id: int, note_json: str) -> None:

@@ -78,22 +78,28 @@ agentów, z Rustem rozszerzającym możliwości, których Python nie daje.
   krokowej gwarancji at-most-once ani audytu; oddajemy kontrolę nad rdzeniem.
   Zostaje jako plan awaryjny, jeśli skeleton nie dowiedzie stabilności.
 
-## Nowelizacja 2026-11-28 (T2): przejściowy dual-writer
+## Nowelizacja 2026-11-28 (T3b): zamknięte
 
-Walking skeleton hosta Pythona ujawnił kolizję: perimetr MCP **nadal zapisuje**
-`proposed`/`done` do `steps`, bo obsługuje stary rdzeń Rust (wyjątek single-writer
-z ADR-001). Host Pythona jest jedynym writerem własnej bazy, więc woła perimetr
-z `session_id="<sesja>#core"`, a perimetr tworzy fantomową sesję `task='mcp'`
-pod tym kluczem.
+Walking skeleton hosta Pythona (T2) ujawnił kolizję: perimetr MCP **nadal zapisywał**
+`proposed`/`done` do `steps`, bo obsługiwał stary rdzeń Rust (wyjątek
+single-writer z ADR-001). Host Pythona jest jedynym writerem własnej bazy,
+więc wołał perimetr z `session_id="<sesja>#core"`, a perimetr tworzył
+fantomową sesję `task='mcp'` pod tym kluczem.
 
-To stan **przejściowy**, nie docelowy:
+Domknięcie jest dwuczęściowe i obie części są w kodzie:
 
-- w T3 perimetr dostaje flagę `--stateless` (nie dotyka `store`), a host zdejmuje
-  sufiks `#core`;
-- do tego czasu dwa klucze na ten sam krok są świadome; host nie odtwarza
-  wierszy perimetru, a `unknown` opiera na własnym `steps`;
-- warunek zamknięcia: test, że host bez sufiksu i perimetr `--stateless` dają
-  jeden wiersz `steps` na krok i zero fantomowych sesji.
+- T3 dał perimetrowi `--stateless`: nie czyta i nie pisze `store`, więc
+  `state.db` nie powstaje po jego stronie (test
+  `stateless_call_executes_the_tool_and_creates_no_state_database`).
+- T3b (host) woła perimetr z `--stateless` i **bez** sufiksu `#core`
+  (usunięte `store.CORE_SESSION_SUFFIX`), z jednym `session_id`.
+
+Warunek zamknięcia — test, że host bez sufiksu i perimetr `--stateless` dają
+**jeden wiersz `steps` na krok i zero fantomowych sesji** — jest spełniony:
+`host/tests/test_e2e.py::test_write_then_read_is_done_and_persisted` sprawdza
+dokładnie dwa wiersze dla dwóch kroków, jedną sesję i brak sesji `task='mcp'`;
+`host/tests/test_crash.py` sprawdza, że crash nie zostawia wiersza perimetru.
+Nie ma stanu przejściowego ani dual-writera `steps`.
 
 ## Warunki powrotu do Rust-only
 

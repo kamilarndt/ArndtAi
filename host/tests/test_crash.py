@@ -27,8 +27,8 @@ class CrashRecoveryTest(WorkspaceCase):
         session = self._session()
         rows = self.steps(session)
         self.assertEqual([(r[1], r[2], r[3]) for r in rows], [(1, "fs.append", "proposed")])
-        core = self.steps(session + "#core")
-        self.assertEqual([r[3] for r in core], ["done"], "efekt zaszedł przed crashem")
+        # T3b: perimetr `--stateless` nie dopisał własnej bramki.
+        self.assertEqual(len(self.steps()), 1, "jeden wiersz na krok, bez wiersza perimetru")
 
         result = run_host(["-w", str(self.ws), "--resume"])
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

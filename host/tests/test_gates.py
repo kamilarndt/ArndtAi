@@ -89,6 +89,33 @@ class PlanTest(unittest.TestCase):
                 loop_mod.compile_plan(task)
 
 
+class EffectClassTest(unittest.TestCase):
+    """Jedno źródło prawdy z `app/src/tools.rs::effect_class`."""
+
+    def test_classes_match_the_rust_core(self) -> None:
+        self.assertEqual(
+            loop_mod.EFFECT_CLASS,
+            {
+                "fs.read": "read",
+                "skill.load": "read",
+                "fs.write": "idempotent",
+                "memory.ingest": "idempotent",
+                "fs.append": "non_idempotent",
+                "notify.send": "non_idempotent",
+            },
+        )
+
+    def test_retry_policy_matches_rust(self) -> None:
+        # `retry_after_crash`: Read | Idempotent; reszta at-most-once.
+        for tool in ("fs.read", "skill.load", "fs.write", "memory.ingest"):
+            self.assertTrue(loop_mod.retry_after_crash(tool), tool)
+        for tool in ("fs.append", "notify.send", "nieznane.narzedzie"):
+            self.assertFalse(loop_mod.retry_after_crash(tool), tool)
+
+    def test_unknown_exits_with_three(self) -> None:
+        self.assertEqual(loop_mod.EXIT_CODES[loop_mod.UNKNOWN], 3)
+
+
 class GateTest(WorkspaceCase):
     def _run(self, plan, **kwargs):
         client = kwargs.pop("client", None) or FakeClient(self.ws)
@@ -190,24 +217,60 @@ class GateTest(WorkspaceCase):
         self.assertEqual(client.calls, [], "gotowy krok to replay, nie drugi efekt")
         self.assertFalse((self.ws / "a.txt").exists())
 
-    def test_proposed_left_by_a_crash_is_unknown_and_not_retried(self) -> None:
+    def test_proposed_append_left_by_a_crash_is_unknown_and_not_retried(self) -> None:
         store = store_mod.Store.for_workspace(self.ws)
         store.init()
         store.create_session("s-test", "test")
         store.create_task("s-test", "s-test", "test", "running")
         store.proposed(
-            "s-test", 1, "fs.write",
+            "s-test", 1, "fs.append",
             json.dumps({"content": "a", "path": "a.txt"}, sort_keys=True),
         )
 
         outcome, client = self._run(
-            [loop_mod.Action("fs.write", {"path": "a.txt", "content": "a"})]
+            [loop_mod.Action("fs.append", {"path": "a.txt", "content": "a"})]
         )
         self.assertEqual(outcome.status, loop_mod.UNKNOWN)
         self.assertEqual(client.calls, [])
         self.assertFalse((self.ws / "a.txt").exists())
         self.assertEqual([r[3] for r in self.steps("s-test")], ["abandoned"])
         self.assertEqual(len(outcome.recovered), 1)
+        self.assertEqual(outcome.recovered[0].status, "unknown")
+
+    def test_proposed_write_left_by_a_crash_is_retried_not_duplicated(self) -> None:
+        # `fs.write`/`memory.ingest` są `idempotent` w rdzeniu
+        # (`EffectClass::retry_after_crash`), więc host musi mieć tę samą
+        # politykę: powtórka z tą samą treścią daje ten sam stan.
+        store = store_mod.Store.for_workspace(self.ws)
+        store.init()
+        store.create_session("s-test", "test")
+        store.create_task("s-test", "s-test", "test", "running")
+        args = json.dumps({"content": "a", "path": "a.txt"}, sort_keys=True)
+        store.proposed("s-test", 1, "fs.write", args)
+        store.mark_abandoned("s-test", 1, store_mod.crash_note())
+
+        outcome, client = self._run(
+            [loop_mod.Action("fs.write", {"path": "a.txt", "content": "a"})]
+        )
+        self.assertEqual(outcome.status, loop_mod.DONE)
+        self.assertEqual(len(client.calls), 1, "idempotent wolno powtórzyć")
+        self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "a")
+        self.assertEqual([r[3] for r in self.steps("s-test")], ["done"])
+
+    def test_proposed_with_other_arguments_is_a_client_error(self) -> None:
+        store = store_mod.Store.for_workspace(self.ws)
+        store.init()
+        store.create_session("s-test", "test")
+        store.proposed(
+            "s-test", 1, "fs.write",
+            json.dumps({"content": "a", "path": "a.txt"}, sort_keys=True),
+        )
+        outcome, client = self._run(
+            [loop_mod.Action("fs.write", {"path": "a.txt", "content": "b"})]
+        )
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+        self.assertEqual(client.calls, [])
+        self.assertFalse((self.ws / "a.txt").exists())
 
 
 class UnknownAfterEffectTest(WorkspaceCase):
@@ -299,6 +362,14 @@ class CompleteGuardTest(WorkspaceCase):
         rows = self.steps("s-test")
         self.assertEqual(rows[0][3], "done")
         self.assertEqual(json.loads(rows[0][4]), {"ok": True, "bytes": 1})
+
+    def test_reopen_only_accepts_an_abandoned_step(self) -> None:
+        self.store.proposed("s-test", 1, "fs.write", "{}")
+        with self.assertRaises(store_mod.StoreError):
+            self.store.reopen("s-test", 1)
+        self.store.mark_abandoned("s-test", 1, store_mod.crash_note())
+        self.store.reopen("s-test", 1)
+        self.assertEqual([r[3] for r in self.steps("s-test")], ["proposed"])
 
     def test_complete_without_a_proposed_row_is_an_error(self) -> None:
         with self.assertRaises(store_mod.StoreError):

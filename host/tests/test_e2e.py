@@ -26,14 +26,21 @@ class EndToEndTest(WorkspaceCase):
 
         rows = self.steps(session)
         self.assertEqual([(r[1], r[2], r[3]) for r in rows], [(1, "fs.write", "done"), (2, "fs.read", "done")])
+        # T3b: `--stateless` znaczy dokładnie jeden wiersz `steps` na krok.
+        self.assertEqual(len(rows), 2, "jeden krok = jeden wiersz, bez wierszy perimetru")
+        self.assertEqual(
+            [r[0] for r in self.steps()],
+            [session, session],
+            "zero fantomowych sesji (m.in. `#core`/`task='mcp'`)",
+        )
+        with self.db() as conn:
+            sessions = conn.execute("SELECT id, task FROM sessions ORDER BY id").fetchall()
+        self.assertEqual([row[0] for row in sessions], [session])
+        self.assertNotEqual(sessions[0][1].strip().lower(), "mcp")
         # Wynik odczytu jest zapisany w stanie, nie tylko wypisany.
         read_output = json.loads(rows[1][4])["output"]
         self.assertEqual(read_output["content"], "alfa")
         self.assertEqual(self.task_status(session), "done")
-
-        # Perimetr zapisał własną bramkę pod osobną sesją `#core`.
-        core = self.steps(session + "#core")
-        self.assertEqual([r[3] for r in core], ["done", "done"])
 
         # Transkrypt JSONL jest eksportem tej samej prawdy.
         transcript = self.ws / ".agent" / "transcripts" / (session + ".jsonl")

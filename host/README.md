@@ -179,8 +179,10 @@ własnej gramatyki). Pola: `description`, `personality`, `scenario`,
   Dziś nie ma duplikatu `description`/`personality` na końcu kontekstu.
 - `--persona` jest zawierana: względna ścieżka liczy się od workspace, a po
   `.resolve()` plik musi zostać w `workspace/personality` albo
-  `repo/personality`. `../`, ścieżka absolutna poza te katalogi i symlink
-  uciekający z roota dają `FAILED persona` (exit 2). Domyślna karta zawsze
+  `repo/personality`. `../` i ścieżka absolutna poza te katalogi dają
+  `FAILED persona` (exit 2); symlink uciekający z roota jest odrzucany, ale
+  gdy nazwa ma odpowiednik w repo (np. `card.json`), wygrywa karta z repo —
+  to nie jest błąd i nie kończy się exit 2. Domyślna karta zawsze
   pochodzi z **repo** (`personality/card.json`) — agent nie może przepisać
   sobie persony plikiem w workspace.
 - `--persona-file` to **zaufane wejście**: jawna ścieżka może wskazać plik
@@ -190,22 +192,23 @@ własnej gramatyki). Pola: `description`, `personality`, `scenario`,
   i `PERSONA_SECTION <nazwa> priority=… tokens=…` z treścią; zwykły przebieg
   drukuje jedną linię `PERSONA …` bez pełnej treści.
 
-## Znana dewiacja: `#core` w `session_id`
+## Znana dewiacja: brak — jeden writer i `--stateless`
 
-Dzisiejszy perimetr (`app/src/mcp.rs`, do czasu usunięcia jego zapisu w T1/
-ADR-006 pkt 2) prowadzi **własną** bramkę w `steps`: gdy wiersz
-`(session_id, step_id)` już istnieje jako `proposed`, zwraca `SKIPPED`.
-Gdyby host pisał `proposed` pod tym samym kluczem, każdy krok wyglądałby dla
-perimetru jak crash.
+Do T3b perimetr prowadził **własną** bramkę w `steps`: host pisał `proposed`
+pod osobnym kluczem sesji, żeby nie wyglądało to dla perimetru jak crash.
+Ticket T3b to zamknął:
 
-Dlatego host woła perimetr z `session_id = "<sesja>#core"`. Wiersze hosta
-i perimetru są rozdzielone, obie bramki działają, a po usunięciu zapisu
-w perimetrze wystarczy zdjąć sufiks (`store.CORE_SESSION_SUFFIX`). Sufiks jest
-widoczny w bazie i w testach — nie jest ukryty.
+- host spawnuje perimetr jako `ardntai mcp --workspace <ws> --stateless`
+  (`McpClient.stateless`, domyślnie `True`),
+- `store.CORE_SESSION_SUFFIX` nie istnieje; `tools/call` niesie ten sam
+  `session_id`, pod którym host zapisuje `steps`,
+- jeden krok = jeden wiersz `steps`, jedna sesja `task=<zadanie>`; zero
+  fantomowych sesji `task='mcp'`.
 
-**Sufiks `#core` jest przejściowy**: ADR-006 (nowelizacja 2026-11-28) znosi go
-w T3 razem z flagą `--stateless` perimetru — wtedy zostaje jeden wiersz
-`steps` na krok i zero fantomowych sesji.
+Testy pilnują trzech rzeczy: brak sufiksów w bazie (`test_e2e.py`), brak
+`state.db` po stronie perimetru (`test_mcp.py::test_stateless_perimeter_creates_no_state_database`)
+oraz crash `fs.append` → `UNKNOWN` bez duplikatu i bez wiersza perimetru
+(`test_crash.py`).
 
 ## Testy
 
@@ -236,8 +239,15 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   kluczowym (wielkość liter bez znaczenia, granica słowa), budżet tnie
   `mes_example` → książkę → `first_mes`, a `description`/`personality`/
   `scenario` zostają nawet przy budżecie 0; pusta karta `{}` i zły/nie-UTF8
-  plik = `CardError`; containment `--persona` (`../`, absolutna, symlink)
-  i zaufane `--persona-file`; CLI `--show-context`.
+  plik = `CardError`; containment `--persona` (`../`, absolutna, symlink bez
+  odpowiednika w repo), a symlink `card.json` spada na kartę z repo (exit 0);
+  CLI `--show-context`.
+- **klasy efektów**: `EFFECT_CLASS` hosta jest 1:1 z `app/src/tools.rs`;
+  `memory.ingest` jest `idempotent` (powtórka bezpieczna), `notify.send`
+  `non_idempotent` (bez powtórki), `UNKNOWN` = exit 3.
+- **bezstanowy perimetr**: `--stateless` domyślnie, jeden `session_id`, jeden
+  wiersz `steps` na krok, zero sesji `task='mcp'` i zero `state.db` po stronie
+  perimetru.
 
 ## Pomiar
 

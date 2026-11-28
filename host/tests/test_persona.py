@@ -136,6 +136,22 @@ class CharacterBookTest(unittest.TestCase):
         self.assertNotIn("mes_example", names(kept))
         self.assertNotIn("book[0]", names(kept))
 
+    def test_first_mes_is_the_third_cut_after_book(self) -> None:
+        card = p.parse_card(
+            {
+                "description": "D" * 40,
+                "personality": "P" * 40,
+                "scenario": "S" * 40,
+                "first_mes": "F" * 40,
+            }
+        )
+        # 10 + 10 + 10 + 10 = 40 tokenow. Budzet 30 usuwa juz sam
+        # `first_mes`; stale pola 2/1/0 zostaja.
+        kept = card.sections("x", 30)
+        self.assertEqual(names(kept), ["description", "personality", "scenario"])
+        self.assertNotIn("first_mes", names(kept))
+        self.assertEqual(len(card.sections("x", 40)), 4, "budzet 40 zostawia first_mes")
+
     def test_protected_persona_survives_zero_budget(self) -> None:
         card = p.parse_card(
             {
@@ -260,6 +276,21 @@ class ContainmentTest(WorkspaceCase):
         with self.assertRaises(p.CardError) as caught:
             p.resolve_card_path("link.json", self.ws)
         self.assertIn("poza", str(caught.exception))
+
+    def test_symlinked_workspace_card_falls_back_to_repo_card(self) -> None:
+        # `card.json` ma odpowiednik w repo, więc uciekający symlink w
+        # workspace nie jest błędem: wygrywa karta z repo, nie efekt exit 2.
+        target = self.ws / "target.json"
+        shutil.copyfile(CARD, target)
+        (self.ws / "personality" / "card.json").symlink_to(target)
+        self.assertEqual(
+            p.resolve_card_path("card.json", self.ws),
+            REPO / "personality" / "card.json",
+        )
+        self.assertEqual(
+            p.load_persona("card.json", self.ws).description,
+            p.load_card(REPO / "personality" / "card.json").description,
+        )
 
     def test_default_is_repo_even_when_workspace_has_card(self) -> None:
         (self.ws / "personality" / "card.json").write_text(

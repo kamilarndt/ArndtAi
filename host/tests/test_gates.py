@@ -14,8 +14,11 @@ from pathlib import Path
 from util import BIN, REPO, WorkspaceCase, host_env, require_binary, run_host
 
 from ardntai_py import loop as loop_mod
+from ardntai_py import profiles as profiles_mod
 from ardntai_py import store as store_mod
 from ardntai_py.mcp import ToolResult
+
+PROFILES = REPO / "profiles"
 
 TOOLS = {
     "fs.read": {
@@ -24,6 +27,15 @@ TOOLS = {
             "type": "object",
             "properties": {"path": {"type": "string"}},
             "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    "fs.list": {
+        "description": "list",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": [],
             "additionalProperties": False,
         },
     },
@@ -85,6 +97,16 @@ class FakeClient:
             self.callback(name, args, session_id, step_id)
         if name == "fs.read":
             return ToolResult(ok=True, output={"content": "x", "size": 1}, bytes=1)
+        if name == "fs.list":
+            return ToolResult(
+                ok=True,
+                output={
+                    "entries": [{"name": "a.txt", "type": "file", "size": 1}],
+                    "count": 1,
+                    "truncated": False,
+                },
+                bytes=1,
+            )
         if name == "memory.ingest":
             return ToolResult(ok=True, output={"saved": ".agent-memory/vault/nota.md"}, bytes=4)
         if name == "notify.send":
@@ -120,6 +142,7 @@ class EffectClassTest(unittest.TestCase):
             loop_mod.EFFECT_CLASS,
             {
                 "fs.read": "read",
+                "fs.list": "read",
                 "skill.load": "read",
                 "fs.write": "idempotent",
                 "memory.ingest": "idempotent",
@@ -152,7 +175,7 @@ class EffectClassTest(unittest.TestCase):
 
     def test_retry_policy_matches_rust(self) -> None:
         # `retry_after_crash`: Read | Idempotent; reszta at-most-once.
-        for tool in ("fs.read", "skill.load", "fs.write", "memory.ingest"):
+        for tool in ("fs.read", "fs.list", "skill.load", "fs.write", "memory.ingest"):
             self.assertTrue(loop_mod.retry_after_crash(tool), tool)
         for tool in ("fs.append", "notify.send", "nieznane.narzedzie"):
             self.assertFalse(loop_mod.retry_after_crash(tool), tool)

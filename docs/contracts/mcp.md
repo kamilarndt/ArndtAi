@@ -1,11 +1,17 @@
 # MCP Contract — M0
 
-**Wersja:** 0.3 (2026-11-28)  
+**Wersja:** 0.4 (2026-11-30)  
 **Transport:** stdio (JSON-RPC)  
 **Właściciel cyklu życia:** rdzeń (spawn, healthcheck, shutdown)
 
 ## Zmiany
 
+- **0.4 (2026-11-30):** dodano narzędzie `fs.list` (odczyt katalogu: wpisy
+  `{name,type,size}`, sortowane po nazwie, limit 1000 wpisów z flagą
+  `truncated`). Klasa efektu `read`; te same bramki sandboxa co `fs.read`
+  (bez `..`, bez ścieżek absolutnych, symlink poza workspace odrzucony,
+  `.agent` niedostępny). Klient 0.4 akceptuje perimetr 0.3 — starszy serwer
+  po prostu nie wystawia nowego narzędzia.
 - **0.3 (2026-11-28):** dodano kod błędu `UNKNOWN` (efekt mógł zajść — nie
   powtarzaj; używany po crashu dla klas `non_idempotent`/`irreversible`)
   oraz tryb serwera `--stateless` (perimetr nie czyta i nie pisze `steps`/
@@ -21,6 +27,7 @@
 | Narzędzie | Opis | Side-effect |
 |-----------|------|-------------|
 | `fs.read` | Odczyt pliku z dozwolonego workspace | nie |
+| `fs.list` | Lista wpisów katalogu w dozwolonym workspace | nie |
 | `fs.write` | Zapis pliku w dozwolonym workspace | tak |
 | `fs.append` | Dopisanie na końcu pliku w dozwolonym workspace | tak |
 | `notify.send` | Wysłanie powiadomienia | tak |
@@ -75,6 +82,35 @@ writera — hosta. Domyślnie flaga jest wyłączona (stary rdzeń bez zmian).
   "size": "number"
 }
 ```
+
+## fs.list
+
+**Input:**
+```json
+{
+  "path": "string (relative to workspace, default \".\")"
+}
+```
+
+`path` jest opcjonalny (domyślnie `.`, czyli korzeń workspace'u).
+
+**Output:**
+```json
+{
+  "entries": [
+    { "name": "a.txt", "type": "file | dir | symlink", "size": 123 }
+  ],
+  "count": 1,
+  "truncated": false
+}
+```
+
+- Wpisy sortowane rosnąco po `name`; `size` to rozmiar z `lstat` (symlink
+  raportowany jako `symlink`, bez podążania za celem).
+- Limit 1000 wpisów: `count` to liczba zwróconych, `truncated` mówi, że
+  katalog ma więcej. Przekroczenie limitu nie jest błędem.
+- Brak katalogu albo ścieżka wskazująca plik to `IO_ERROR`; wyjście poza
+  workspace, `..`, ścieżka absolutna i `.agent` to `DENIED`.
 
 ## fs.write
 

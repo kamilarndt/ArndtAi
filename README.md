@@ -3,8 +3,9 @@
 [![make verify](https://github.com/kamilarndt/ArndtAi/actions/workflows/verify.yml/badge.svg)](https://github.com/kamilarndt/ArndtAi/actions/workflows/verify.yml) [![release](https://img.shields.io/github/v/release/kamilarndt/ArndtAi)](https://github.com/kamilarndt/ArndtAi/releases/tag/v1.0.0)
 
 Agent wykonawczy, który robi zadania na plikach w jednym katalogu roboczym:
-czyta, pisze, dopisuje, wysyła powiadomienie, ładuje skill i wciąga notatkę
-do pamięci — sześć narzędzi perimetru — a po crashu nie powtarza tego, co już
+czyta, listuje katalog, pisze, dopisuje, wysyła powiadomienie, ładuje skill
+i wciąga notatkę do pamięci — siedem narzędzi perimetru — a po crashu nie
+powtarza tego, co już
 zrobił. Dwa interfejsy: terminal (TUI) i przeglądarka (podgląd oraz sterowanie
 sesjami). Rdzeń w Rust, bez zależności HTTP (provider woła `curl`).
 

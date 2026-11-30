@@ -7,8 +7,8 @@ wolno go zmieniać**. Dokumenty opisowe: `README.md` (start), `docs/STATUS.md`
 ## Czym jest projekt
 
 ArndtAi to samodzielny agent wykonawczy w Rust: pętla decyzyjna z bramkami,
-perimetr narzędzi MCP (`fs.read`, `fs.write`, `fs.append`, `notify.send`,
-`skill.load`, `memory.ingest`), trwały stan w SQLite (WAL) i transkrypty JSONL.
+perimetr narzędzi MCP (`fs.read`, `fs.list`, `fs.write`, `fs.append`,
+`notify.send`, `skill.load`, `memory.ingest`), trwały stan w SQLite (WAL) i transkrypty JSONL.
 Nie jest pluginem Hermesa ani klonem innego agenta. Szczegóły:
 `docs/ARCHITECTURE.md`.
 

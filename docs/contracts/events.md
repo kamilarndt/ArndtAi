@@ -64,6 +64,7 @@ przyszłego hosta. Mapowanie (`app/src/tools.rs::effect_class`):
 | narzędzie | `effect_class` | ponowienie po błędzie |
 |---|---|---|
 | `fs.read` | `read` | wolno — brak efektu ubocznego |
+| `fs.list` | `read` | wolno — tylko odczyt katalogu |
 | `skill.load` | `read` | wolno — tylko odczyt `SKILL.md` |
 | `fs.write` | `idempotent` | pełna treść + atomowy `rename`; powtórka daje ten sam stan |
 | `fs.append` | `non_idempotent` | nie — powtórka dopisuje tekst drugi raz |

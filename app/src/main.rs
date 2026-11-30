@@ -1,6 +1,6 @@
 //! ArndtAi — agent terminalowy.
 //!
-//! `mcp` to perimeter wystawiony po stdio (kontrakt docs/contracts/mcp.md v0.2),
+//! `mcp` to perimeter wystawiony po stdio (kontrakt docs/contracts/mcp.md v0.4),
 //! `run` to pętla agenta, `demo` to zestaw sprawdzeń na realnych artefaktach.
 
 mod agent;

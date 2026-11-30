@@ -84,11 +84,12 @@ klient Pythona pinuje tryb legacy.
 
 ## 5. Narzędzia i sandbox (`app/src/tools.rs`, `app/src/sandbox.rs`)
 
-Sześć narzędzi (`NAMES`, `tools.rs:18`):
+Siedem narzędzi (`NAMES`, `tools.rs:25`):
 
 | narzędzie | rola | mutuje |
 |---|---|---|
 | `fs.read` | czyta plik tekstowy, limit 4 MB | nie |
+| `fs.list` | listuje katalog, max 1000 wpisów, sortowane po nazwie | nie |
 | `fs.write` | tworzy plik atomowo, limit 1 MB | tak |
 | `fs.append` | dopisuje do pliku | tak |
 | `notify.send` | wiersz w `outbox` + eksport | tak |
@@ -174,11 +175,11 @@ a brak regresji pilnuje bramka G37.
 | `app/src/tui.rs` | 8344 | ekrany, komendy, markdown, tryb `--host` |
 | `app/src/welcome.rs` | 1553 | ekran powitalny i pomoc |
 | `app/src/markdown.rs` | 1185 | render markdownu w TUI |
-| `app/src/tools.rs` | 1372 | 6 narzędzi, walidacja ścieżek, zapis atomowy |
+| `app/src/tools.rs` | 1715 | 7 narzędzi, walidacja ścieżek, zapis atomowy |
 | `app/src/store.rs` | 1266 | SQLite, transakcje, outbox, FTS |
 | `app/src/sessions.rs` | 830 | lista i odczyt sesji/transkryptów |
 | `app/src/shot.rs` | 809 | zrzut PNG |
-| `app/src/mcp.rs` | 1632 | serwer i klient MCP, walidacja schematów |
+| `app/src/mcp.rs` | 1636 | serwer i klient MCP, walidacja schematów |
 | `app/src/proactive.rs` | 606 | `tick`, reguły, budżet uwagi |
 | `app/src/models.rs` | 562 | katalog modeli, ceny, limity |
 | `app/src/skills.rs` | 556 | odkrywanie i ładowanie `SKILL.md` |
@@ -196,7 +197,7 @@ a brak regresji pilnuje bramka G37.
 | `app/src/vault.rs` | 114 | second brain, `index.md` |
 | `app/src/clipboard.rs` | 108 | OSC 52 |
 
-Razem **27 plików**, 27 474 linii. Web (`app/web/`) i skrypty (`scripts/`) są
+Razem **27 plików**, 27 821 linii. Web (`app/web/`) i skrypty (`scripts/`) są
 poza tą sumą.
 
 ## 11. Testy i bramka

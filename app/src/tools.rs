@@ -1,4 +1,4 @@
-//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.3.
+//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.4.
 //!
 //! Każde wywołanie działa wyłącznie w obrębie workspace'u. Wynik jest
 //! strukturalnym JSON-em, a błąd niesie jeden z kodów kontraktu:
@@ -9,9 +9,12 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CONTRACT_VERSION: &str = "0.3";
+pub const CONTRACT_VERSION: &str = "0.4";
 pub const MAX_WRITE_BYTES: usize = 1_048_576;
 pub const MAX_READ_BYTES: usize = 4_194_304;
+/// Twardy limit wpisów zwracanych przez `fs.list`. Większy katalog nie jest
+/// błędem — wynik niesie `truncated: true`.
+pub const MAX_LIST_ENTRIES: usize = 1000;
 
 /// Komunikat dla modelu, gdy efekt mogl zajsc, a wyniku nie ma.
 /// Wspolny dla petli rdzenia i perimetru (`done`/`failed`/`unknown`).
@@ -19,8 +22,9 @@ pub const UNKNOWN_MESSAGE: &str = "unknown — nie powtarzaj (efekt mógł zajś
 
 /// Runda 16: `skill.load` jest read-only jak `fs.read` — czyta odkryte skille
 /// z workspace'u i nie dotyka dysku poza odczytem `SKILL.md`.
-pub const NAMES: [&str; 6] = [
+pub const NAMES: [&str; 7] = [
     "fs.read",
+    "fs.list",
     "fs.write",
     "fs.append",
     "notify.send",
@@ -79,6 +83,7 @@ impl EffectClass {
 /// | narzedzie | klasa | dlaczego |
 /// |---|---|---|
 /// | `fs.read` | `Read` | tylko odczyt |
+/// | `fs.list` | `Read` | tylko odczyt katalogu |
 /// | `skill.load` | `Read` | czyta `SKILL.md`, nie zmienia dysku |
 /// | `fs.write` | `Idempotent` | pelna tresc + atomowy `rename` |
 /// | `fs.append` | `NonIdempotent` | powtorka dopisuje tekst drugi raz |
@@ -87,7 +92,7 @@ impl EffectClass {
 /// | inne/nazwa spoza listy | `Irreversible` | bezpieczna domyslna: nie powtarzaj |
 pub fn effect_class(name: &str) -> EffectClass {
     match name {
-        "fs.read" | "skill.load" => EffectClass::Read,
+        "fs.read" | "fs.list" | "skill.load" => EffectClass::Read,
         "fs.write" | "memory.ingest" => EffectClass::Idempotent,
         "fs.append" | "notify.send" => EffectClass::NonIdempotent,
         _ => EffectClass::Irreversible,
@@ -97,7 +102,7 @@ pub fn effect_class(name: &str) -> EffectClass {
 /// Narzedzia zmieniajace stan. Detektor dryfu liczy tylko je — `fs.read`
 /// jest read-only, wiec nie wchodzi do okna i nie moze wywolac odmowy.
 pub fn is_mutating(name: &str) -> bool {
-    // Klasa `Read` to dokladnie `fs.read` i `skill.load`; reszta (w tym
+    // Klasa `Read` to dokladnie `fs.read`, `fs.list` i `skill.load`; reszta (w tym
     // nieznana nazwa) jest traktowana jako mutacja — bezpieczniejsza strona.
     !effect_class(name).may_repeat()
 }
@@ -108,6 +113,11 @@ pub fn describe() -> Vec<(&'static str, &'static str, &'static str)> {
             "fs.read",
             "{\"path\":\"wzgledna/sciezka\"}",
             "czyta plik tekstowy z workspace'u i zwraca {content, size}",
+        ),
+        (
+            "fs.list",
+            "{\"path\":\".\"}",
+            "listuje katalog workspace'u i zwraca {entries:[{name,type,size}], count, truncated}",
         ),
         (
             "fs.write",
@@ -146,6 +156,18 @@ pub fn input_schema(name: &str) -> Option<Value> {
                 "path": { "type": "string", "description": "sciezka wzgledna w workspace" }
             },
             "required": ["path"],
+            "additionalProperties": false
+        })),
+        "fs.list" => Some(json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "maxLength": crate::schema::MAX_TEXT_FIELD_BYTES,
+                    "description": "sciezka wzgledna katalogu w workspace (domyslnie \".\")"
+                }
+            },
+            "required": [],
             "additionalProperties": false
         })),
         "fs.write" => Some(json!({
@@ -452,6 +474,101 @@ pub fn resolve_open(workspace: &Path, rel: &str) -> Result<PathBuf, ToolResult> 
     }
 }
 
+/// Katalog podany przez model: ta sama higiena co `resolve`, ale dopuszcza
+/// sam workspace (`"."`) i wymaga, zeby cel byl katalogiem. `..`, sciezki
+/// bezwzgledne, `.agent` i symlinki poza workspace sa odrzucane.
+pub fn resolve_dir(workspace: &Path, rel: &str) -> Result<PathBuf, ToolResult> {
+    let rel = rel.trim();
+    let rel = if rel.is_empty() { "." } else { rel };
+    let candidate = Path::new(rel);
+    for part in candidate.components() {
+        match part {
+            Component::Normal(name) => {
+                if name == ".agent" {
+                    log_trigger(workspace, "denied", "path", "scope");
+                    return Err(ToolResult::error(
+                        "DENIED",
+                        "katalog .agent jest zarezerwowany dla rdzenia",
+                    ));
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                log_trigger(workspace, "denied", "path", "scope");
+                return Err(ToolResult::error("DENIED", "sciezka zawiera '..'"));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                log_trigger(workspace, "denied", "path", "scope");
+                return Err(ToolResult::error(
+                    "DENIED",
+                    "sciezka bezwzgledna jest zabroniona",
+                ));
+            }
+        }
+    }
+
+    let root = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let mut walk = root.clone();
+    for part in candidate.components() {
+        if let Component::Normal(name) = part {
+            walk.push(name);
+            match fs::symlink_metadata(&walk) {
+                Ok(meta) if meta.file_type().is_symlink() => match fs::canonicalize(&walk) {
+                    Ok(target) if target.starts_with(&root) => walk = target,
+                    Ok(_) => {
+                        log_trigger(workspace, "denied", "path", "scope");
+                        return Err(ToolResult::error(
+                            "DENIED",
+                            format!(
+                                "sciezka przechodzi przez symlink poza workspace: {}",
+                                walk.display()
+                            ),
+                        ));
+                    }
+                    Err(e) => {
+                        log_trigger(workspace, "denied", "path", "scope");
+                        return Err(ToolResult::error(
+                            "DENIED",
+                            format!("nie mozna rozwiazac symlinku {}: {}", walk.display(), e),
+                        ));
+                    }
+                },
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
+    let full = root.join(candidate);
+    ensure_not_reserved(&root, &full)?;
+    let actual = fs::canonicalize(&full).map_err(|e| {
+        ToolResult::error(
+            "IO_ERROR",
+            format!("nie mozna otworzyc katalogu {}: {}", rel, e),
+        )
+    })?;
+    if !actual.starts_with(&root) {
+        return Err(ToolResult::error(
+            "DENIED",
+            format!("sciezka prowadzi poza workspace: {}", rel),
+        ));
+    }
+    ensure_not_reserved(&root, &actual)?;
+    let meta = fs::metadata(&actual).map_err(|e| {
+        ToolResult::error(
+            "IO_ERROR",
+            format!("nie mozna odczytac katalogu {}: {}", rel, e),
+        )
+    })?;
+    if !meta.is_dir() {
+        return Err(ToolResult::error(
+            "IO_ERROR",
+            format!("{} nie jest katalogiem", rel),
+        ));
+    }
+    Ok(actual)
+}
+
 /// Rosnacy licznik + czas + pid: nazwa pliku tymczasowego nie jest przewidywalna.
 fn unique_suffix() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -643,6 +760,84 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
                     ToolResult::error("IO_ERROR", format!("nie mozna odczytac {}: {}", rel, e))
                 }
             }
+        }
+        // T11 (#15): agent musi widziec katalog. Lista jest read-only, ale
+        // przechodzi te same bramki co odczyt: brak `..`, brak sciezki
+        // absolutnej, symlink poza workspace i `.agent` odrzucone.
+        "fs.list" => {
+            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let dir = match resolve_dir(workspace, rel) {
+                Ok(p) => p,
+                Err(e) => return e,
+            };
+            let root = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+            let reserved = canonical_lenient(&root.join(".agent"));
+            let listing = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    return ToolResult::error(
+                        "IO_ERROR",
+                        format!("nie mozna wylistowac {}: {}", rel, e),
+                    )
+                }
+            };
+            let mut entries: Vec<(String, &'static str, u64)> = Vec::new();
+            for item in listing {
+                let item = match item {
+                    Ok(i) => i,
+                    Err(e) => {
+                        return ToolResult::error(
+                            "IO_ERROR",
+                            format!("blad odczytu katalogu {}: {}", rel, e),
+                        )
+                    }
+                };
+                let name = item.file_name().to_string_lossy().to_string();
+                // `.agent` jest zarezerwowany dla rdzenia — nie pokazujemy go
+                // nawet na liscie korzenia.
+                if name == ".agent" && dir == root {
+                    continue;
+                }
+                let meta = match fs::symlink_metadata(item.path()) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        return ToolResult::error(
+                            "IO_ERROR",
+                            format!("nie mozna odczytac wpisu {}: {}", name, e),
+                        )
+                    }
+                };
+                let file_type = meta.file_type();
+                let kind = if file_type.is_symlink() {
+                    // Symlink pokazujemy jako symlink; jesli prowadzi do
+                    // `.agent`, pomijamy go tak samo jak sam katalog.
+                    if fs::canonicalize(item.path())
+                        .map(|target| target.starts_with(&reserved))
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    "symlink"
+                } else if file_type.is_dir() {
+                    "dir"
+                } else {
+                    "file"
+                };
+                entries.push((name, kind, meta.len()));
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let total = entries.len();
+            let truncated = total > MAX_LIST_ENTRIES;
+            entries.truncate(MAX_LIST_ENTRIES);
+            let count = entries.len();
+            let list: Vec<Value> = entries
+                .into_iter()
+                .map(|(name, kind, size)| json!({ "name": name, "type": kind, "size": size }))
+                .collect();
+            let output = json!({ "entries": list, "count": count, "truncated": truncated });
+            let bytes = output.to_string().len();
+            ToolResult::success(output, bytes)
         }
         "fs.write" => {
             let rel = match path_arg(args) {
@@ -1316,12 +1511,160 @@ mod tests {
         assert!(NAMES.contains(&"skill.load"));
     }
 
+    /// T11 (#15): `fs.list` widzi korzen workspace'u, sortuje po nazwie i
+    /// rozroznia plik, katalog i symlink.
+    #[test]
+    fn list_root_returns_sorted_entries_with_types() {
+        let ws = temp_ws("list-root");
+        fs::write(ws.join("b.txt"), "dwa").unwrap();
+        fs::write(ws.join("a.txt"), "jeden").unwrap();
+        fs::create_dir_all(ws.join("podkatalog")).unwrap();
+        symlink("a.txt", ws.join("link")).unwrap();
+
+        let r = call("fs.list", &json!({}), &ws);
+        assert!(r.ok, "{:?} {}", r.code, r.output);
+        let entries = r.output["entries"].as_array().expect("entries");
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["a.txt", "b.txt", "link", "podkatalog"]);
+        let kind = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e["name"] == json!(name))
+                .map(|e| e["type"].as_str().unwrap().to_string())
+                .unwrap()
+        };
+        assert_eq!(kind("a.txt"), "file");
+        assert_eq!(kind("podkatalog"), "dir");
+        assert_eq!(kind("link"), "symlink");
+        assert_eq!(r.output["count"], json!(4));
+        assert_eq!(r.output["truncated"], json!(false));
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    /// `path` domyslnie `.`, a podkatalog jest listowany bez ujawniania reszty.
+    #[test]
+    fn list_subdirectory_works_and_default_path_is_root() {
+        let ws = temp_ws("list-sub");
+        fs::create_dir_all(ws.join("dane")).unwrap();
+        fs::write(ws.join("dane/w.txt"), "x").unwrap();
+        fs::write(ws.join("poza.txt"), "y").unwrap();
+
+        let r = call("fs.list", &json!({ "path": "dane" }), &ws);
+        assert!(r.ok, "{:?}", r.output);
+        let entries = r.output["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["name"], json!("w.txt"));
+
+        let root = call("fs.list", &json!({ "path": "." }), &ws);
+        assert!(root.ok, "{:?}", root.output);
+        let names: Vec<&str> = root.output["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["dane", "poza.txt"]);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn list_refuses_parent_absolute_and_symlink_escape() {
+        let ws = temp_ws("list-escape");
+        let outside = temp_ws("list-outside");
+        symlink(&outside, ws.join("link")).unwrap();
+
+        for path in ["..", "../", "/etc", "link"] {
+            let r = call("fs.list", &json!({ "path": path }), &ws);
+            assert_eq!(
+                r.code.as_deref(),
+                Some("DENIED"),
+                "sciezka {:?} musi byc odrzucona: {:?}",
+                path,
+                r.output
+            );
+        }
+        let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn list_refuses_the_reserved_agent_directory() {
+        let ws = temp_ws("list-agent");
+        seed_secret(&ws);
+        for path in [".agent", ".agent/", "./.agent"] {
+            let r = call("fs.list", &json!({ "path": path }), &ws);
+            assert_eq!(r.code.as_deref(), Some("DENIED"), "path {:?}", path);
+        }
+        // Korzen listuje sie, ale `.agent` nie pojawia sie na liscie.
+        let root = call("fs.list", &json!({}), &ws);
+        assert!(root.ok, "{:?}", root.output);
+        let names: Vec<&str> = root.output["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert!(!names.contains(&".agent"), "lista: {:?}", names);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn list_truncates_after_the_limit_and_flags_it() {
+        let ws = temp_ws("list-limit");
+        for i in 0..(MAX_LIST_ENTRIES + 5) {
+            fs::write(ws.join(format!("f{:05}.txt", i)), "").unwrap();
+        }
+        let r = call("fs.list", &json!({}), &ws);
+        assert!(r.ok, "{:?}", r.output);
+        assert_eq!(r.output["count"], json!(MAX_LIST_ENTRIES));
+        assert_eq!(r.output["truncated"], json!(true));
+        assert_eq!(
+            r.output["entries"].as_array().unwrap().len(),
+            MAX_LIST_ENTRIES
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn list_empty_directory_returns_zero_entries() {
+        let ws = temp_ws("list-empty");
+        fs::create_dir_all(ws.join("pusto")).unwrap();
+        let r = call("fs.list", &json!({ "path": "pusto" }), &ws);
+        assert!(r.ok, "{:?}", r.output);
+        assert_eq!(r.output["count"], json!(0));
+        assert_eq!(r.output["truncated"], json!(false));
+        assert_eq!(r.output["entries"], json!([]));
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn list_missing_directory_is_io_error_not_a_panic() {
+        let ws = temp_ws("list-missing");
+        let r = call("fs.list", &json!({ "path": "nie-ma" }), &ws);
+        assert!(!r.ok);
+        assert_eq!(r.code.as_deref(), Some("IO_ERROR"), "{:?}", r.output);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn list_is_read_only_and_never_drifts() {
+        assert!(!is_mutating("fs.list"));
+        assert!(NAMES.contains(&"fs.list"));
+        let schema = input_schema("fs.list").expect("schema fs.list");
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(schema["required"], json!([]));
+    }
+
     /// T3 (#5): kazde narzedzie perimetru ma klase efektu, a klasy zgadzaja
     /// sie z retry policy: tylko `Read` wolno powtorzyc po bledzie.
     #[test]
     fn effect_class_covers_every_tool_and_only_read_may_repeat() {
         let expected = [
             ("fs.read", EffectClass::Read),
+            ("fs.list", EffectClass::Read),
             ("skill.load", EffectClass::Read),
             ("fs.write", EffectClass::Idempotent),
             ("memory.ingest", EffectClass::Idempotent),

@@ -25,6 +25,15 @@ TOOLS = {
             "additionalProperties": False,
         },
     },
+    "fs.list": {
+        "description": "list",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": [],
+            "additionalProperties": False,
+        },
+    },
     "fs.write": {
         "description": "write",
         "inputSchema": {
@@ -60,6 +69,16 @@ class FakeClient:
 
     def call(self, name, args, *, task_id, session_id, step_id, timeout=None):
         self.calls.append((name, dict(args), session_id, step_id))
+        if name == "fs.list":
+            return ToolResult(
+                ok=True,
+                output={
+                    "entries": [{"name": "a.txt", "type": "file", "size": 1}],
+                    "count": 1,
+                    "truncated": False,
+                },
+                bytes=1,
+            )
         (self.workspace / args["path"]).write_text(args["content"], encoding="utf-8")
         return ToolResult(ok=True, output={}, bytes=len(args["content"].encode()))
 
@@ -77,6 +96,7 @@ class SampleProfileTest(unittest.TestCase):
         profile = profiles_mod.load_profile(PROFILES / "research.json")
         self.assertEqual(profile.name, "research")
         self.assertTrue(profile.allows("fs.read"))
+        self.assertTrue(profile.allows("fs.list"))
         self.assertTrue(profile.allows("skill.load"))
         self.assertFalse(profile.allows("fs.write"))
         self.assertFalse(profile.allows("notify.send"))
@@ -242,6 +262,16 @@ class LoopProfileGateTest(WorkspaceCase):
         self.assertIn("research", outcome.reason)
         self.assertEqual(client.calls, [], "narzędzie spoza profilu nie może być wołane")
         self.assertFalse((self.ws / "a.txt").exists())
+
+    def test_research_profile_may_list_the_workspace(self) -> None:
+        profile = profiles_mod.load_profile(PROFILES / "research.json")
+        self.assertTrue(profile.allows("fs.list"))
+        outcome, client = self._run(
+            [loop_mod.Action("fs.list", {"path": "."})], profile=profile
+        )
+        self.assertEqual(outcome.status, loop_mod.DONE, outcome.reason)
+        self.assertEqual(client.calls[0][0], "fs.list")
+        self.assertEqual(client.calls[0][1], {"path": "."})
 
     def test_no_profile_keeps_the_old_behaviour(self) -> None:
         outcome, client = self._run(

@@ -9,12 +9,13 @@ do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
 T1 (walidacja schematów MCP), T3 (effect_class/unknown), T5 (pamięć),
 T6 (companion), T7 (profile), T9 (dokumenty + bramka), T9b (fmt/clippy),
 T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
-(TUI jako klient hosta); w #10 zostaje podłączenie listy sesji hosta.
+(TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog); w #10
+zostaje podłączenie listy sesji hosta.
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
 - **Pomiar kodu:** 309 testów unit + 43 integration, demo 47/47, 27 plików
-  `app/src/*.rs` (27 474 linii), 6 narzędzi w `tools::NAMES`.
+  `app/src/*.rs` (27 821 linii), 7 narzędzi w `tools::NAMES`.
 - **ADR-006 przyjęty** (Python host + Rust trust core; zastępuje decyzję
   „rdzeń zostaje w Rust" z ADR-004). Research: `docs/research/2026-11-27/`
   (5 raportów + synteza). Spec i kolejność: `docs/specs/2026-11-27-python-host-trust-core.md`.
@@ -67,6 +68,16 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
   nie bramka).
   Lista sesji i `/resume` nadal czytają `.agent/sessions` rdzenia — host pisze
   transkrypty do `.agent/transcripts`, więc to zostaje otwarte w #10.
+- **T11 — `fs.list` (2026-11-30):** agent widzi katalog, a nie tylko pliki,
+  o których mu powiedziano. `fs.list` (`path` domyślnie `.`) zwraca
+  `{entries:[{name,type,size}], count, truncated}`, sortowane po nazwie,
+  limit 1000 wpisów. Sandbox jak `fs.read`: bez `..`, bez ścieżek
+  absolutnych, symlink poza workspace i `.agent` odrzucone (`DENIED`);
+  brak katalogu to `IO_ERROR`. Klasa `read`, `is_mutating=false` — detektor
+  dryfu go pomija. Kontrakt `mcp.md` **v0.4**, `CONTRACT_VERSION = "0.4"`;
+  host ma `fs.list` w `EFFECT_CLASS` i `KNOWN_TOOLS`, a profil `research`
+  może listować. Testy: 7 nowych unit w `tools::tests` i 1 hosta (profil
+  `research` + plan `fs.list`), G51.
 
 ## Co działa (z dowodem)
 
@@ -75,7 +86,7 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 | pętla + bramki | `cargo test` → **309 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
-| narzędzia | 6: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
+| narzędzia | 7: `fs.read`, `fs.list`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
 | TUI — ekrany | powitanie, rozmowa, lista sesji, modal sesji, `/model`, `/settings`, `/skills`, wyszukiwanie |
 | TUI — dane | okno kontekstu z `limit.context` modelu; ceny z `cost.text.*`; licznik `skille N` |
 | TUI — komendy | `/help`, `/model`, `/settings`, `/skills`, `/skill`, `/copy`, `/export`, `/clear`, `/quit`, `/resume` |
@@ -86,8 +97,8 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 | zrzut `--screenshot` | dwa testy w `app/tests/cli.rs` (PNG 960×608, rozmiar `83x38`, brak ścieżki → exit 2) — dodane przez CA w rundzie 19 |
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
-| kontrakty | `mcp.md` v0.3 i `CONTRACT_VERSION = "0.3"` (T3), `events.md` v2 (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G50 z hashami |
+| kontrakty | `mcp.md` v0.4 i `CONTRACT_VERSION = "0.4"` (T11), `events.md` v2 (+`repair`, tabele M1) |
+| bramki | `GATES.md` G1–G51 z hashami |
 
 ## Co pozostaje (M1)
 

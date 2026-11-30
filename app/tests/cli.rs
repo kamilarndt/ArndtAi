@@ -1613,7 +1613,23 @@ fn tick_run_starts_a_worker_session_with_the_policy_prefix() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let worker = worker.expect("ma powstac sesja worker-failed-*");
-    let raw = std::fs::read_to_string(&worker).unwrap();
+    // Plik powstaje przed zapisem pierwszej linii; na wolnym CI odczyt
+    // od razu po `read_dir` bywa pusty. Czekamy na tresc, nie na plik.
+    let raw = {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let raw = std::fs::read_to_string(&worker).unwrap_or_default();
+            if raw.contains("worker") {
+                break raw;
+            }
+            assert!(
+                std::time::Instant::now() <= deadline,
+                "transkrypt workera pusty po 5 s: {:?}",
+                worker
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
     assert!(raw.contains("worker"), "transkrypt: {raw}");
     let _ = std::fs::remove_dir_all(&dir);
 }

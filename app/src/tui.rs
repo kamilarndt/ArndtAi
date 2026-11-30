@@ -402,6 +402,7 @@ fn run_host_plain(opts: Options) -> i32 {
         &opts.workspace,
         &provider,
         opts.max_steps,
+        None,
         opts.host_cmd.as_deref(),
     ) {
         Ok(client) => client,
@@ -873,6 +874,10 @@ pub struct App {
     host_cmd: Option<String>,
     /// Uruchomiony host; `None` przed pierwszym zadaniem albo po EOF.
     host_client: Option<HostClient>,
+    /// T8c: sesja hosta, którą kontynuuje następny spawn (`--session <id>`).
+    host_resume: Option<String>,
+    /// T8c: decyzje bieżącej tury hosta („kroki”), niezależne od `tool_calls`.
+    host_decisions: usize,
     /// Sam model do podpisu composera (`<model> · <tryb>`).
     model: String,
     /// Tryb zgód z konfiguracji narzędzi (`always-approve` / `ask`).
@@ -1016,11 +1021,25 @@ impl App {
             Start::Sessions => View::Sessions,
             Start::Session => View::Session,
         };
-        let sessions = if matches!(view, View::Welcome | View::Sessions | View::Resume) {
-            sessions::scan(&opts.workspace)
-        } else {
-            Vec::new()
-        };
+        // T8c: w trybie hosta lista czyta sesje hosta (`--list-sessions
+        // --json`), nie stare `.agent/sessions` rdzenia. Błąd hosta nie
+        // blokuje startu — lista zostaje pusta, a powód idzie do scrollbacku.
+        let (sessions, host_list_error) =
+            if matches!(view, View::Welcome | View::Sessions | View::Resume) {
+                if opts.host {
+                    match crate::host_client::list_sessions(
+                        &opts.workspace,
+                        opts.host_cmd.as_deref(),
+                    ) {
+                        Ok(rows) => (host_rows(&opts.workspace, &rows), None),
+                        Err(error) => (Vec::new(), Some(error)),
+                    }
+                } else {
+                    (sessions::scan(&opts.workspace), None)
+                }
+            } else {
+                (Vec::new(), None)
+            };
         // Proaktywność: jeden przebieg reguł na start (bez modelu, bez sieci).
         // Trafienia (także shadow) lądują w `.agent/policies.log`, a notatki
         // w `.agent-memory/notes.md` — TUI ich nie rysuje, żeby nie mylić ich
@@ -1038,6 +1057,8 @@ impl App {
             host: opts.host,
             host_cmd: opts.host_cmd,
             host_client: None,
+            host_resume: None,
+            host_decisions: 0,
             model,
             mode: settings.approval.as_str().to_string(),
             catalog,
@@ -1095,6 +1116,13 @@ impl App {
         // Ostrzeżenia z walidacji `.agent/config` idą do scrollbacku od razu;
         // nie zatrzymują programu (nieznana wartość = wartość domyślna).
         app.push_startup_warnings();
+        if let Some(error) = host_list_error {
+            app.push(Entry::new(
+                Kind::Info,
+                "",
+                format!("host: lista sesji: {}", error),
+            ));
+        }
         app
     }
 
@@ -1105,9 +1133,19 @@ impl App {
         }
     }
 
-    /// Ponowne czytanie transkryptów — lista zawsze pokazuje to, co jest na dysku.
+    /// Ponowne czytanie sesji — lista pokazuje to, co jest na dysku.
+    /// W trybie hosta źródłem jest `host/run.py --list-sessions --json`
+    /// (T8c), więc po każdej turze lista widzi nowy krok bez restartu TUI.
     pub fn refresh_sessions(&mut self) {
-        self.sessions = sessions::scan(&self.workspace);
+        if self.host {
+            if let Ok(rows) =
+                crate::host_client::list_sessions(&self.workspace, self.host_cmd.as_deref())
+            {
+                self.sessions = host_rows(&self.workspace, &rows);
+            }
+        } else {
+            self.sessions = sessions::scan(&self.workspace);
+        }
         self.clamp_selection();
     }
 
@@ -1487,6 +1525,9 @@ impl App {
                 self.scroll = 0;
             }
         }
+        // T8c: `summary` domyka turę, więc lista sesji hosta od razu widzi
+        // nowy status i liczniki (bez restartu TUI i bez czekania na EOF).
+        self.refresh_sessions();
     }
 
     /// EOF albo błąd odczytu: koniec procesu hosta, nie koniec TUI. Następne
@@ -1546,6 +1587,7 @@ impl App {
             &self.workspace,
             &provider,
             self.max_steps,
+            self.host_resume.as_deref(),
             self.host_cmd.as_deref(),
         )?;
         self.push(Entry::new(
@@ -1567,6 +1609,7 @@ impl App {
         self.scroll = 0;
         self.status = None;
         self.steps = 0;
+        self.host_decisions = 0;
         self.tool_calls = 0;
         self.denied = 0;
         self.drift = 0;
@@ -1629,6 +1672,12 @@ impl App {
             "thought" => {
                 let step = num_field(&data, "step");
                 self.steps = self.steps.max(step as usize);
+                // T8c: w trybie hosta „kroki” to decyzje modelu (także
+                // finish), a nie wywołania narzędzi. Liczymy je osobno,
+                // żeby rozmowa bez narzędzi nie kończyła się `kroki 0`.
+                if self.host {
+                    self.host_decisions += 1;
+                }
                 let thought = str_field(&data, "thought");
                 // Czas „Thought for N" liczy się od wysłania zadania do tej myśli;
                 // przy odtwarzaniu transkryptu (bez zegara) zostaje samo `Thought`.
@@ -1796,7 +1845,17 @@ impl App {
             }
             // Kontrakt v2: przejscia bramek sa telemetria, nie rozmowa.
             // TUI ich nie rysuje (widzi je tylko web UI i transkrypt).
-            "gate" => {}
+            // T8c: wyjatek — `RECEIVED` niesie `id` sesji hosta, dzięki czemu
+            // kolejny spawn po EOF kontynuuje tę samą sesję (`--session`).
+            "gate" => {
+                if self.host && str_field(&data, "stage") == "RECEIVED" {
+                    let id = str_field(&data, "detail");
+                    if !id.is_empty() {
+                        self.host_resume = Some(id.clone());
+                        self.session = Some(id);
+                    }
+                }
+            }
             "denied" => {
                 let step = num_field(&data, "step");
                 let tool = str_field(&data, "tool");
@@ -1812,7 +1871,14 @@ impl App {
             "summary" => {
                 let status = str_field(&data, "status");
                 self.status = Some(status.clone());
-                self.steps = num_field(&data, "steps") as usize;
+                // T8c: w hostcie `steps` z summary to wykonane kroki, a nie
+                // decyzje. Stopka i wiersz pokazują `kroki` = decyzje
+                // (`host_decisions`), więc rozmowa ma `kroki 1`, nie `0`.
+                self.steps = if self.host {
+                    self.host_decisions
+                } else {
+                    num_field(&data, "steps") as usize
+                };
                 self.tool_calls = num_field(&data, "tool_calls") as usize;
                 self.denied = num_field(&data, "denied") as usize;
                 self.drift = num_field(&data, "drift") as usize;
@@ -1826,6 +1892,7 @@ impl App {
                 entry.ok = status == "DONE";
                 entry.detail = if self.host {
                     // Skille są rdzenia; host ma własne narzędzia i bramki.
+                    // Kroki i narzędzia rozdzielnie (T8c).
                     format!(
                         "kroki {} · narzedzia {} · odmowy {} · dryf {}",
                         self.steps, self.tool_calls, self.denied, self.drift
@@ -3077,14 +3144,39 @@ impl App {
                 None => return,
             }
         };
+        // T8c: sesja hosta żyje w `.agent/transcripts`, nie `.agent/sessions`.
+        // Wejście ustawia kolejny spawn na `--session <id>` i odtwarza
+        // historię z transkryptu, żeby scrollback nie był pusty.
+        if self.host {
+            let path = self
+                .workspace
+                .join(".agent")
+                .join("transcripts")
+                .join(format!("{}.jsonl", id));
+            let raw = sessions::read_events(&path);
+            if raw.is_empty() {
+                self.toast = Some(format!("sesja {} jest pusta", short(&id, 8)));
+                return;
+            }
+            self.shutdown_host();
+            self.host_resume = Some(id.clone());
+            self.enter_events(id, host_transcript_events(&raw));
+            return;
+        }
         let events = sessions::transcript(&self.workspace, &id);
         if events.is_empty() {
             self.toast = Some(format!("sesja {} jest pusta", short(&id, 8)));
             return;
         }
+        self.enter_events(id, events);
+    }
+
+    /// Wspólne wejście w sesję: czyści liczniki i odtwarza historię.
+    fn enter_events(&mut self, id: String, events: Vec<Value>) {
         self.entries.clear();
         self.status = None;
         self.steps = 0;
+        self.host_decisions = 0;
         self.tool_calls = 0;
         self.denied = 0;
         self.drift = 0;
@@ -3111,6 +3203,13 @@ impl App {
 
     /// `n`: pusta sesja, gotowa na nowe zadanie (bez wchodzenia w historię).
     pub fn open_new_session(&mut self) {
+        // T8c: „nowa sesja” w trybie hosta musi zamknąć proces przywiązany
+        // do starej sesji; inaczej kolejna linia stdin kontynuowałaby tamtą.
+        if self.host {
+            self.shutdown_host();
+            self.host_resume = None;
+            self.host_decisions = 0;
+        }
         self.entries.clear();
         self.input.clear();
         self.cursor = 0;
@@ -3935,9 +4034,11 @@ impl App {
         let dim = Style::default().fg(GRAY_DIM).bg(BG);
         let summary = if self.host {
             // Skille i tryb zgód są rdzenia; w trybie hosta ich nie liczymy.
+            // „kroki” to decyzje, „narzędzia” osobno — bez mylącego
+            // `kroki 0` przy rozmowie (T8c).
             format!(
-                "kroki {}/{} \u{00B7} narzedzia {} \u{00B7} odmowy {} \u{00B7} {}",
-                self.steps, self.max_steps, self.tool_calls, self.denied, state
+                "kroki {} \u{00B7} narzedzia {} \u{00B7} odmowy {} \u{00B7} {}",
+                self.steps, self.tool_calls, self.denied, state
             )
         } else {
             format!(
@@ -4038,6 +4139,169 @@ impl App {
             put_text(buf, x + used, area.y, &state, state_style, summary_w - used);
         }
     }
+}
+
+// ── T8c: sesje hosta na liście i historia z transkryptu ────────────────────
+
+/// Wiersz listy z JSON-a `--list-sessions`. `steps` to decyzje, `tool_calls`
+/// osobno — stopka i wiersz pokazują `kroki N · narzędzia M`, więc rozmowa
+/// bez narzędzi nie wygląda jak `DONE · kroki 0`.
+fn host_rows(workspace: &std::path::Path, rows: &[Value]) -> Vec<SessionRow> {
+    let cwd = workspace.display().to_string();
+    rows.iter()
+        .filter_map(|value| {
+            let id = value.get("id").and_then(|v| v.as_str())?.to_string();
+            let task = value.get("task").and_then(|v| v.as_str()).unwrap_or("");
+            let title = if task.trim().is_empty() {
+                format!("{} #{}", sessions::NEW_SESSION_LABEL, short(&id, 8))
+            } else {
+                task.chars().take(sessions::TITLE_LIMIT).collect()
+            };
+            let status = value
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("RUNNING");
+            let num = |key: &str| value.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+            Some(SessionRow {
+                id,
+                title,
+                subtitle: None,
+                state: host_state(status),
+                activity: None,
+                badges: Vec::new(),
+                cwd: cwd.clone(),
+                last_change: num("last_at"),
+                steps: num("steps"),
+                tool_calls: num("tool_calls"),
+                denied: num("denied"),
+            })
+        })
+        .collect()
+}
+
+fn host_state(status: &str) -> RowState {
+    match status {
+        "DONE" => RowState::Done,
+        // UNKNOWN to „efekt mógł zajść” — wymaga decyzji użytkownika.
+        "UNKNOWN" => RowState::NeedsInput,
+        value if value.starts_with("FAILED") => RowState::Failed,
+        _ => RowState::Running,
+    }
+}
+
+/// Transkrypt hosta (`task_start`, `provider_decision`, `tool_*`, `task_end`)
+/// → eventy, które rozumie `handle_event`. Bez tego wznowiona sesja pokazuje
+/// pusty scrollback, choć stan i historia są na dysku.
+fn host_transcript_events(events: &[Value]) -> Vec<Value> {
+    use serde_json::json;
+    let mut out: Vec<Value> = Vec::new();
+    let mut decisions = 0u64;
+    let mut tools = 0u64;
+    let mut denied = 0u64;
+    let mut status: Option<String> = None;
+    let mut reason = String::new();
+    // Plan deterministyczny nie ma `provider_decision`: decyzją jest
+    // zaplanowane wywołanie. Wtedy każde `tool_call` dostaje syntetyczną
+    // myśl, żeby licznik „kroki” nie był zerem przy dwóch narzędziach.
+    let has_decisions = events
+        .iter()
+        .any(|event| event.get("kind").and_then(|v| v.as_str()) == Some("provider_decision"));
+    for event in events {
+        let kind = event.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        // Transkrypt hosta pisze pola płasko; starsze/testowe wpisy mają
+        // zagnieżdżone `data`. Obsługujemy oba kształty.
+        let data = match event.get("data") {
+            Some(value) if value.is_object() => value.clone(),
+            _ => {
+                let mut payload = event.clone();
+                if let Some(map) = payload.as_object_mut() {
+                    map.remove("kind");
+                    map.remove("at");
+                }
+                payload
+            }
+        };
+        let at = event.get("at").cloned().unwrap_or_else(|| json!(0));
+        match kind {
+            "task_start" => {
+                let text = data
+                    .get("task")
+                    .or_else(|| data.get("text"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                out.push(json!({"at": at, "kind": "task", "data": {"text": text}}));
+            }
+            "provider_decision" => {
+                decisions += 1;
+                let thought = data
+                    .get("thought")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !thought.trim().is_empty() {
+                    let step = data.get("step").cloned().unwrap_or(json!(decisions));
+                    out.push(json!({
+                        "at": at,
+                        "kind": "thought",
+                        "data": {"step": step, "thought": thought},
+                    }));
+                }
+            }
+            "tool_call" => {
+                tools += 1;
+                if !has_decisions {
+                    decisions += 1;
+                    let tool = data.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+                    out.push(json!({
+                        "at": at,
+                        "kind": "thought",
+                        "data": {
+                            "step": data.get("step").cloned().unwrap_or(json!(decisions)),
+                            "thought": format!("plan: {}", tool),
+                        },
+                    }));
+                }
+                out.push(json!({"at": at, "kind": kind, "data": data}));
+            }
+            "denied" => {
+                denied += 1;
+                out.push(json!({"at": at, "kind": kind, "data": data}));
+            }
+            "tool_result" | "tool_result_cached" | "tool_result_unknown" => {
+                out.push(json!({"at": at, "kind": kind, "data": data}));
+            }
+            "gate" | "store" | "store_error" | "error" => {
+                out.push(json!({"at": at, "kind": kind, "data": data}))
+            }
+            "task_end" => {
+                status = data
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                reason = data
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+            }
+            _ => {}
+        }
+    }
+    if let Some(status) = status {
+        out.push(json!({
+            "at": 0,
+            "kind": "summary",
+            "data": {
+                "status": status,
+                "steps": decisions,
+                "tool_calls": tools,
+                "denied": denied,
+                "drift": 0,
+                "reason": reason,
+            },
+        }));
+    }
+    out
 }
 
 // ── Ekran startowy: lista sesji (`views/dashboard`) ─────────────────────────
@@ -4216,10 +4480,12 @@ impl App {
         }
         buf.set_style(area, Style::default().bg(BG));
         if rows.is_empty() {
-            let text = if self.sessions.is_empty() {
-                "Brak sesji w .agent/sessions — `n` zaczyna nowa."
-            } else {
+            let text = if !self.sessions.is_empty() {
                 "Filtr nic nie zostawil — `/` przelacza."
+            } else if self.host {
+                "Brak sesji hosta (--list-sessions) — `n` zaczyna nowa."
+            } else {
+                "Brak sesji w .agent/sessions — `n` zaczyna nowa."
             };
             put_text(
                 buf,
@@ -7064,6 +7330,67 @@ mod tests {
             "transkrypt wraca do scrollbacku"
         );
         assert_eq!(app.status.as_deref(), Some("DONE"));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T8c: w trybie hosta lista czyta `--list-sessions --json` z atrapy,
+    /// a `Enter` odtwarza transkrypt hosta i ustawia `--session <id>`.
+    #[test]
+    fn host_mode_lists_host_sessions_and_resumes_from_transcript() {
+        let _guard = test_guard();
+        let ws = temp_ws("host-sessions");
+        let dir = ws.join(".agent").join("transcripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = [
+            serde_json::json!({"at": 10, "kind": "task_start", "data": {"task": "write a.txt :: alfa"}}),
+            serde_json::json!({"at": 11, "kind": "provider_decision", "data": {"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "alfa"}, "finish": false, "thought": "pisze alfa"}}),
+            serde_json::json!({"at": 12, "kind": "tool_call", "data": {"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "alfa"}}}),
+            serde_json::json!({"at": 13, "kind": "tool_result", "data": {"step": 1, "tool": "fs.write", "ok": true, "code": "", "bytes": 4, "output": "ok"}}),
+            serde_json::json!({"at": 14, "kind": "provider_decision", "data": {"step": 2, "tool": "", "args": {}, "finish": true, "thought": "gotowe"}}),
+            serde_json::json!({"at": 15, "kind": "task_end", "data": {"status": "DONE", "reason": "model zakonczyl zadanie"}}),
+        ]
+        .iter()
+        .map(|v| format!("{}\n", v))
+        .collect::<String>();
+        std::fs::write(dir.join("s-t8c-new.jsonl"), body).unwrap();
+
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("fake_host.py");
+        let mut opts = Options::new(ws.clone());
+        opts.host = true;
+        opts.start = Start::Sessions;
+        opts.host_cmd = Some(format!("python3 {}", fixture.display()));
+        let mut app = App::new(opts);
+        assert_eq!(
+            app.visible_sessions().len(),
+            2,
+            "lista z hosta, nie z .agent/sessions"
+        );
+        assert_eq!(app.visible_sessions()[0].id, "s-t8c-new");
+        assert_eq!(app.visible_sessions()[0].steps, 2, "kroki = decyzje");
+
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.view, View::Session, "Enter wchodzi w sesje hosta");
+        assert_eq!(app.host_resume.as_deref(), Some("s-t8c-new"));
+        assert!(app
+            .entries
+            .iter()
+            .any(|e| e.kind == Kind::Task && e.subject.contains("write a.txt")));
+        assert_eq!(app.status.as_deref(), Some("DONE"));
+        assert_eq!(app.steps, 2, "dwie decyzje, nie zero");
+        assert_eq!(app.tool_calls, 1, "jedno narzedzie");
+        let summary = app
+            .entries
+            .iter()
+            .find(|e| e.kind == Kind::Summary)
+            .expect("podsumowanie z transkryptu");
+        assert!(
+            summary.detail.contains("kroki 2") && summary.detail.contains("narzedzia 1"),
+            "kroki i narzedzia rozdzielnie: {:?}",
+            summary.detail
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 

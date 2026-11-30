@@ -52,24 +52,10 @@ impl HostClient {
         workspace: &Path,
         provider: &str,
         max_steps: usize,
+        resume: Option<&str>,
         host_cmd: Option<&str>,
     ) -> Result<HostClient, String> {
-        let mut argv = match host_cmd
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                std::env::var(HOST_ENV)
-                    .ok()
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty())
-            }) {
-            Some(cmd) => split_command(&cmd),
-            None => default_command(),
-        };
-        if argv.is_empty() {
-            return Err("host: pusta komenda (ARNDTAI_HOST_CMD / --host-cmd)".to_string());
-        }
+        let mut argv = resolve_argv(host_cmd)?;
         let workspace = absolute(workspace);
         argv.extend([
             "-w".to_string(),
@@ -81,6 +67,10 @@ impl HostClient {
             "--max-steps".to_string(),
             max_steps.to_string(),
         ]);
+        if let Some(session) = resume.map(str::trim).filter(|s| !s.is_empty()) {
+            argv.push("--session".to_string());
+            argv.push(session.to_string());
+        }
 
         let mut command = Command::new(&argv[0]);
         command
@@ -240,6 +230,83 @@ fn pump_stderr(stderr: ChildStderr, tail: Arc<Mutex<Vec<String>>>) {
     }
 }
 
+/// Komenda hosta z `--host-cmd` / `ARNDTAI_HOST_CMD` albo domyślna.
+/// Wspólna dla `spawn` i `list_sessions`, żeby lista czytała ten sam host.
+fn resolve_argv(host_cmd: Option<&str>) -> Result<Vec<String>, String> {
+    let argv = match host_cmd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var(HOST_ENV)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        }) {
+        Some(cmd) => split_command(&cmd),
+        None => default_command(),
+    };
+    if argv.is_empty() {
+        return Err("host: pusta komenda (ARNDTAI_HOST_CMD / --host-cmd)".to_string());
+    }
+    Ok(argv)
+}
+
+/// Sesje hosta bez uruchamiania pętli: `host/run.py -w <ws> --list-sessions --json`.
+///
+/// Wywołanie jest synchroniczne i tylko czyta `.agent/state.db` oraz
+/// transkrypty — host nie tworzy stanu. Błąd to czytelny komunikat, nie panic:
+/// TUI pokazuje pustą listę i wpis w scrollbacku.
+pub fn list_sessions(workspace: &Path, host_cmd: Option<&str>) -> Result<Vec<Value>, String> {
+    let mut argv = resolve_argv(host_cmd)?;
+    let workspace = absolute(workspace);
+    argv.extend([
+        "-w".to_string(),
+        workspace.to_string_lossy().to_string(),
+        "--list-sessions".to_string(),
+        "--json".to_string(),
+    ]);
+    let output = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            format!(
+                "nie mozna odczytac sesji hosta ({}) — sprawdz python3 albo ustaw {}: {}",
+                argv[0], HOST_ENV, error
+            )
+        })?;
+    if !output.status.success() {
+        let tail = String::from_utf8_lossy(&output.stderr);
+        let tail = tail.trim();
+        return Err(format!(
+            "host --list-sessions zakonczyl sie kodem {:?}{}",
+            output.status.code(),
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", tail)
+            }
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Vec<Value>>(text).map_err(|error| {
+        format!(
+            "host --list-sessions nie zwrocil listy JSON: {} (ogon: {})",
+            error,
+            clip(text, 120)
+        )
+    })
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
 fn default_command() -> Vec<String> {
     vec![
         "python3".to_string(),
@@ -305,7 +372,7 @@ mod tests {
         let workspace = temp_workspace("echo");
         let cmd = format!("python3 {}", fixture());
         let mut client =
-            HostClient::spawn(&workspace, "mock", 3, Some(&cmd)).expect("atrapa startuje");
+            HostClient::spawn(&workspace, "mock", 3, None, Some(&cmd)).expect("atrapa startuje");
         client.send_task("write a.txt :: alfa").unwrap();
         client.close_stdin();
 
@@ -375,11 +442,45 @@ mod tests {
     }
 
     #[test]
+    fn list_sessions_reads_host_json_without_starting_the_loop() {
+        let workspace = temp_workspace("sessions");
+        let cmd = format!("python3 {}", fixture());
+        let rows = list_sessions(&workspace, Some(&cmd)).expect("lista sesji");
+        assert_eq!(rows.len(), 2, "atrapa zwraca dwie sesje");
+        assert_eq!(rows[0]["id"], "s-t8c-new");
+        assert_eq!(rows[0]["steps"], 2, "kroki (decyzje) z hosta");
+        assert_eq!(rows[0]["tool_calls"], 2, "narzedzia rozdzielnie od krokow");
+        assert_eq!(rows[1]["status"], "FAILED");
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn spawn_with_resume_passes_the_session_id() {
+        let workspace = temp_workspace("resume");
+        let cmd = format!("python3 {}", fixture());
+        let client = HostClient::spawn(&workspace, "mock", 3, Some("s-abc"), Some(&cmd))
+            .expect("atrapa startuje");
+        assert!(
+            client.command_line().contains("--session s-abc"),
+            "wznowienie musi wskazac sesje: {}",
+            client.command_line()
+        );
+        drop(client);
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
     fn missing_command_is_a_readable_error_not_a_panic() {
         let workspace = temp_workspace("missing");
-        let error = HostClient::spawn(&workspace, "mock", 3, Some("/nonexistent/ardntai-host-t8b"))
-            .err()
-            .expect("brak programu musi byc bledem");
+        let error = HostClient::spawn(
+            &workspace,
+            "mock",
+            3,
+            None,
+            Some("/nonexistent/ardntai-host-t8b"),
+        )
+        .err()
+        .expect("brak programu musi byc bledem");
         assert!(
             error.contains("nie mozna uruchomic hosta"),
             "komunikat ma mowic co sie stalo: {}",

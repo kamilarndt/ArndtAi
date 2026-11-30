@@ -153,6 +153,40 @@ class Store:
             "session",
         )
 
+    def session_exists(self, session_id: str) -> bool:
+        """Czy sesja jest już w bazie (kontynuacja tej samej sesji)."""
+        try:
+            with self._conn(write=False) as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM sessions WHERE id=?", (session_id,)
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise StoreError("sqlite session: {}".format(exc)) from exc
+        return row is not None
+
+    def task_count(self, session_id: str) -> int:
+        """Liczba tur sesji — kolejny `tasks.id` nie może kolidować."""
+        try:
+            with self._conn(write=False) as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM tasks WHERE session_id=?", (session_id,)
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise StoreError("sqlite tasks: {}".format(exc)) from exc
+        return int(row[0]) if row else 0
+
+    def max_step_id(self, session_id: str) -> int:
+        """Najwyższy `step_id` w sesji; kontynuacja numeruje dalej."""
+        try:
+            with self._conn(write=False) as conn:
+                row = conn.execute(
+                    "SELECT MAX(step_id) FROM steps WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise StoreError("sqlite steps: {}".format(exc)) from exc
+        return int(row[0]) if row and row[0] is not None else 0
+
     def create_task(self, task_id: str, session_id: str, text: str, status: str) -> None:
         self._exec(
             "INSERT OR IGNORE INTO tasks(id, session_id, text, status, created_at)"

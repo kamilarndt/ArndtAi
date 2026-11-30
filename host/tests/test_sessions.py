@@ -1,0 +1,170 @@
+"""T8c: lista sesji hosta i wznowienie tej samej sesji (#14).
+
+Dwie rzeczy muszą być prawdą naraz: `--list-sessions` niczego nie tworzy,
+a `--session <id>` kontynuuje `id`, numer kroków i transkrypt — bez duplikatu
+wiersza `steps`.
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from util import WorkspaceCase, require_binary, run_host
+
+from ardntai_py import sessions as sessions_mod
+
+
+class ListSessionsTest(WorkspaceCase):
+    def test_empty_workspace_lists_nothing_and_creates_no_state(self) -> None:
+        result = run_host(["-w", str(self.ws), "--list-sessions", "--json"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+        self.assertFalse(
+            (self.ws / ".agent").exists(),
+            "--list-sessions nie moze tworzyc .agent/state.db",
+        )
+
+    def test_json_sessions_alias_has_the_fields_tui_reads(self) -> None:
+        result = run_host(["-w", str(self.ws), "--json-sessions"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = json.loads(result.stdout)
+        self.assertEqual(rows, [])
+
+    def test_unknown_session_exits_2_without_a_plan(self) -> None:
+        result = run_host(
+            ["-w", str(self.ws), "--session", "s-nie-ma", "read a.txt"]
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("nieznana sesja", result.stderr)
+        self.assertFalse((self.ws / ".agent").exists(), "brak stanu przy bledzie")
+
+    def test_resume_with_id_is_an_alias_for_session(self) -> None:
+        result = run_host(
+            ["-w", str(self.ws), "--resume", "s-nie-ma", "read a.txt"]
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("nieznana sesja", result.stderr)
+
+
+class ResumeSessionTest(WorkspaceCase):
+    def _steps(self, session: str) -> list[tuple]:
+        return [(r[1], r[2], r[3]) for r in self.steps(session)]
+
+    def test_two_tasks_keep_one_session_and_number_steps_up(self) -> None:
+        require_binary(self)
+        first = run_host(["-w", str(self.ws), "write a.txt :: alfa"])
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        session = (self.ws / ".agent" / "resume").read_text(encoding="utf-8").strip()
+        self.assertEqual(self._steps(session), [(1, "fs.write", "done")])
+
+        second = run_host(["-w", str(self.ws), "--session", session, "read a.txt"])
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("SESSION {}".format(session), second.stdout)
+
+        # Ten sam id, kroki dalej, zero duplikatow (klucz session_id, step_id).
+        self.assertEqual(
+            self._steps(session),
+            [(1, "fs.write", "done"), (2, "fs.read", "done")],
+        )
+        self.assertEqual(len(self.steps(session)), 2, "dwa kroki, nie cztery")
+
+        with self.db() as conn:
+            sessions = conn.execute("SELECT id FROM sessions").fetchall()
+            tasks = conn.execute(
+                "SELECT id, session_id FROM tasks WHERE session_id=? ORDER BY id",
+                (session,),
+            ).fetchall()
+        self.assertEqual([row[0] for row in sessions], [session], "jedna sesja")
+        self.assertEqual(
+            [row[0] for row in tasks],
+            [session, session + "-2"],
+            "kolejna tura ma wlasny tasks.id, ale ten sam session_id",
+        )
+
+        transcript = self.ws / ".agent" / "transcripts" / (session + ".jsonl")
+        events = sessions_mod.read_events(transcript)
+        starts = [e for e in events if e["kind"] == "task_start"]
+        self.assertEqual(len(starts), 2, "dwie tury w jednym transkrypcie")
+        self.assertTrue(starts[1]["data"]["resume"], "druga tura jawnie resumed")
+        self.assertEqual(starts[1]["data"]["step_base"], 1)
+
+        listed = run_host(["-w", str(self.ws), "--list-sessions", "--json"])
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        rows = json.loads(listed.stdout)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["id"], session)
+        self.assertEqual(row["status"], "DONE")
+        self.assertEqual(row["steps"], 2, "kroki = decyzje z obu tur")
+        self.assertEqual(row["tool_calls"], 2, "narzedzia osobno")
+        self.assertEqual(row["turns"], 2)
+        self.assertEqual(row["task"], "write a.txt :: alfa")
+        self.assertLessEqual(row["started_at"], row["last_at"])
+
+
+class HistoryTest(WorkspaceCase):
+    def test_history_rebuilds_provider_messages_from_transcript(self) -> None:
+        session = "s-historia"
+        directory = self.ws / ".agent" / "transcripts"
+        directory.mkdir(parents=True)
+        events = [
+            {"at": 1, "kind": "task_start", "data": {"task": "przeczytaj a.txt"}},
+            {
+                "at": 2,
+                "kind": "provider_decision",
+                "data": {
+                    "step": 1,
+                    "tool": "fs.read",
+                    "args": {"path": "a.txt"},
+                    "finish": False,
+                    "thought": "czytam plik",
+                },
+            },
+            {
+                "at": 3,
+                "kind": "tool_result",
+                "data": {
+                    "step": 1,
+                    "tool": "fs.read",
+                    "ok": True,
+                    "code": "",
+                    "bytes": 4,
+                    "output": {"content": "alfa"},
+                },
+            },
+            {
+                "at": 4,
+                "kind": "provider_decision",
+                "data": {
+                    "step": 2,
+                    "tool": "",
+                    "args": {},
+                    "finish": True,
+                    "thought": "w pliku jest alfa",
+                },
+            },
+            {"at": 5, "kind": "task_end", "data": {"status": "DONE"}},
+        ]
+        path = directory / (session + ".jsonl")
+        path.write_text(
+            "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
+        )
+
+        messages = sessions_mod.load_history(self.ws, session)
+        self.assertEqual(
+            [message["role"] for message in messages],
+            ["user", "assistant", "user", "assistant"],
+        )
+        self.assertEqual(messages[0]["content"], "przeczytaj a.txt")
+        self.assertEqual(messages[1]["content"], "czytam plik")
+        self.assertIn("alfa", messages[2]["content"])
+        self.assertTrue(messages[2]["content"].startswith("[OBSERVATION]"))
+        self.assertEqual(messages[3]["content"], "w pliku jest alfa")
+
+    def test_missing_transcript_is_empty_history_not_an_error(self) -> None:
+        self.assertEqual(sessions_mod.load_history(self.ws, "s-brak"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

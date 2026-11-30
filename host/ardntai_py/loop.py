@@ -32,6 +32,7 @@ from typing import Callable, Iterable
 
 from . import memory as memory_mod
 from . import provider as provider_mod
+from . import sessions as sessions_mod
 from . import store as store_mod
 from .mcp import ToolResult, validate_arguments
 
@@ -812,8 +813,15 @@ def _run_agent(
     recovered: list[StepOutcome],
     out: Callable[[str], None],
     events=None,
+    history: list[dict] | None = None,
+    step_base: int = 0,
 ) -> Outcome:
-    """Pętla decyzji: model → bramki → `tools/call` → observation → model."""
+    """Pętla decyzji: model → bramki → `tools/call` → observation → model.
+
+    `history` to messages poprzednich tur tej samej sesji (T8c) — model
+    dostaje rozmowę, zanim zobaczy nowe zadanie. `step_base` przesuwa
+    numerację kroków, żeby kontynuacja nie kolidowała z zapisanymi wierszami.
+    """
     secret = getattr(getattr(provider, "config", None), "api_key", None)
     try:
         memory_sections = memory_mod.context_sections(
@@ -841,10 +849,10 @@ def _run_agent(
         memory_sections=memory_sections,
         profile=profile,
     )
-    messages: list[dict] = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": task},
-    ]
+    messages: list[dict] = [{"role": "system", "content": system}]
+    if history:
+        messages.extend(history)
+    messages.append({"role": "user", "content": task})
     runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=secret, events=events)
     steps: list[StepOutcome] = []
     usage_total: dict = {}
@@ -852,7 +860,8 @@ def _run_agent(
     reason = "model zakonczyl zadanie"
     finished = False
 
-    for index in range(1, max_steps + 1):
+    for offset in range(1, max_steps + 1):
+        index = step_base + offset
         try:
             decision = provider.chat(messages, tools)
         except provider_mod.ProviderAuthError as exc:
@@ -1021,6 +1030,8 @@ def run_task(
     persona_budget: int = 600,
     out: Callable[[str], None] = print,
     events=None,
+    history: list[dict] | None = None,
+    continue_session: bool = False,
 ) -> Outcome:
     """Wykonuje zadanie. Wołający odpowiada za `client.shutdown()`.
 
@@ -1031,6 +1042,15 @@ def run_task(
     `provider` (obiekt z `.chat(messages, tools)`) włącza pętlę decyzji T10:
     plan jest wtedy ignorowany, a model wybiera kolejne narzędzia. `None` to
     dotychczasowy plan deterministyczny (mock).
+
+    `session_id` to `id` sesji. Dopiero `continue_session=True` (T8c, #14)
+    znaczy „ta sama sesja, kolejna tura”: `id` zostaje, numeracja kroków
+    startuje powyżej zapisanej, a zadanie dostaje kolejny `tasks.id`
+    (`<id>-2`, `<id>-3`, …). Bez tej flagi biblioteka zachowuje stare
+    znaczenie (numeracja od 1, replay kroków tej samej tury), więc testy
+    bramek i replayu działają bez zmian. `history` to messages odtworzone
+    z transkryptu (`sessions.load_history`); pusto = nowa tura z zachowanym
+    `id` i jawnym eventem `gate RESUME`.
     """
     workspace = Path(workspace).resolve()
     store = store or store_mod.Store.for_workspace(workspace)
@@ -1086,13 +1106,43 @@ def run_task(
         return outcome
 
     session = session_id or "s-" + secrets.token_hex(8)
-    task_id = session
+    # Kontynuacja: ten sam `id`, kolejny `tasks.id` i numer kroków powyżej
+    # zapisanych. Bez tego `steps` potraktowałby `step_id=1` jak replay
+    # pierwszego kroku poprzedniej tury (klucz `(session_id, step_id)`).
+    try:
+        continued = continue_session and (
+            store.session_exists(session)
+            or sessions_mod.session_exists(workspace, session)
+        )
+        turn = store.task_count(session) if continued else 0
+        step_base = (
+            max(store.max_step_id(session), sessions_mod.max_step(workspace, session))
+            if continued
+            else 0
+        )
+    except store_mod.StoreError as exc:
+        raise PlanError("stan sesji: {}".format(exc)) from exc
+    task_id = session if turn == 0 else "{}-{}".format(session, turn + 1)
     log = SessionLog(workspace, session)
     store.create_session(session, task)
     store.create_task(task_id, session, task, "running")
     _write_resume_pointer(workspace, session)
-    log.event("task_start", task=task)
+    log.event(
+        "task_start",
+        task=task,
+        resume=continued,
+        step_base=step_base,
+        turn=turn + 1,
+    )
     _emit("gate", stage="RECEIVED", detail=session)
+    if continued:
+        _emit(
+            "gate",
+            stage="RESUME",
+            detail="{} history={} base={}".format(
+                session, len(history or []), step_base
+            ),
+        )
 
     tools = client.list_tools()
     out("SESSION {}".format(session))
@@ -1132,6 +1182,8 @@ def run_task(
             recovered=recovered,
             out=out,
             events=events,
+            history=history,
+            step_base=step_base,
         )
         _emit("gate", stage="STOP_CHECK", detail=outcome.status)
         return outcome
@@ -1145,13 +1197,14 @@ def run_task(
     reason = "wszystkie kroki zakonczone"
     runner = StepRunner(client, store, session, task_id, log, out, profile, tools, events=events)
 
-    for index, action in enumerate(plan, start=1):
-        if index > max_steps:
+    for offset, action in enumerate(plan, start=1):
+        if offset > max_steps:
             status = FAILED_BUDGET
             reason = "budzet krokow {} wyczerpany".format(max_steps)
-            out("GATE BUDGET przekroczony: {} > {}".format(index, max_steps))
+            out("GATE BUDGET przekroczony: {} > {}".format(offset, max_steps))
             break
 
+        index = step_base + offset
         _emit("thought", step=index, thought="plan: {}".format(action.tool))
         attempt = runner.attempt(index, action.tool, action.args)
         if attempt.outcome is not None:

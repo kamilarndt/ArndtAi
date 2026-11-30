@@ -156,11 +156,31 @@ a bramki zostają wyłącznie po stronie hosta (TUI ich nie duplikuje).
 - `tool_result_unknown` (v3) rysuje się jak błąd z powodem
   (`crash_before_result` / `effect_may_have_happened`), bez powtórki kroku.
 
+### Sesje hosta i wznowienie (T8c)
+
+- Przy starcie TUI w trybie `--host` woła `host/run.py -w <ws>
+  --list-sessions --json` (ta sama komenda co `--host-cmd`). Lista pokazuje
+  sesje hosta z `.agent/state.db` i `.agent/transcripts`, od najnowszej;
+  po każdym `summary` jest odświeżana, bez restartu TUI.
+- Druga linia wiersza ma rozdzielone liczniki: `kroki N` to decyzje modelu
+  (także `finish`), `narzedzia M` to wywołania narzędzi. Dzięki temu rozmowa
+  bez narzędzi nie kończy się mylącym `DONE · kroki 0`; stopka hosta ma ten
+  sam podział (`kroki N · narzedzia M`).
+- `Enter` na wierszu wznawia sesję: TUI zamyka stary proces hosta, odtwarza
+  historię z `.agent/transcripts/<id>.jsonl` (`task_start`,
+  `provider_decision`, `tool_*`, `task_end`) do scrollbacku i następny spawn
+  dostaje `--session <id>`. Kolejne zadania w tym oknie kontynuują ten sam
+  `id` i numer kroków (`<id>-2`, `<id>-3`, … w `tasks`).
+- `n` (nowa sesja) zamyka proces przywiązany do starej sesji, więc pierwsze
+  zadanie zaczyna nowy `id`.
+
 Ograniczenia trybu hosta:
 
-- lista sesji i `/resume` czytają `.agent/sessions/*.jsonl` rdzenia; host pisze
-  transkrypty do `.agent/transcripts/`, więc nie ma ich na liście (otwarte
-  w #10),
+- historia odtwarzana jest jako tekst: `provider_decision` daje assistantowi
+  `thought`, a `tool_result` wraca jako `[OBSERVATION]` w wiadomości `user`.
+  Transkrypt nie zapisuje `tool_call_id` ani treści finalnej odpowiedzi, więc
+  provider dostaje wierny, ale tekstowy przebieg rozmowy (bez natywnych
+  `tool_calls` z historii),
 - `/model`, `/settings` (tryb zgód), `/skills` i `/skill` dotyczą rdzenia;
   host bierze profil/personę z własnej konfiguracji (`--profile`, `--persona`),
 - bramka zgód `ask` nie jest podłączona do hosta — host ma własne bramki,

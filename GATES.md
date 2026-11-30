@@ -740,3 +740,45 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `ARNDTAI_HOST_CMD` jest dzielona po spacjach (bez shella i cudzyslowow);
   sciezka ze spacja wymaga wrappera. Sesje hosta na liscie i `/resume`
   to osobny ticket; `--json-events` i format eventow nietkniete.
+
+- [x] G52: sesje hosta i wznowienie w trybie TUI (T8c, #14)
+  CHECK: make verify-full
+  EXPECT: 312 testow unit + 43 integration (0 failed), host 190 (skip 1;
+          8 nowych: 7 w `host/tests/test_sessions.py` i 1 w `test_provider.py`), `make verify` 5/5,
+          `cargo run -- demo` 47/47; `--list-sessions --json` na pustym
+          workspace zwraca `[]` i NIE tworzy `.agent`; dwie tury tej samej
+          sesji daja `steps` (1,2) bez duplikatu i `tasks` `<id>`/`<id>-2`;
+          nieznane `--session` to exit 2 bez stanu; TUI `--host` czyta liste
+          z `--list-sessions --json`, `Enter` ustawia `--session <id>`,
+          odtwarza transkrypt i pokazuje `kroki N · narzedzia M`.
+  CWD: .
+  EVIDENCE: 2026-11-30 — `host/ardntai_py/sessions.py` (nowy): lista sesji
+  z `state.db` otwartej `mode=ro` + `.agent/transcripts`; pola `id`, `task`,
+  `started_at`, `status`, `steps` (decyzje: `provider_decision`, w planie
+  `tool_call`), `tool_calls`, `denied`, `turns`, `last_at`; sort od
+  najnowszej; `load_history` sklada `task_start`/`provider_decision`/
+  `tool_result` do messages providera, a `max_step`/`session_exists` nie
+  tworza stanu. `host/ardntai_py/cli.py`: `--list-sessions`, `--json` i
+  `--json-sessions` (ta sama lista), `--session <id>` plus normalizacja
+  `--resume <id>` (samo `--resume` zostaje recovery), walidacja nieznanego
+  `id` = exit 2, `gate RESUME` i `task_start.resume` jawne w strumieniu.
+  `host/ardntai_py/loop.py`: `continue_session=True` utrzymuje `id`, liczy
+  `step_base` z `steps` i transkryptu (bez kolizji klucza), nadaje kolejny
+  `tasks.id` (`<id>-2`, …) i wstrzykuje `history` przed nowym zadaniem;
+  bez flagi stare znaczenie `session_id` (replay w tej samej turze) nietkniete.
+  `host/ardntai_py/store.py`: `session_exists`, `task_count`, `max_step_id`
+  (read-only). `app/src/host_client.rs`: `list_sessions()` uruchamia ten sam
+  host (`--list-sessions --json`) i parsuje liste, `spawn(..., resume, ...)`
+  doklada `--session <id>`; testy: lista z atrapy i argv resume.
+  `app/src/tui.rs`: `host_resume`/`host_decisions`, lista hosta na starcie
+  i po `summary`, `Enter` odtwarza `.agent/transcripts/<id>.jsonl` przez
+  `host_transcript_events` (plaskie wpisy hosta i zagniezdzone `data`),
+  `gate RECEIVED` ustawia `id` dla kolejnego spawnu, `n` zamyka stary host;
+  etykieta `kroki` = decyzje, `narzedzia` osobno w wierszu, stopce i summary.
+  Test TUI z atrapa `tests/fixtures/fake_host.py` (dwie sesje, wybor,
+  historia, liczniki). Ograniczenie: historia jest tekstowa (brak
+  `tool_call_id` i pelnej tresci finalnej odpowiedzi w transkrypcie), wiec
+  provider dostaje `thought` + `[OBSERVATION]`, nie natywne `tool_calls`
+  z przeszlosci. Zero nowych zaleznosci (host stdlib, TUI bez nowych crate).
+  `make verify-full` zielone; stary tryb TUI (bez `--host`) bez zmian.
+  sha256: sessions.py `40f4b930cc7d31f0dc130bfc87f8b90eb77874c7215088d858322824860b5860`, test_sessions.py `93e93b65d68b6c2855d5c8e83235826139e2ddbc249d2767b9da25487b179f7f`, tui.rs `4c1824bea549b0b3b047396047f18318960cb54fe6018a6e7afbfb5bd8f98def`.

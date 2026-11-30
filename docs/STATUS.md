@@ -67,12 +67,33 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
   nie bramka).
   Lista sesji i `/resume` nadal czytają `.agent/sessions` rdzenia — host pisze
   transkrypty do `.agent/transcripts`, więc to zostaje otwarte w #10.
+- **T8c — sesje i wznowienie w trybie hosta (2026-11-30, #14):** host CLI ma
+  `--list-sessions [--json]` (alias `--json-sessions`) — czyta
+  `.agent/state.db` w trybie `mode=ro` i `.agent/transcripts`, zwraca `id`,
+  `task`, `started_at`, `status`, `steps` (decyzje), `tool_calls`, `turns`,
+  `last_at`, sortuje od najnowszej i **nie tworzy** `.agent`. `--session <id>`
+  (oraz `--resume <id>`) kontynuuje tę samą sesję: `id` zostaje, kolejne tury
+  dostają `tasks.id` `<id>-2`, `<id>-3`, a numer kroków startuje powyżej
+  zapisanego (`step_base`), więc `steps` nie łapie kolizji `(session_id,
+  step_id)`; nieznane `id` to exit 2 bez efektu. Historia wraca z transkryptu
+  (`task_start`/`provider_decision`/`tool_*`) do messages providera, a wejście
+  w sesję jest jawne w `gate RESUME` i `task_start.resume`. TUI `--host`
+  pokazuje listę sesji hosta (spawn `--list-sessions --json` na starcie,
+  odświeżenie po każdym `summary`), `Enter` odtwarza transkrypt i restartuje
+  hosta z `--session <id>`, a `n` zamyka proces starej sesji. Liczniki są
+  rozdzielone: `kroki N` = decyzje (`host_decisions`), `narzedzia M` =
+  wywołania — koniec mylącego `DONE · kroki 0` przy rozmowie. Testy: **312
+  unit + 43 integration** (3 nowe: 2 `host_client` z listą/resume i 1 TUI
+  host-list), host **190** (8 nowych: 7 w `host/tests/test_sessions.py` i 1 w `test_provider.py`; reszta
+  bez regresji). Ograniczenie: historia jest tekstowa — transkrypt nie ma
+  `tool_call_id` ani pełnej treści finalnej odpowiedzi, więc assistant dostaje
+  `thought`, a wynik narzędzia wraca jako `[OBSERVATION]` w `user`.
 
 ## Co działa (z dowodem)
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **309 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **312 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 6: `fs.read`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
@@ -87,7 +108,7 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
 | kontrakty | `mcp.md` v0.3 i `CONTRACT_VERSION = "0.3"` (T3), `events.md` v2 (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G50 z hashami |
+| bramki | `GATES.md` G1–G52 z hashami |
 
 ## Co pozostaje (M1)
 
@@ -98,9 +119,9 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
    `POST /api/run`, `POST /api/stop`) są w środku.
 2. ~~Perimetr MCP po SIGKILL~~ — sprawdzone 19 listopada: perimetr oddaje wynik
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
-3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10 i T8b zamknięte;
-   w #10 zostaje lista sesji/`/resume` dla transkryptów hosta. Parytet: G34,
-   G39, G41–G50. Host: 182 testy.
+3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
+   lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
+   G39, G41–G52. Host: 190 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

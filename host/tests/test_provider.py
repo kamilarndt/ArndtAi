@@ -504,7 +504,7 @@ def finish_decision(text="gotowe"):
 class AgentLoopTest(WorkspaceCase):
     def run_agent(
         self, provider, *, task="zapisz a.txt", max_steps=3, profile=None, card=None,
-        session_id=None,
+        session_id=None, history=None,
     ):
         client = FakeClient()
         lines = []
@@ -517,6 +517,7 @@ class AgentLoopTest(WorkspaceCase):
             profile=profile,
             card=card,
             session_id=session_id,
+            history=history,
             out=lines.append,
         )
         return outcome, client, lines
@@ -543,6 +544,23 @@ class AgentLoopTest(WorkspaceCase):
         self.assertEqual(messages[-1]["role"], "tool")
         self.assertEqual(messages[-1]["tool_call_id"], "call-1")
         self.assertIn('"ok": true', messages[-1]["content"])
+
+    def test_resume_injects_history_before_the_new_task(self):
+        # T8c: wznowiona sesja widzi poprzednie tury, zanim dostanie nowe
+        # zadanie; system prompt zostaje na początku.
+        history = [
+            {"role": "user", "content": "wczesniejsze zadanie"},
+            {"role": "assistant", "content": "wczesniejsza odpowiedz"},
+        ]
+        provider = StubProvider([finish_decision()])
+        outcome, _client, _lines = self.run_agent(
+            provider, task="nowe zadanie", history=history
+        )
+        self.assertEqual(outcome.status, loop_mod.DONE)
+        messages = provider.calls[0][0]
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[1:3], history)
+        self.assertEqual(messages[3], {"role": "user", "content": "nowe zadanie"})
 
     def test_budget_stops_before_extra_effect(self):
         decisions = [write_decision() for _ in range(4)]

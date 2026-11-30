@@ -34,6 +34,8 @@ ardntai "notatka: dodaj linie" --provider openai
 ardntai tui                                    # tryb terminalowy
 ardntai tui --host --provider mock             # TUI jako klient hosta Pythona
 ardntai --resume "dopisz druga linie"           # wznowienie po przerwaniu
+python3 host/run.py -w /tmp/ws --list-sessions --json   # sesje hosta (tylko odczyt)
+python3 host/run.py -w /tmp/ws --session <id> "read a.txt"  # kolejna tura tej sesji
 ```
 
 Podgląd sesji w przeglądarce (tylko odczyt):
@@ -117,7 +119,9 @@ Komendy pomocnicze: `mcp` (serwer MCP na stdin/stdout), `skills`, `status`,
 | `ardntai run "<zadanie>"` | jedno zadanie: pętla, bramki, perimetr MCP |
 | `ardntai run --resume "<dopisek>"` | wznowienie ostatniej sesji (at-most-once) |
 | `ardntai tui` | terminalowy interfejs (historia, `/model`, `/skills`, `/export`) |
-| `ardntai tui --host` | to samo UI, ale eventy i zadania idą do hosta Pythona (`--provider` domyślnie `openai`) |
+| `ardntai tui --host` | to samo UI, ale eventy i zadania idą do hosta Pythona (`--provider` domyślnie `openai`); lista sesji czyta `--list-sessions`, `Enter` wznawia `--session <id>` i odtwarza historię z `.agent/transcripts` |
+| `python3 host/run.py --list-sessions [--json]` | sesje hosta: `id`, zadanie, status, kroki (decyzje) i narzędzia; zero zapisu |
+| `python3 host/run.py --session <id> "<zadanie>"` | kontynuacja tej samej sesji: ten sam `id`, kolejna tura, kroki dalej; historia z transkryptu |
 | `ardntai demo` | 47 sprawdzeń na realnych artefaktach |
 | `ardntai status` | stan workspace: sesje, pamięć, outbox, model |
 | `ardntai skills` | osobowość, skille i poziom pamięci |

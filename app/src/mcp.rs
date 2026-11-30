@@ -1,4 +1,4 @@
-//! Perimeter MCP po stdio (JSON-RPC 2.0). Kontrakt: docs/contracts/mcp.md v0.3.
+//! Perimeter MCP po stdio (JSON-RPC 2.0). Kontrakt: docs/contracts/mcp.md v0.4.
 //!
 //! Serwer: `ardntai mcp --workspace FOLDER` — życie: initialize (handshake
 //! wersji kontraktu) -> tools/list -> tools/call -> shutdown.
@@ -424,7 +424,7 @@ fn parse_tool_specs(result: &Value) -> Result<Vec<ToolSpec>, McpError> {
 
 /// Negocjacja kontraktu MCP: ten sam major i minor serwera nie nowszy niz
 /// klienta. Serwer `0.1` wspolpracuje z klientem `0.2` (klient zna wszystkie
-/// narzedzia starszej wersji), ale `1.0` albo `0.3` to inny kontrakt.
+/// narzedzia starszej wersji), ale `1.0` albo `0.4` to inny kontrakt.
 fn contract_compatible(server: &str, client: &str) -> bool {
     match (parse_version(server), parse_version(client)) {
         (Some((server_major, server_minor)), Some((client_major, client_minor))) => {
@@ -1147,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn initialize_reports_contract_version_0_3() {
+    fn initialize_reports_contract_version_0_4() {
         let (result, error, _) = handle(
             "initialize",
             &json!({ "protocolVersion": PROTOCOL_VERSION }),
@@ -1157,8 +1157,8 @@ mod tests {
         assert!(error.is_none(), "initialize nie moze zwracac bledu");
         assert_eq!(
             result["contractVersion"],
-            json!("0.3"),
-            "kontrakt dokumentu to 0.3; kod musi mowic to samo"
+            json!("0.4"),
+            "kontrakt dokumentu to 0.4; kod musi mowic to samo"
         );
     }
 
@@ -1322,6 +1322,10 @@ mod tests {
         assert!(
             contract_compatible("0.2", "0.3"),
             "klient 0.3 akceptuje perimetr 0.2 (UNKNOWN/SKIPPED tylko jako nowszy kod)"
+        );
+        assert!(
+            contract_compatible("0.3", "0.4"),
+            "klient 0.4 akceptuje perimetr 0.3 (nowe narzedzie tylko po stronie klienta)"
         );
         assert!(
             !contract_compatible("1.0", "0.2"),

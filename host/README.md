@@ -12,7 +12,7 @@ Wyjście (skrót):
 
 ```
 SESSION s-4b89f35632fe1f81
-GATE allowlist: 6 narzedzi z tools/list
+GATE allowlist: 7 narzedzi z tools/list
 STEP 1 fs.write proposed
 GATE EXECUTING fs.write
 STEP 1 fs.write ok=True bytes=4 effect=idempotent
@@ -185,7 +185,7 @@ zły poziom pamięci, nieznane pole albo zepsuty JSON to czytelny
 `--profile <nazwa>` szuka `profiles/<nazwa>.json` w workspace, potem
 przykładów z repo (`profiles/`); `--profile-file` bierze jawną ścieżkę.
 
-Przykłady w `profiles/`: `research` (`fs.read`, `skill.load`), `writer`
+Przykłady w `profiles/`: `research` (`fs.read`, `fs.list`, `skill.load`), `writer`
 (`fs.read`, `fs.write`, `fs.append`), `ops` (`notify.send`, `fs.read`,
 `memory.ingest`). Profil nie zastępuje allowlisty: obie bramki muszą przejść.
 Nazwa profilu to jeden segment (`^[A-Za-z0-9_.-]+$`, bez `/` i `..`), a ścieżka

@@ -44,6 +44,7 @@ MAX_STEPS_DEFAULT = 8
 #: raz). Nieznana nazwa to bezpieczne `irreversible`.
 EFFECT_CLASS = {
     "fs.read": "read",
+    "fs.list": "read",
     "skill.load": "read",
     "fs.write": "idempotent",
     "memory.ingest": "idempotent",

@@ -740,3 +740,29 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `ARNDTAI_HOST_CMD` jest dzielona po spacjach (bez shella i cudzyslowow);
   sciezka ze spacja wymaga wrappera. Sesje hosta na liscie i `/resume`
   to osobny ticket; `--json-events` i format eventow nietkniete.
+
+- [x] G51: agent widzi katalog — `fs.list` (T11, #15)
+  CHECK: cd app && cargo test && cargo run -- demo && cd ../host && python3 -m unittest discover -s tests
+  EXPECT: 317 testow unit + 43 integration (0 failed; +8 unit `tools::tests`
+          list_*: korzen, podkatalog, `..`/absolutna/symlink poza → DENIED,
+          `.agent` → DENIED i ukryty na liscie, limit 1000 + `truncated`,
+          pusty katalog, brak katalogu → IO_ERROR, read-only/brak dryfu);
+          demo 47/47; host 183 (skip 1; +1 test: profil `research` wola
+          `fs.list`); `initialize` zwraca `contractVersion` 0.4, a klient
+          0.4 akceptuje perimetr 0.3.
+  CWD: .
+  EVIDENCE: 2026-11-30 — `app/src/tools.rs`: `NAMES` ma 7 nazw,
+  `effect_class("fs.list") = Read`, `is_mutating = false`,
+  `resolve_dir` (brak `..`, brak sciezki absolutnej, canonicalize +
+  `starts_with(root)`, symlink poza workspace → DENIED, `.agent` →
+  DENIED takze po symlinku), wpisy `{name,type,size}` sortowane po nazwie,
+  `MAX_LIST_ENTRIES = 1000` z `truncated`. Kontrakt `docs/contracts/mcp.md`
+  v0.4 + `CONTRACT_VERSION = "0.4"`; host `EFFECT_CLASS`/`KNOWN_TOOLS`
+  maja `fs.list` (parity test parsuje `tools.rs`), `profiles/research.json`
+  listuje. `make verify-full` zielone, zero nowych zaleznosci.
+  sha256: tools.rs=7eac700a6cf1d4808da7a9648b684ee7fa19bf5b18a14b1aa23a6b0ac294ebe7,
+  loop.py=1c584bc59c93a3aa501653ec0a26f750a5495aa6339094c875cc4a1a57b2a009,
+  profiles.py=bd4c9dba3df5abd2d21e8d2d5c9561c653e70487ecf1d1134579c7e47344f058.
+  NOTE: `fs.list` czyta tylko metadane (`lstat`); symlink jest raportowany
+  jako `symlink` bez podazania za celem, a alias do `.agent` jest pomijany
+  na liscie.

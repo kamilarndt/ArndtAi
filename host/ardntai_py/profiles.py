@@ -35,6 +35,7 @@ from pathlib import Path
 #: cichym `DENIED` dopiero w trakcie zadania.
 KNOWN_TOOLS = (
     "fs.read",
+    "fs.list",
     "fs.write",
     "fs.append",
     "notify.send",

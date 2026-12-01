@@ -97,7 +97,7 @@ class FakeClient:
         pass
 
 
-def _run(ws: Path, plan, *, profile=None, client=None, events=None):
+def _run(ws: Path, plan, *, profile=None, client=None, events=None, session_id=None):
     stream = events if events is not None else EventStream(None)
     outcome = loop_mod.run_task(
         "zadanie T12",
@@ -105,6 +105,7 @@ def _run(ws: Path, plan, *, profile=None, client=None, events=None):
         client=client or FakeClient(ws),
         plan=plan,
         profile=profile,
+        session_id=session_id,
         out=lambda _line: None,
         events=stream,
     )
@@ -176,6 +177,18 @@ class TranscriptKindOrderTest(unittest.TestCase):
         stream = [json.loads(line) for line in lines]
         self.assertEqual(stream[0]["kind"], "store")
         self.assertEqual([e["kind"] for e in stream].count("tool_call"), 1)
+
+    def test_explicit_session_has_task_start_then_exactly_one_store(self) -> None:
+        outcome, entries = _run(
+            self.ws,
+            [loop_mod.Action("fs.write", {"path": "a.txt", "content": "alfa"})],
+            session_id="s-explicit",
+        )
+        self.assertEqual(outcome.session_id, "s-explicit")
+        kinds = [entry["kind"] for entry in entries]
+        self.assertEqual(kinds[0], "task_start")
+        self.assertEqual(kinds[1], "store", "drugi wpis to jedyny store")
+        self.assertEqual(kinds.count("store"), 1, "store dokladnie raz")
 
     def test_second_task_does_not_write_to_the_first_transcript(self) -> None:
         stream = EventStream(None)  # bez --json-events: transkrypt i tak dziala

@@ -83,12 +83,13 @@ Transkrypt jest eksportem: źródłem prawdy pozostaje SQLite `.agent/state.db`.
 
 Dwa jawne wyjątki od „każdy event trafia do pliku”:
 
-1. **Nowe zadanie bez znanej sesji.** `recover_interrupted` biegnie przed
-   utworzeniem sesji nowego zadania. Gdy sesja jest już znana (jawne
-   `session_id` albo pointer `--resume` z istniejącym transkryptem), sink jest
-   wiązany **przed** recovery i `store_error` z odzyskiwania trafia do pliku.
-   Gdy sesji nie ma, ten `store_error` zostaje wyłącznie w strumieniu — nie ma
-   pliku, do którego mógłby należeć.
+1. **Nowe zadanie / recovery bez transkryptu sesji.** `recover_interrupted`
+   biegnie przed utworzeniem sesji nowego zadania. Sink jest wiązany **przed**
+   recovery tylko dla `--resume` z istniejącym transkryptem. Nowe zadanie
+   (także jawne `session_id`) wiąże transkrypt dopiero po `task_start`, więc
+   plik zaczyna się od `task_start`, ma dokładnie jeden `store` i dopiero
+   potem bramki; `store_error` z recovery dla nowego zadania zostaje tylko
+   w strumieniu (nie ma jeszcze pliku, do którego miałby należeć).
 2. **`--resume` bez transkryptu.** Raport `--resume` dopisuje `task_end`
    (status i powód) do transkryptu wskazanej sesji tylko wtedy, gdy plik już
    istnieje. Brak pliku nie jest błędem: `--resume` nie tworzy nowego

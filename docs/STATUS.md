@@ -87,11 +87,12 @@ zostaje podłączenie listy sesji hosta.
   `denied`, `tool_result_unknown`, `store_error`, `error`, `task_end`.
   Każdy wpis przechodzi tę samą redakcję co strumień (klucz nie trafia do
   pliku), a `error` przy 401 jest dokładnie jeden i poprzedza `task_end`
-  (`error` → `STOP_CHECK` → `task_end`). Recovery wiąże transkrypt przed
-  odzyskiwaniem, gdy sesja jest znana (jawne `session_id` albo pointer
-  `--resume` z istniejącym plikiem), a `--resume` dopisuje `task_end` tylko do
-  istniejącego transkryptu — dwa jawne wyjątki opisuje `events.md`.
-  Testy hosta: **193** (skip 1; 10 nowych w `test_transcript.py`), G53.
+  (`error` → `STOP_CHECK` → `task_end`). `--resume` wiąże transkrypt przed
+  odzyskiwaniem, gdy plik istnieje; nowe zadanie (także jawne `session_id`)
+  zaczyna plik od `task_start` i dokładnie jednego `store`, a `--resume`
+  dopisuje `task_end` tylko do istniejącego transkryptu — wyjątki opisuje
+  `events.md`. Testy hosta: **194** (skip 1; 11 nowych w
+  `test_transcript.py`), G53.
 
 ## Co działa (z dowodem)
 

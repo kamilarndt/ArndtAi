@@ -1063,19 +1063,17 @@ def run_task(
     if events is not None:
         events.unbind_transcript()
 
-    # Recovery biegnie przed utworzeniem nowej sesji, więc wiążemy sink już
-    # teraz — o ile sesja jest znana: jawne `session_id` albo pointer
-    # `--resume` z istniejącym transkryptem. Bez znanej sesji `store_error`
-    # z recovery zostaje tylko w strumieniu (jawny wyjątek w events.md/G53).
+    # Recovery biegnie przed utworzeniem nowej sesji. Sink wiążemy tylko dla
+    # `--resume` z istniejącym transkryptem — tam `store` nie jest pisany
+    # drugi raz. Nowe zadanie (także jawne `session_id`) wiąże transkrypt
+    # dopiero po `task_start`, więc plik zaczyna się od `task_start` i ma
+    # dokładnie jeden `store`; `store_error` z recovery idzie wtedy tylko do
+    # strumienia (jawny wyjątek w events.md/G53).
     pointer = _read_resume_pointer(workspace) if resume else None
     recovery_log = None
     if resume and pointer is not None:
         recovery_log = _existing_log(
             workspace, pointer, secret=getattr(events, "secret", None)
-        )
-    elif session_id is not None:
-        recovery_log = SessionLog(
-            workspace, session_id, secret=getattr(events, "secret", None)
         )
     if events is not None and recovery_log is not None:
         events.bind_transcript(recovery_log.event)

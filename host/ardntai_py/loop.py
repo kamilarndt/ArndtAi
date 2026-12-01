@@ -760,8 +760,9 @@ def build_system_prompt(
 ) -> str:
     """Persona + pamięć + profil/skille + lista narzędzi z `tools/list`."""
     parts = [
-        "Jestes ArndtAi — agent wykonawczy. Jedno narzedzie na krok; "
-        "gdy zadanie jest wykonane, odpowiedz bez tool_calls (finish). "
+        "Jestes ArndtAi — agent wykonawczy. Mozesz zwrocic do 8 tool_calls "
+        "w jednej odpowiedzi; host wykona je po kolei. Gdy zadanie jest "
+        "wykonane, odpowiedz bez tool_calls (finish). "
         "Nie wymyslaj narzedzi ani pol spoza schematu."
     ]
     if card is not None:
@@ -860,8 +861,9 @@ def _run_agent(
     reason = "model zakonczyl zadanie"
     finished = False
 
-    for offset in range(1, max_steps + 1):
-        index = step_base + offset
+    offset = 0
+    while offset < max_steps:
+        index = step_base + offset + 1
         try:
             decision = provider.chat(messages, tools)
         except provider_mod.ProviderAuthError as exc:
@@ -896,14 +898,25 @@ def _run_agent(
         for key, value in usage.items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 usage_total[key] = usage_total.get(key, 0) + value
+        # T14: decyzja niesie listę wywołań; `tool`/`args` to pierwsze z nich
+        # (fallback JSON i decyzje budowane ręcznie mają tylko tę parę).
+        calls = list(decision.tool_calls or ())
+        if not calls and decision.tool is not None:
+            calls = [
+                provider_mod.ToolCall(
+                    decision.tool, decision.args, decision.tool_call_id
+                )
+            ]
+        first = calls[0] if calls else None
         log.event(
             "provider_decision",
             step=index,
-            tool=provider_mod.redact(str(decision.tool or ""), secret),
-            args=provider_mod.redact_obj(decision.args, secret),
+            tool=provider_mod.redact(str(first.name if first else ""), secret),
+            args=provider_mod.redact_obj(first.args if first else {}, secret),
             finish=decision.finish,
             thought=provider_mod.redact(decision.thought, secret),
             usage=usage,
+            calls=len(calls),
         )
         if events is not None:
             events.emit(
@@ -925,64 +938,102 @@ def _run_agent(
             out("PROVIDER finish step={} usage={}".format(index, json.dumps(usage)))
             break
 
-        out(
-            "PROVIDER step={} tool={} args={}".format(
-                index,
-                provider_mod.redact(str(decision.tool or ""), secret),
-                provider_mod.redact(
-                    json.dumps(decision.args, ensure_ascii=False), secret
-                ),
+        if not calls:
+            status, reason = FAILED, "provider zwrocil decyzje bez tool_calls"
+            out("FAILED provider: {}".format(reason))
+            break
+
+        # Limit paczki: błąd przed pierwszym efektem tej decyzji. Sprawdzamy
+        # też tutaj, żeby kontrakt nie zależał od adaptera providera.
+        if len(calls) > provider_mod.MAX_TOOL_CALLS:
+            message = "provider zwrocil {} tool_calls; limit to {} na decyzje".format(
+                len(calls), provider_mod.MAX_TOOL_CALLS
             )
-        )
+            log.event("provider_error", step=index, code="FAILED", message=message)
+            if events is not None:
+                events.emit("error", code="FAILED", message=message)
+            status, reason = FAILED, "provider: " + message
+            out("FAILED provider: {}".format(message))
+            break
+
+        # Budżet obejmuje kroki, nie decyzje: paczka, która nie mieści się
+        # w limicie, nie wykonuje się częściowo.
+        if offset + len(calls) > max_steps:
+            status = FAILED_BUDGET
+            reason = "budzet krokow {} nie miesci {} tool_calls".format(
+                max_steps, len(calls)
+            )
+            out("GATE BUDGET przekroczony: {} > {}".format(offset + len(calls), max_steps))
+            break
 
         # Historia dla providera: assistant z tool_calls + observation jako
         # `tool` (natywne tool_calls) albo `user` (fallback JSON w treści).
-        native_call = decision.tool_call_id is not None
-        if native_call:
-            call_id = decision.tool_call_id
+        # Jedna decyzja = jedna wiadomość assistant, potem N wiadomości `tool`
+        # w kolejności wykonania (T14).
+        native = all(call.call_id is not None for call in calls)
+        if native:
             messages.append(
                 {
                     "role": "assistant",
                     "content": decision.thought or "",
                     "tool_calls": [
                         {
-                            "id": call_id,
+                            "id": call.call_id,
                             "type": "function",
                             "function": {
-                                "name": decision.tool,
-                                "arguments": json.dumps(decision.args, ensure_ascii=False),
+                                "name": call.name,
+                                "arguments": json.dumps(call.args, ensure_ascii=False),
                             },
                         }
+                        for call in calls
                     ],
                 }
             )
         else:
-            call_id = None
             messages.append(
                 {"role": "assistant", "content": decision.content or decision.thought or ""}
             )
 
-        attempt = runner.attempt(index, decision.tool, decision.args)
-        if attempt.outcome is not None:
-            steps.append(attempt.outcome)
-        observation = _observation_text(attempt.observation)
-        if attempt.replay:
-            log.event(
-                "tool_replay",
-                step=index,
-                tool=provider_mod.redact(str(decision.tool or ""), secret),
-            )
-        if native_call:
-            messages.append(
-                {"role": "tool", "tool_call_id": call_id, "content": observation}
-            )
-        else:
-            messages.append(
-                {"role": "user", "content": "[OBSERVATION]\n" + observation}
+        stopped = False
+        for call in calls:
+            index = step_base + offset + 1
+            offset += 1
+            out(
+                "PROVIDER step={} tool={} args={}".format(
+                    index,
+                    provider_mod.redact(str(call.name or ""), secret),
+                    provider_mod.redact(
+                        json.dumps(call.args, ensure_ascii=False), secret
+                    ),
+                )
             )
 
-        if attempt.status is not None:
-            status, reason = attempt.status, attempt.reason
+            attempt = runner.attempt(index, call.name, call.args)
+            if attempt.outcome is not None:
+                steps.append(attempt.outcome)
+            observation = _observation_text(attempt.observation)
+            if attempt.replay:
+                log.event(
+                    "tool_replay",
+                    step=index,
+                    tool=provider_mod.redact(str(call.name or ""), secret),
+                )
+            if native:
+                messages.append(
+                    {"role": "tool", "tool_call_id": call.call_id, "content": observation}
+                )
+            else:
+                messages.append(
+                    {"role": "user", "content": "[OBSERVATION]\n" + observation}
+                )
+
+            if attempt.status is not None:
+                # unknown/error przerywa sekwencję: kolejne tool_calls tej
+                # decyzji nie są wykonywane (at-most-once per krok).
+                status, reason = attempt.status, attempt.reason
+                stopped = True
+                break
+        if stopped:
             break
     else:
         status = FAILED_BUDGET

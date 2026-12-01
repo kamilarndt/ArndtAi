@@ -9,8 +9,32 @@ do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
 T1 (walidacja schematów MCP), T3 (effect_class/unknown), T5 (pamięć),
 T6 (companion), T7 (profile), T9 (dokumenty + bramka), T9b (fmt/clippy),
 T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
-(TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog); w #10
-zostaje podłączenie listy sesji hosta.
+(TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog) i T14
+(sekwencyjne `tool_calls` w jednej decyzji); w #10 zostaje podłączenie listy
+sesji hosta.
+
+## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
+
+- `provider.Decision` niesie `tool_calls: list[ToolCall]` (`name`, `args`,
+  `call_id`); pola `tool`/`args`/`tool_call_id` nadal wskazują pierwsze
+  wywołanie, więc pojedyncza decyzja i fallback JSON działają bez zmian.
+- Pętla wykonuje wywołania **po kolei**: każde dostaje własny `step_id`,
+  `STEP_PROPOSED`/`SCOPE_CHECK`/`POLICY_CHECK`/`EXECUTING`/`OBSERVE`, wiersz
+  `proposed` → `done`/`unknown` i observation jako osobne `role: tool` z tym
+  samym `tool_call_id`. Historia ma jedną wiadomość assistant z całą listą
+  `tool_calls`, potem wyniki w kolejności; dopiero po nich kolejna decyzja.
+- Limity: maks. 8 `tool_calls` na decyzję (więcej = `FAILED` przed efektem,
+  także w adapterze providera). `--max-steps` liczy kroki, nie decyzje;
+  paczka nie mieszcząca się w budżecie nie wykonuje się częściowo. Pierwszy
+  `unknown`/błąd przerywa sekwencję — kolejne wywołania z tej decyzji nie
+  powstają (at-most-once per krok zostaje).
+- Dowód: 6 nowych testów hosta (`test_provider.py`: dwa `fs.write` w jednej
+  decyzji → dwa pliki, dwa wiersze i dwa `role: tool`; `fs.read`+`fs.list` →
+  oba wyniki w następnej turze; `unknown` w pierwszym → drugi niewykonany;
+  9 wywołań → `FAILED` bez efektu; crash między krokami → wcześniejszy `done`,
+  następny `proposed`→`abandoned`/`unknown`; limit 8 w adapterze HTTP),
+  bramka G56; host **261 testów (skip 1 z binarką, 33 bez)**; `make
+  verify-full` zielone, zero nowych zależności i zero zmian w `app/src/*`.
 
 ## 2026-12-01 — T13a: proaktywność hosta (#17)
 

@@ -14,6 +14,12 @@ Każdy event przechodzi przez `provider.redact_obj`, zanim trafi na wyjście:
 klucz providera nie może pojawić się w strumieniu, nawet gdy model wstawi go
 do `thought`, `args` albo `output`.
 
+Ten sam strumień (te same `kind` i ta sama, już zredagowana treść) jest
+zapisywany do trwałego transkryptu, gdy `bind_transcript` wskaże sink
+(`SessionLog.event`, T12). Wyjątkiem są `task` i `summary`: transkrypt ma
+własne `task_start`/`task_end` z pełniejszym kontekstem, więc nie dublujemy
+terminatorów. Zapis do transkryptu działa także bez `--json-events`.
+
 Nazwy pól są te same co w Rust (`app/src/agent.rs`): `step`, `tool`, `ok`,
 `code`, `bytes`, `output`, `stage`, `detail`, `status`, `steps`,
 `tool_calls`, `denied`, `drift`, `reason`, `effect_class`. Dodatkowe pole
@@ -62,6 +68,20 @@ class EventStream:
         #: (nie wiersze `steps`), a `denied` — eventy `denied`.
         self._tool_calls = 0
         self._denied = 0
+        #: Sink trwałego transkryptu (`SessionLog.event`) albo `None`.
+        self._transcript = None
+
+    def bind_transcript(self, sink: Callable[..., None] | None) -> None:
+        """Zapisuj eventy także do transkryptu sesji (T12).
+
+        `sink` wołany jest jako `sink(kind, **data)` z treścią już po
+        redakcji — dokładnie tą, która idzie do strumienia.
+        """
+        self._transcript = sink
+
+    def unbind_transcript(self) -> None:
+        """Odłącz transkrypt (kolejne zadanie w `--stdin-tasks` ma własny)."""
+        self._transcript = None
 
     @property
     def enabled(self) -> bool:
@@ -73,13 +93,18 @@ class EventStream:
         self._denied = 0
 
     def emit(self, kind: str, **data) -> None:
-        if self._write is None:
-            return
         if kind == "tool_call":
             self._tool_calls += 1
         elif kind == "denied":
             self._denied += 1
         payload = provider_mod.redact_obj(data, self.secret)
+        # Transkrypt to zapis tego samego eventu, nie drugi strumień:
+        # zapisujemy zredagowaną treść także wtedy, gdy stdout jest wyłączony.
+        # `task`/`summary` mają w transkrypcie własne `task_start`/`task_end`.
+        if self._transcript is not None and kind not in ("task", "summary"):
+            self._transcript(kind, **payload)
+        if self._write is None:
+            return
         line = json.dumps(
             {"at": store_mod.now_ts(), "kind": kind, "data": payload},
             ensure_ascii=False,
@@ -99,9 +124,15 @@ class EventStream:
             reason=outcome.reason,
         )
 
-    def failure(self, message: str, status: str = "FAILED") -> None:
-        """`error` + `summary` dla błędu, który nie doszedł do pętli."""
-        self.emit("error", message=message)
+    def failure(self, message: str, status: str = "FAILED", *, emit_error: bool = True) -> None:
+        """`error` + `summary` dla błędu, który nie doszedł do pętli.
+
+        `emit_error=False` znaczy, że warstwa pętli już wyemitowała `error`
+        (i zapisała go w transkrypcie przed `task_end`); wtedy zostaje tylko
+        `summary`, żeby 401 nie dało dwóch `error` (T12).
+        """
+        if emit_error:
+            self.emit("error", message=message)
         self.emit(
             "summary",
             status=SUMMARY_STATUS.get(status, "FAILED_ERROR"),

@@ -1,4 +1,4 @@
-# Stan projektu — 2026-11-28 (poprzednio 2026-11-27)
+# Stan projektu — 2026-12-01 (poprzednio 2026-11-28)
 
 ## Jednym zdaniem
 
@@ -78,6 +78,16 @@ zostaje podłączenie listy sesji hosta.
   host ma `fs.list` w `EFFECT_CLASS` i `KNOWN_TOOLS`, a profil `research`
   może listować. Testy: 7 nowych unit w `tools::tests` i 1 hosta (profil
   `research` + plan `fs.list`), G51.
+- **T12 — pełny ślad audytu w transkrypcie (2026-12-01):** trwały
+  `.agent/transcripts/<id>.jsonl` ma te same kindy co strumień
+  `--json-events`: `task_start`, `store` (`path`, `journal_mode`,
+  `busy_timeout`), osiem bramek w kolejności (`RECEIVED` → `PLANNING` →
+  `STEP_PROPOSED` → `SCOPE_CHECK` → `POLICY_CHECK` → `EXECUTING` →
+  `OBSERVE` → `STOP_CHECK`), `thought`, `tool_call`, `tool_result`,
+  `denied`, `tool_result_unknown`, `store_error`, `error`, `task_end`.
+  Każdy wpis przechodzi tę samą redakcję co strumień (klucz nie trafia do
+  pliku), a `error` przy 401 jest dokładnie jeden i poprzedza `task_end`.
+  Testy hosta: **190** (skip 1; 7 nowych w `test_transcript.py`), G53.
 
 ## Co działa (z dowodem)
 
@@ -97,8 +107,8 @@ zostaje podłączenie listy sesji hosta.
 | zrzut `--screenshot` | dwa testy w `app/tests/cli.rs` (PNG 960×608, rozmiar `83x38`, brak ścieżki → exit 2) — dodane przez CA w rundzie 19 |
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
-| kontrakty | `mcp.md` v0.4 i `CONTRACT_VERSION = "0.4"` (T11), `events.md` v2 (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G51 z hashami |
+| kontrakty | `mcp.md` v0.4 i `CONTRACT_VERSION = "0.4"` (T11), `events.md` v3 (+`tool_result_unknown`, transkrypt hosta T12) |
+| bramki | `GATES.md` G1–G51 i G53 (G52: T8c, osobny ticket) z hashami |
 
 ## Co pozostaje (M1)
 

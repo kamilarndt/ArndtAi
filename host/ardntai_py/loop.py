@@ -233,12 +233,18 @@ def parse_plan_json(text: str) -> list[Action]:
 
 
 class SessionLog:
-    def __init__(self, workspace: Path, session_id: str) -> None:
+    def __init__(self, workspace: Path, session_id: str, *, secret=None) -> None:
         self.path = Path(workspace) / ".agent" / "transcripts" / (session_id + ".jsonl")
+        self.secret = secret
 
     def event(self, kind: str, **payload) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            # Ta sama redakcja co strumień (T12). To ostatnia warstwa obrony
+            # (defense in depth): `EventStream` redaguje przed zapisem, a tu
+            # powtarzamy to dla wpisów spoza strumienia. Redakcja jest
+            # idempotentna — klucz już podmieniony zostaje podmieniony.
+            payload = provider_mod.redact_obj(payload, self.secret)
             line = json.dumps(
                 {"kind": kind, "at": store_mod.now_ts(), **payload}, ensure_ascii=False
             )
@@ -248,6 +254,17 @@ class SessionLog:
             # Transkrypt to eksport; jego awaria nie może udawać, że efekt
             # się nie stał, ani zablokować kroku.
             pass
+
+
+def _existing_log(workspace: Path, session_id: str, *, secret=None) -> SessionLog | None:
+    """`SessionLog` tylko dla istniejącego transkryptu (T12).
+
+    `--resume` nie tworzy nowego pliku: raport dotyczy sesji, która już
+    zostawiła transkrypt. Brak pliku to jawny wyjątek opisany w
+    `docs/contracts/events.md` (i G53), a nie cicha próżnia.
+    """
+    log = SessionLog(workspace, session_id, secret=secret)
+    return log if log.path.is_file() else None
 
 
 # ---------------------------------------------------------------------------
@@ -421,7 +438,8 @@ class StepRunner:
         payload = {"stage": stage, "message": message}
         if step is not None:
             payload["step"] = step
-        self._event("store_error", **payload)
+        # Tylko strumień: jest zbindowany do transkryptu (T12), więc zapis
+        # w obu miejscach dublowałby `store_error`.
         self._emit("store_error", **payload)
 
     def attempt(self, index: int, tool: str, args: dict) -> _Attempt:
@@ -560,10 +578,6 @@ class StepRunner:
                             index, tool
                         )
                     )
-                    self._event(
-                        "tool_result_skipped", step=index, tool=tool,
-                        reason="crash_before_result",
-                    )
                     self._emit(
                         "tool_result_unknown",
                         step=index,
@@ -601,7 +615,6 @@ class StepRunner:
 
         self._out("STEP {} {} proposed".format(index, tool))
         self._out("GATE EXECUTING {}".format(tool))
-        self._event("tool_call", step=index, tool=tool, args=args)
         self._emit("gate", stage="EXECUTING", detail=tool)
         self._emit(
             "tool_call", step=index, tool=tool, args=args, effect_class=effect
@@ -613,15 +626,6 @@ class StepRunner:
             task_id=self.task_id,
             session_id=self.session,
             step_id=index,
-        )
-        self._event(
-            "tool_result",
-            step=index,
-            tool=tool,
-            ok=result.ok,
-            code=result.code,
-            bytes=result.bytes,
-            output=result.output,
         )
         self._emit("gate", stage="OBSERVE", detail=tool)
         self._emit(
@@ -655,13 +659,6 @@ class StepRunner:
                 self._safe(result.summary(400))
             )
             self._out("UNKNOWN step {} {} — {}".format(index, tool, reason))
-            self._event(
-                "tool_result_unknown",
-                step=index,
-                tool=tool,
-                code=result.code,
-                transport=result.transport,
-            )
             self._emit(
                 "tool_result_unknown",
                 step=index,
@@ -830,6 +827,8 @@ def _run_agent(
         )
     except memory_mod.MemoryError as exc:
         store.set_task_status(task_id, "failed")
+        if events is not None:
+            events.emit("gate", stage="STOP_CHECK", detail=FAILED)
         log.event("task_end", status=FAILED, reason="memory: {}".format(exc))
         out("FAILED memory: {}".format(exc))
         return Outcome(
@@ -869,13 +868,19 @@ def _run_agent(
             message = provider_mod.redact(str(exc), secret)
             log.event("provider_error", step=index, code="AUTH", message=message)
             if not steps:
-                # Wyjatek leci do CLI: `events.failure` emituje JEDEN `error`
-                # i `summary`; tutaj nie dublujemy eventu.
+                # `error` powstaje tutaj (jeden raz): transkrypt musi mieć
+                # `error` → `STOP_CHECK` → `task_end`. CLI doda tylko
+                # `summary` (T12); ten sam prefiks co na ścieżce z krokami.
+                if events is not None:
+                    events.emit("error", code="AUTH", message="provider: " + message)
                 store.set_task_status(task_id, "failed")
+                if events is not None:
+                    events.emit("gate", stage="STOP_CHECK", detail=FAILED)
                 log.event("task_end", status=FAILED, reason="provider: " + message)
+                exc.host_error_emitted = True
                 raise
             if events is not None:
-                events.emit("error", code="AUTH", message=message)
+                events.emit("error", code="AUTH", message="provider: " + message)
             status, reason = FAILED, "provider: " + message
             break
         except provider_mod.ProviderError as exc:
@@ -995,6 +1000,9 @@ def _run_agent(
             events.emit(
                 "store_error", stage="task_status", message=str(exc)
             )
+    # STOP_CHECK przed task_end: strumień i transkrypt kończą się tak samo.
+    if events is not None:
+        events.emit("gate", stage="STOP_CHECK", detail=status)
     log.event("task_end", status=status, reason=reason, usage=usage_total)
     outcome = Outcome(
         task=task,
@@ -1011,6 +1019,15 @@ def _run_agent(
         status, session, len(steps), "" if status == DONE else " — " + reason
     ))
     return outcome
+
+
+def _store_event_data(store) -> dict:
+    """Pola eventu `store` — wspólne dla strumienia i transkryptu (T12)."""
+    return {
+        "path": str(store.path),
+        "journal_mode": store_mod.JOURNAL_MODE,
+        "busy_timeout": store_mod.BUSY_TIMEOUT_MS,
+    }
 
 
 def run_task(
@@ -1061,20 +1078,34 @@ def run_task(
         if events is not None:
             events.emit(kind, **data)
 
+    # T12: nowe zadanie ma własny transkrypt; stary binding nie może
+    # przechwycić eventu `store` sprzed utworzenia nowego `SessionLog`.
+    if events is not None:
+        events.unbind_transcript()
+
+    # Recovery biegnie przed utworzeniem nowej sesji. Sink wiążemy tylko dla
+    # `--resume` z istniejącym transkryptem — tam `store` nie jest pisany
+    # drugi raz. Nowe zadanie (także jawne `session_id`) wiąże transkrypt
+    # dopiero po `task_start`, więc plik zaczyna się od `task_start` i ma
+    # dokładnie jeden `store`; `store_error` z recovery idzie wtedy tylko do
+    # strumienia (jawny wyjątek w events.md/G53).
+    pointer = _read_resume_pointer(workspace) if resume else None
+    recovery_log = None
+    if resume and pointer is not None:
+        recovery_log = _existing_log(
+            workspace, pointer, secret=getattr(events, "secret", None)
+        )
+    if events is not None and recovery_log is not None:
+        events.bind_transcript(recovery_log.event)
+
     store.init()
     # `store` na starcie — jak `Session::event("store", …)` w rdzeniu.
-    _emit(
-        "store",
-        path=str(store.path),
-        journal_mode=store_mod.JOURNAL_MODE,
-        busy_timeout=store_mod.BUSY_TIMEOUT_MS,
-    )
+    _emit("store", **_store_event_data(store))
     if task:
         _emit("task", text=task)
     recovered = recover_interrupted(store, out, events=events)
 
     if resume:
-        pointer = _read_resume_pointer(workspace)
         if pointer is None:
             raise PlanError("--resume: brak wskaznika .agent/resume")
         if recovered:
@@ -1104,6 +1135,8 @@ def run_task(
         )
         out("{} session={} — {}".format(status, pointer, reason))
         _emit("gate", stage="STOP_CHECK", detail=status)
+        if recovery_log is not None:
+            recovery_log.event("task_end", status=status, reason=reason)
         return outcome
 
     session = session_id or "s-" + secrets.token_hex(8)
@@ -1124,7 +1157,7 @@ def run_task(
     except store_mod.StoreError as exc:
         raise PlanError("stan sesji: {}".format(exc)) from exc
     task_id = session if turn == 0 else "{}-{}".format(session, turn + 1)
-    log = SessionLog(workspace, session)
+    log = SessionLog(workspace, session, secret=getattr(events, "secret", None))
     store.create_session(session, task)
     store.create_task(task_id, session, task, "running")
     _write_resume_pointer(workspace, session)
@@ -1135,6 +1168,11 @@ def run_task(
         step_base=step_base,
         turn=turn + 1,
     )
+    # T12: od tego miejsca transkrypt dostaje te same kindy co strumień
+    # (poza `task`/`summary`), w tej samej kolejności i po tej samej redakcji.
+    if events is not None:
+        events.bind_transcript(log.event)
+    log.event("store", **_store_event_data(store))
     _emit("gate", stage="RECEIVED", detail=session)
     if continued:
         _emit(
@@ -1151,8 +1189,9 @@ def run_task(
     _emit("gate", stage="PLANNING", detail="tools={}".format(len(tools)))
     if not tools:
         store.set_task_status(task_id, "failed")
-        log.event("task_end", status=FAILED, reason="tools/list pusty")
+        # STOP_CHECK przed task_end: transkrypt kończy się terminarzem (T12).
         _emit("gate", stage="STOP_CHECK", detail=FAILED)
+        log.event("task_end", status=FAILED, reason="tools/list pusty")
         return Outcome(
             task=task,
             status=FAILED,
@@ -1186,7 +1225,6 @@ def run_task(
             history=history,
             step_base=step_base,
         )
-        _emit("gate", stage="STOP_CHECK", detail=outcome.status)
         return outcome
 
     if plan is None:
@@ -1220,8 +1258,9 @@ def run_task(
     except store_mod.StoreError as exc:
         out("STORE_ERROR task status: {}".format(exc))
         _emit("store_error", stage="task_status", message=str(exc))
-    log.event("task_end", status=final_status, reason=reason)
+    # STOP_CHECK przed task_end: transkrypt kończy się terminarzem (T12).
     _emit("gate", stage="STOP_CHECK", detail=final_status)
+    log.event("task_end", status=final_status, reason=reason)
 
     outcome = Outcome(
         task=task,

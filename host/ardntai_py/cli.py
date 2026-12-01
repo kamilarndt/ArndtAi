@@ -461,6 +461,10 @@ def main(argv: list[str] | None = None) -> int:
         # czekania na EOF. Kazde zadanie konczy sie `summary` (T8a).
         for current in task_lines():
             executed += 1
+            # T12: transkrypt jest związany z sesją poprzedniego zadania;
+            # odłącz go, zanim walidacja planu mogłaby dopisać błąd do
+            # cudzego pliku.
+            events.unbind_transcript()
             task_plan = plan
             if task_plan is None and not args.resume and chat_provider is None:
                 try:
@@ -503,7 +507,12 @@ def main(argv: list[str] | None = None) -> int:
             except provider_mod.ProviderAuthError as exc:
                 message = provider_mod.redact(str(exc), provider_secret)
                 print("FAILED provider: {}".format(message), file=sys.stderr)
-                events.failure("provider: {}".format(message))
+                # Pętla mogła już zapisać `error` w transkrypcie przed
+                # `task_end`; wtedy zostaje tylko `summary` (T12).
+                events.failure(
+                    "provider: {}".format(message),
+                    emit_error=not getattr(exc, "host_error_emitted", False),
+                )
                 return 2
             except StoreError as exc:
                 message = "FAILED_STORE {}".format(exc)

@@ -821,3 +821,54 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   usuniety z `cli.py`). Zero nowych zaleznosci (host stdlib, TUI bez nowych crate).
   `make verify-full` zielone; stary tryb TUI (bez `--host`) bez zmian.
   sha256: sessions.py `40f4b930cc7d31f0dc130bfc87f8b90eb77874c7215088d858322824860b5860`, cli.py `53a2b04c18c72a00334c8fdfe88419460ab244884be11fb7a0decf067d9eb86e`, loop.py `abeb175b67ff1d213648fe017d4acde5102cc21e57cdbe487765353a12a37929`, test_sessions.py `ea3d423e288be0a5a900544f87b92370294251a5f7c5f5317e3e17770189abb7`, test_events.py `0cc270a5c2e2eee9066acaf0b4b0325fd2b49ad911b2d411fbad915b469952d1`, tui.rs `59ee7af6f3eb4c1a2d177ce87b0bfa29d99e878a35117bfc0fe7cf979e065b23`.
+
+- [x] G53: pelny slad audytu w transkrypcie hosta — te same kindy co strumien (T12, #16)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
+  EXPECT: 320 testow unit + 43 integration (0 failed); host 206 (skip 1; +11 w
+          `test_transcript.py`: jawne `session_id` daje `task_start`, potem
+          dokladnie jeden `store`, potem bramki; `task_start` + `store` i osiem
+          bramek w kolejnosci dla kroku z narzedziem, `denied` profilu bez `tool_call`,
+          `tool_result_unknown` transportu dokladnie raz, `store_error` z
+          recovery w transkrypcie wskazanej sesji, `--resume` dopisuje
+          `STOP_CHECK` → `task_end` do istniejacego pliku i nie tworzy pliku
+          bez transkryptu, 401 → dokladnie jeden `error` → `STOP_CHECK` →
+          `task_end`, redakcja `args`/`thought`/`reason`, zly workspace bez
+          transkryptu ale z jednym `error` w strumieniu); `make verify-full`
+          zielone, zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-01 — `host/ardntai_py/events.py`: `EventStream.emit`
+  redaguje `data` przez `redact_obj`, a gdy `bind_transcript` wskazuje sink,
+  zapisuje te sama, zredagowana tresc do transkryptu takze bez `--json-events`
+  (poza `task`/`summary`, ktore maja tam `task_start`/`task_end`).
+  `host/ardntai_py/loop.py`: `SessionLog` ma `secret` i redaguje kazdy wpis
+  (ostatnia warstwa, defense in depth — `EventStream` redaguje wczesniej);
+  `run_task` wiaze transkrypt **przed** `recover_interrupted` tylko dla
+  `--resume` z istniejacym plikiem, wiec `store_error` z recovery trafia do
+  sesji; nowe zadanie (takze jawne `session_id`) wiaze transkrypt po
+  `task_start` i ma dokladnie jeden `store` (event `store` ze strumienia nie
+  jest wtedy dublowany); `--resume` dopisuje
+  `STOP_CHECK` → `task_end` tylko do istniejacego transkryptu i nie tworzy
+  pliku, gdy go nie ma; `store` niesie `path`/`journal_mode`/`busy_timeout`,
+  `STOP_CHECK` poprzedza `task_end`
+  w obu petlach i na sciezce 401; `StepRunner` nie dubluje `tool_call`/
+  `tool_result`/`tool_result_unknown`/`store_error` (strumien jest jedynym
+  zrodlem, transkrypt jego zapisem). `host/ardntai_py/cli.py`:
+  `unbind_transcript` na starcie zadania w `--stdin-tasks` i
+  `events.failure(..., emit_error=False)` dla 401, zeby blad z petli nie
+  powstal drugi raz; komunikat AUTH ma ten sam prefiks `provider: ` na obu
+  sciezkach. `docs/contracts/events.md` opisuje transkrypt i dwa jawne
+  wyjatki (recovery przed transkryptem nowego zadania, `--resume` bez pliku) bez zmiany wersji
+  kontraktu. `make verify-full` zielone, zero nowych zaleznosci (host: stdlib).
+  sha256: loop.py=4c4af9465d91cfd9bca2d1d64a22aa1d1d121ba56d4e641db7cb11e7c8d01d28,
+  events.py=4d9ccbff59acce04593bd6471d5bf23f92df39e373162d6892830d1bd52f694f,
+  cli.py=cc0fe128a0930344d06cecfbe824014030496bef471f804cf2e238317b6c27ce,
+  test_transcript.py=d5fec0e457057886f579a2f0de9b65ef41fd4daf7ce296a3167df4b2d6c47fe1,
+  events.md=42de69516a39ca8df545b191b946983c37ae0af922b0fbe54f54eb583175bd42.
+  NOTE: transkrypt pozostaje eksportem — zrodlem prawdy jest SQLite
+  `.agent/state.db`. `task` i `summary` nie sa dublowane; wpisy hosta
+  `provider_decision`, `provider_error`, `tool_denied`, `tool_retry`,
+  `tool_result_cached` sa bogatsze od strumienia i nie zmieniaja kontraktu.
+  Dwa jawne wyjatki: (1) nowe zadanie (takze jawne `session_id`) — recovery
+  biegnie przed transkryptem, wiec jego `store_error` jest tylko w strumieniu,
+  a plik zaczyna sie od `task_start` i jednego `store`; (2) `--resume` bez
+  transkryptu — raport jest tylko w strumieniu, plik nie powstaje.

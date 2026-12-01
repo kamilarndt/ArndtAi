@@ -56,6 +56,47 @@ dostaje `tool_result_unknown` (albo jest ponawiany, gdy klasa na to pozwala).
 Stare transkrypty nadal mogą go zawierać — to zapis historyczny, nie aktywny
 kontrakt; konsument może go pominąć albo pokazać jako historię.
 
+## Trwały transkrypt hosta (T12, bez zmiany wersji)
+
+Python host pisze własny transkrypt sesji do
+`.agent/transcripts/<session_id>.jsonl`. To **ten sam** zapis co strumień
+`--json-events`, a nie drugi strumień: te same `kind`, ta sama kolejność
+etapów i ta sama redakcja (`provider.redact_obj`) — klucz providera nie może
+trafić do pliku nawet wtedy, gdy model wstawi go do `thought`, `args` albo
+`output`. Zapis działa również bez `--json-events`.
+
+| w transkrypcie | odpowiednik w strumieniu |
+|---|---|
+| `task_start` (`task`) | `task` |
+| `store`, `gate`, `thought`, `tool_call`, `tool_result`, `denied`, `tool_result_unknown`, `store_error`, `error` | ten sam `kind` i te same pola `data` |
+| `task_end` (`status`, `reason`, `usage`) | `summary` (`status`, `reason`, …) |
+
+`task` i `summary` nie są dublowane w transkrypcie: mają tam własne
+`task_start`/`task_end`. Kolejność bramek jest kolejnością wykonania:
+`RECEIVED` → `PLANNING` → `STEP_PROPOSED` → `SCOPE_CHECK` → `POLICY_CHECK` →
+`EXECUTING` → `OBSERVE` → `STOP_CHECK`, a `STOP_CHECK` poprzedza `task_end`
+(także na ścieżce 401: `error` → `STOP_CHECK` → `task_end`).
+Host dopisuje też wpisy bogatsze od strumienia (`provider_decision`,
+`provider_error`, `tool_denied`, `tool_retry`, `tool_result_cached`) — to
+audyt, nie nowe typy kontraktu; konsument strumienia ich nie zobaczy.
+Transkrypt jest eksportem: źródłem prawdy pozostaje SQLite `.agent/state.db`.
+
+Dwa jawne wyjątki od „każdy event trafia do pliku”:
+
+1. **Nowe zadanie / recovery bez transkryptu sesji.** `recover_interrupted`
+   biegnie przed utworzeniem sesji nowego zadania. Sink jest wiązany **przed**
+   recovery tylko dla `--resume` z istniejącym transkryptem. Nowe zadanie
+   (także jawne `session_id`) wiąże transkrypt dopiero po `task_start`, więc
+   plik zaczyna się od `task_start`, ma dokładnie jeden `store` i dopiero
+   potem bramki; `store_error` z recovery dla nowego zadania zostaje tylko
+   w strumieniu (nie ma jeszcze pliku, do którego miałby należeć).
+2. **`--resume` bez transkryptu.** Raport `--resume` dopisuje `task_end`
+   (status i powód) do transkryptu wskazanej sesji tylko wtedy, gdy plik już
+   istnieje. Brak pliku nie jest błędem: `--resume` nie tworzy nowego
+   transkryptu, a raport (`store`, `task`, `STOP_CHECK`) idzie tylko
+   strumieniem.
+
+
 ## Klasy efektu (v3, ADR-006)
 
 `effect_class` to jedno pole na narzędzie, wspólne dla pętli, eventów i

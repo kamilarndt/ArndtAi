@@ -172,9 +172,17 @@ sesji, zadań i `steps`; perimetr z `--stateless` nie dotyka bazy.
 - Wynik `done` jest zapisywany razem z `ok`, `code`, `bytes` i `output`;
   powtórka tego samego kroku w tej samej sesji to replay z stanu, nie efekt.
 
-Transkrypt: `.agent/transcripts/<session>.jsonl` (`task_start`, `tool_call`,
-`tool_result`, `tool_result_skipped`, `store_error`, `task_end`). To eksport;
-źródłem prawdy jest SQLite.
+Transkrypt: `.agent/transcripts/<session>.jsonl` (`task_start`, `store`,
+`gate` z ośmioma etapami, `thought`, `tool_call`, `tool_result`, `denied`,
+`tool_result_unknown`, `store_error`, `error`, `task_end`, a także bogatsze
+wpisy audytu `provider_decision`, `provider_error`, `tool_denied`,
+`tool_retry`, `tool_result_cached`). To ten sam zapis co strumień
+`--json-events` — te same `kind`, kolejność i redakcja (T12). `--resume` wiąże
+transkrypt przed odzyskiwaniem, gdy plik już istnieje; nowe zadanie (także
+jawne `session_id`) zaczyna plik od `task_start` i jednego `store`.
+`--resume` dopisuje `task_end` tylko do istniejącego pliku (bez pliku raport
+idzie samym strumieniem — wyjątki opisane w `docs/contracts/events.md`).
+Transkrypt jest eksportem; źródłem prawdy jest SQLite.
 
 ### Sesje i wznowienie (T8c, #14)
 

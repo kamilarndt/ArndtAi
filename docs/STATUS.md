@@ -1,4 +1,4 @@
-# Stan projektu — 2026-11-28 (poprzednio 2026-11-27)
+# Stan projektu — 2026-12-01 (poprzednio 2026-11-28)
 
 ## Jednym zdaniem
 
@@ -106,6 +106,21 @@ zostaje podłączenie listy sesji hosta.
   tekstowa — transkrypt nie ma `tool_call_id` ani pełnej treści finalnej
   odpowiedzi, więc assistant dostaje `thought`, a wynik narzędzia wraca jako
   `[OBSERVATION]` w `user`.
+- **T12 — pełny ślad audytu w transkrypcie (2026-12-01):** trwały
+  `.agent/transcripts/<id>.jsonl` ma te same kindy co strumień
+  `--json-events`: `task_start`, `store` (`path`, `journal_mode`,
+  `busy_timeout`), osiem bramek w kolejności (`RECEIVED` → `PLANNING` →
+  `STEP_PROPOSED` → `SCOPE_CHECK` → `POLICY_CHECK` → `EXECUTING` →
+  `OBSERVE` → `STOP_CHECK`), `thought`, `tool_call`, `tool_result`,
+  `denied`, `tool_result_unknown`, `store_error`, `error`, `task_end`.
+  Każdy wpis przechodzi tę samą redakcję co strumień (klucz nie trafia do
+  pliku), a `error` przy 401 jest dokładnie jeden i poprzedza `task_end`
+  (`error` → `STOP_CHECK` → `task_end`). `--resume` wiąże transkrypt przed
+  odzyskiwaniem, gdy plik istnieje; nowe zadanie (także jawne `session_id`)
+  zaczyna plik od `task_start` i dokładnie jednego `store`, a `--resume`
+  dopisuje `task_end` tylko do istniejącego transkryptu — wyjątki opisuje
+  `events.md`. Testy hosta: **194** (skip 1; 11 nowych w
+  `test_transcript.py`), G53.
 
 ## Co działa (z dowodem)
 
@@ -126,7 +141,9 @@ zostaje podłączenie listy sesji hosta.
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
 | backfill FTS | baza bez `user_version` po migracji trafia w wyszukiwaniu — `store::tests::backfill_indexes_transcripts_written_before_fts_existed` (dowód: po usunięciu `rebuild` test jest czerwony) |
 | kontrakty | `mcp.md` v0.4 i `CONTRACT_VERSION = "0.4"` (T11), `events.md` v2 (+`repair`, tabele M1) |
-| bramki | `GATES.md` G1–G52 z hashami |
+| bramki | `GATES.md` G1–G53 z hashami |
+| kontrakty | `mcp.md` v0.4 i `CONTRACT_VERSION = "0.4"` (T11), `events.md` v3 (+`tool_result_unknown`, transkrypt hosta T12) |
+| bramki | `GATES.md` G1–G51 i G53 (G52: T8c, osobny ticket) z hashami |
 
 ## Co pozostaje (M1)
 
@@ -139,7 +156,7 @@ zostaje podłączenie listy sesji hosta.
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G52. Host: 195 testów.
+   G39, G41–G53. Host: 206 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

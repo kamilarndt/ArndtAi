@@ -15,7 +15,7 @@ zostaje podłączenie listy sesji hosta.
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
 - **Pomiar kodu:** 309 testów unit + 43 integration, demo 47/47, 27 plików
-  `app/src/*.rs` (27 821 linii), 7 narzędzi w `tools::NAMES`.
+  `app/src/*.rs` (28 317 linii), 7 narzędzi w `tools::NAMES`.
 - **ADR-006 przyjęty** (Python host + Rust trust core; zastępuje decyzję
   „rdzeń zostaje w Rust" z ADR-004). Research: `docs/research/2026-11-27/`
   (5 raportów + synteza). Spec i kolejność: `docs/specs/2026-11-27-python-host-trust-core.md`.
@@ -62,7 +62,7 @@ zostaje podłączenie listy sesji hosta.
   stopka w trybie hosta nie pokazują `always-approve` ani `skille N`.
   Testy: 4 unit (2 `host_client` z atrapą `tests/fixtures/fake_host.py`
   + 2 TUI: flagi hosta i render `tool_result_unknown`) + 5 CLI (w tym
-  realny host `--provider mock`); razem **309 unit + 43 integration**,
+  realny host `--provider mock`); razem **320 unit + 43 integration**,
   host bez zmian **182**. Zrzut realnego przebiegu (mock provider,
   `write`+`read`, DONE): `app/shots/t8b-host-tui.png` (G50; snapshot,
   nie bramka).
@@ -99,7 +99,7 @@ zostaje podłączenie listy sesji hosta.
   proces starej sesji. Liczniki są rozdzielone: `kroki N` = decyzje
   (`provider_decision`, także bez tekstu — w replayu syntetyczna myśl
   `plan: <tool>`), `narzedzia M` = wywołania; koniec mylącego
-  `DONE · kroki 0` przy rozmowie. Testy: **312 unit + 43 integration**
+  `DONE · kroki 0` przy rozmowie. Testy: **320 unit + 43 integration**
   (3 nowe: 2 `host_client` z listą/resume i 1 TUI host-list), host **194**
   (12 nowych: 9 w `test_sessions.py`, 2 E2E historii w `test_events.py`,
   1 w `test_provider.py`; reszta bez regresji). Ograniczenie: historia jest
@@ -111,7 +111,7 @@ zostaje podłączenie listy sesji hosta.
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **312 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **320 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 7: `fs.read`, `fs.list`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
@@ -139,7 +139,7 @@ zostaje podłączenie listy sesji hosta.
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G52. Host: 194 testy.
+   G39, G41–G52. Host: 195 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

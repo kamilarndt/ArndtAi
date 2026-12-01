@@ -172,7 +172,7 @@ a brak regresji pilnuje bramka G37.
 | `app/src/main.rs` | 1434 | CLI, komendy, `demo`, `--screenshot` |
 | `app/src/agent.rs` | 2259 | pętla, bramki, wznowienie, delta do TUI |
 | `app/src/provider.rs` | 1956 | mock + Anthropic/OpenAI, SSE, fallback |
-| `app/src/tui.rs` | 8344 | ekrany, komendy, markdown, tryb `--host` |
+| `app/src/tui.rs` | 8739 | ekrany, komendy, markdown, tryb `--host` |
 | `app/src/welcome.rs` | 1553 | ekran powitalny i pomoc |
 | `app/src/markdown.rs` | 1185 | render markdownu w TUI |
 | `app/src/tools.rs` | 1715 | 7 narzędzi, walidacja ścieżek, zapis atomowy |
@@ -185,7 +185,7 @@ a brak regresji pilnuje bramka G37.
 | `app/src/skills.rs` | 556 | odkrywanie i ładowanie `SKILL.md` |
 | `app/src/settings.rs` | 441 | `.agent/config`, env > plik > domyślna |
 | `app/src/context.rs` | 355 | prefiks, pamięć, sesja/eventy |
-| `app/src/host_client.rs` | 395 | spawn hosta, JSONL ze stdout, stdin zadań, shutdown |
+| `app/src/host_client.rs` | 496 | spawn hosta, JSONL ze stdout, stdin zadań, shutdown |
 | `app/src/eval.rs` | 320 | Pass^k, holdout, rollback |
 | `app/src/sandbox.rs` | 305 | Landlock, granica jądra, probe |
 | `app/src/commands.rs` | 241 | komendy TUI |
@@ -197,12 +197,12 @@ a brak regresji pilnuje bramka G37.
 | `app/src/vault.rs` | 114 | second brain, `index.md` |
 | `app/src/clipboard.rs` | 108 | OSC 52 |
 
-Razem **27 plików**, 27 821 linii. Web (`app/web/`) i skrypty (`scripts/`) są
+Razem **27 plików**, 28 317 linii. Web (`app/web/`) i skrypty (`scripts/`) są
 poza tą sumą.
 
 ## 11. Testy i bramka
 
-- `cargo test` = **309 testów jednostkowych** (w modułach) + **43 integracyjnych**
+- `cargo test` = **320 testów jednostkowych** (w modułach) + **43 integracyjnych**
   (`app/tests/cli.rs`), zmierzone 2026-11-28.
 - `cargo run -- demo` = **47/47 sprawdzeń** end-to-end na realnych artefaktach
   (pętla, scope, allowlista, MCP, kontrakt, dryf, pamięć, tick, eval).

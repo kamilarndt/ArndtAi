@@ -52,7 +52,7 @@ obok niego. Blok zostaje jako historia._
   historia zmian i `git blame` są dostępne, więc „brak pomiaru bez git" już
   nie obowiązuje.
 - **Zmierzony stan kodu:** 309 testów unit + 43 integration, demo 47/47,
-  27 plików `app/src/*.rs` (27 474 linii), 6 narzędzi perimetru. Pełna tabela
+  27 plików `app/src/*.rs` (28 317 linii), 6 narzędzi perimetru. Pełna tabela
   LOC jest w `docs/ARCHITECTURE.md` §10.
 - **Kierunek:** ADR-006 (Accepted) — Python host + Rust trust core w osobnym
   procesie MCP. Stary binarny rdzeń zostaje domyślny do parytetu; TUI zostaje

@@ -39,7 +39,7 @@ korzeń trzyma dokumenty, aplikacja żyje w `app/`.
 ```sh
 cd app
 cargo build                 # debug
-cargo test                  # 309 unit + 43 integration
+cargo test                  # 320 unit + 43 integration
 cargo run -- demo           # 47 sprawdzeń na realnych artefaktach
 cargo run -- tui            # tryb terminalowy (docs/TUI.md)
 cargo run -- -w /tmp/ws "write a.txt :: tresc; read a.txt"

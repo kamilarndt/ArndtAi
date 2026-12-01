@@ -18,3 +18,16 @@ Reguły sprawdzane przez `ardntai tick` (bez modelu, bez sieci). Format JSON
 Efekt: wiersz w `.agent-memory/notes.md` i wpis w `.agent/run` → log
 `.agent/policies.log`. Brak pasującej reguły = wpis „brak reguly — porzucone”
 (default-deny z `06-PROACTIVITY-AND-SELF-IMPROVEMENT.md`).
+
+## Host Pythona (T13a)
+
+`python3 host/run.py -w <ws> --tick [--run]` czyta ten sam katalog
+`policies/*.json`, ale bez modelu i bez notatek: efektem jest log
+`.agent/policies.log`, cooldown `.agent/proactive.json` i worker
+`.agent/workers/<sesja>.log`. Pola wymagane przez hosta to `name`, `when`
+(`session_failed`/`denied`/`idle_hours`), `cooldown_hours` (>= 1), `action`
+(niepuste) i `note`; `threshold`, `quiet_hours` (godziny **lokalne**)
+i `profile` są opcjonalne. `shadow_days`/`max_per_day` host ignoruje.
+`policies/example.json` to przykład — świeży workspace nie ma tego pliku,
+więc default-deny nic nie robi. Walidacja jest fail-closed: zły JSON,
+nieznane `when` albo puste `action` → exit 2 i zero akcji.

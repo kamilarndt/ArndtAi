@@ -872,3 +872,51 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   biegnie przed transkryptem, wiec jego `store_error` jest tylko w strumieniu,
   a plik zaczyna sie od `task_start` i jednego `store`; (2) `--resume` bez
   transkryptu — raport jest tylko w strumieniu, plik nie powstaje.
+
+- [x] G54: proaktywnosc hosta — `tick` default-deny, cooldown, cisza, worker (T13a, #17)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: 320 unit + 43 integration (0 failed); host 227 (skip 1; +21 w
+          `test_proactive.py`: default-deny bez `.agent`, zly JSON, nieznane
+          `when`, puste `action`, `cooldown_hours < 1`, odrzucenie zadania przy
+          `--tick`, `session_failed`, `denied` z transkryptu i inboxu,
+          `idle_hours` z mtime, brak stanu, cisza przez polnoc, dry-run bez
+          stanu, cooldown po udanym spawnie, brak cooldownu po bledzie
+          spawnu, brak rekurencji, argv/env workera, sesja `worker-*` tylko
+          z `ARNDTAI_WORKER=1`); `make verify-full` zielone, zero nowych
+          zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-01 — `host/ardntai_py/proactive.py`: reguly z
+  `policies/*.json` (stala kolejnosc, zduplikowane `name` to blad);
+  **default-deny** (brak plikow = zero akcji i zero `.agent`), walidacja
+  fail-closed (zly JSON / nieznane `when` / puste `action` /
+  `cooldown_hours < 1` / zly `quiet_hours` / zly `profile` → `PolicyError`,
+  CLI exit 2 przed jakakolwiek akcja). Sygnaly: status ostatniego
+  `task_end`/`summary` (`FAILED*`), `denied` z najnowszego transkryptu
+  i `.agent/trigger_inbox.jsonl`, `idle_hours` z mtime najnowszego
+  transkryptu; brak transkryptu = brak stanu = brak wyzwalacza. Cooldown
+  (`rules.<name>.last_run`) zapisuje **tylko udany spawn** w `--run`;
+  dry-run nie tworzy `.agent/proactive.json` ani logu, a blad spawnu nie
+  zapisuje cooldownu. `quiet_hours` w godzinach lokalnych, okno przez
+  polnoc (`[22,6]`) jako suma przedzialow. Log `.agent/policies.log` ma
+  format Rusta `{"at","policy","effect","shadow"}`. Worker:
+  `python3 host/run.py -w <ws> --once --provider <ten sam> --session
+  worker-<name>-<epoch> [--profile ...] "<action>"`, `start_new_session=True`,
+  bez czekania, log `.agent/workers/<sesja>.log`, env `ARNDTAI_WORKER=1`;
+  tick z tym env konczy sie natychmiast (exit 0, zero spawnow), wiec nie ma
+  rekurencji. `host/ardntai_py/cli.py`: `--tick`/`--run` bez zadania
+  i bez `--once`; konflikt z trybami zadania to exit 2; `--session
+  worker-*` tworzy nowa sesje tylko przy `ARNDTAI_WORKER=1`, zwykla
+  literowka nadal daje exit 2. `policies/example.json` to przyklad poza
+  `.agent` (swiezy workspace go nie ma). `host/README.md`,
+  `policies/README.md` i `docs/STATUS.md` opisuja te same zasady.
+  `make verify-full` zielone; zero zmian w `app/src/*`.
+  sha256: proactive.py=66c53f31dba20eb1891bf48e57175a875fb589aec3ac452e7483f24766ef8a5b,
+  cli.py=e9dcbc3cbfd66b3121f16d70d1976156e7cbb1778b8526a29cdf1e892a4b801c,
+  test_proactive.py=da09e51cac217c6a37904427c5db88b6160f2854ed0e3cac4af0556f3395f2c3,
+  example.json=3d55ac8384c234092416c21357daa2194df881f5e81a97d9a6c4bf137fd9d5bc.
+  NOTE: to parytet semantyki `app/src/proactive.rs`, nie kopiowanie kodu.
+  `shadow_days` i `max_per_day` zostaja w starym rdzeniu; host ich nie
+  implementuje i ignoruje w plikach regul. Cooldown jest per regula i liczy
+  sie od faktycznego uruchomienia, wiec podglad nie zjada okna — roznica
+  swiadoma wzgledem `tick` Rusta (tam dry-run loguje efekt). Worker nie
+  czeka na wynik, wiec `tick --run` nie blokuje wolajacego.

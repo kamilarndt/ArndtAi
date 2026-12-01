@@ -12,6 +12,40 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 (TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog); w #10
 zostaje podłączenie listy sesji hosta.
 
+## 2026-12-01 — T13a: proaktywność hosta (#17)
+
+- **`--tick` / `--tick --run` w hoście** (`host/ardntai_py/proactive.py`):
+  reguły z `policies/*.json` workspace, wyzwalacze `session_failed`,
+  `denied` (transkrypt + `.agent/trigger_inbox.jsonl`) i `idle_hours` (mtime
+  najnowszego transkryptu). Brak transkryptu = brak stanu = brak wyzwalacza.
+- **Default-deny i fail-closed:** brak plików polityk to zero akcji i zero
+  `.agent` (także w dry-run). Zły JSON, nieznane `when`, puste `action`,
+  `cooldown_hours < 1` albo zły `quiet_hours` → `FAILED policies`, exit 2,
+  zero akcji. Kolejność plików jest stała, zduplikowane `name` to błąd.
+- **Cooldown** w `.agent/proactive.json` (`rules.<name>.last_run`) zapisuje
+  tylko udany spawn workera. Dry-run nic nie zapisuje, więc podgląd nie
+  zjada okna; błąd spawnu nie zapisuje cooldownu (następny tick próbuje
+  ponownie). Log `.agent/policies.log` zachowuje format Rusta
+  `{"at","policy","effect","shadow"}`.
+- **Cisza** `quiet_hours` liczona w godzinach lokalnych, okno przez północ
+  (`[22, 6]`) obsłużone jako suma przedziałów; trafienie w ciszy daje
+  `SUPPRESS … cisza` i zero spawnów.
+- **Worker:** `python3 host/run.py -w <ws> --once --provider <ten sam>
+  --session worker-<name>-<epoch> [--profile …] "<action>"`, nowa sesja
+  procesu (`start_new_session=True`), log `.agent/workers/<sesja>.log`,
+  `ARNDTAI_WORKER=1`. Host nie czeka na wynik. Ten sam znacznik jest
+  bezpiecznikiem: tick w workerze kończy się natychmiast (exit 0, zero
+  spawnów). `--session worker-*` tworzy nową sesję tylko przy tym env;
+  zwykła literówka w `--session` nadal daje exit 2.
+- **Testy:** 21 nowych w `host/tests/test_proactive.py` (default-deny, zły
+  JSON, nieznane `when`, puste `action`, cooldown, cisza przez północ,
+  `session_failed`, `denied` z inboxu, `idle_hours`, brak rekurencji, argv
+  i env workera, brak cooldownu po błędzie spawnu, sesja `worker-*`).
+  Host: **227 testów (skip 1)**; `make verify-full` zielone; zero nowych
+  zależności i zero zmian w `app/src/*`.
+- **Przykład:** `policies/example.json` (poza `.agent`, więc nieaktywny
+  w świeżym workspace). Opis: `host/README.md`, `policies/README.md`, G54.
+
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
 - **Pomiar kodu:** 309 testów unit + 43 integration, demo 47/47, 27 plików

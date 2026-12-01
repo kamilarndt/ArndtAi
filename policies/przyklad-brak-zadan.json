@@ -6,5 +6,6 @@
   "shadow_days": 14,
   "quiet_hours": [22, 6],
   "max_per_day": 2,
+  "action": "read README.md",
   "note": "Brak zadan od dwoch dni — sprawdz, czy cos czeka"
 }

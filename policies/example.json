@@ -1,0 +1,9 @@
+{
+  "name": "example",
+  "when": "idle_hours",
+  "threshold": 48,
+  "cooldown_hours": 24,
+  "quiet_hours": [22, 6],
+  "action": "read README.md",
+  "note": "Brak ruchu od dwoch dni — sprawdz, czy cos czeka"
+}

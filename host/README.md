@@ -431,6 +431,52 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   i 401 dają `error` + `summary` bez klucza na żadnym strumieniu
   (`test_events.py`, deadline na każdym odczycie).
 
+## Proaktywność: `--tick` / `--tick --run` (T13a, #17)
+
+Host sprawdza reguły **bez modelu i bez sieci**. Aktywne reguły leżą
+w `policies/*.json` workspace (ten sam katalog co w starym rdzeniu), a plik
+`policies/example.json` w repo jest tylko przykładem — świeży workspace go
+nie ma, więc nic nie działa (default-deny).
+
+```sh
+python3 host/run.py -w /tmp/ws --tick          # dry-run: co by odpalilo
+python3 host/run.py -w /tmp/ws --tick --run    # spawn workerow w tle
+```
+
+Reguła (JSON, bez nowych zależności):
+
+| pole | znaczenie |
+|---|---|
+| `name` | nazwa reguły; trafia do sesji `worker-<name>-<epoch>` i logu |
+| `when` | `session_failed`, `denied` albo `idle_hours` |
+| `threshold` | minimum dla `denied` / `idle_hours` (domyślnie 1) |
+| `cooldown_hours` | okno blokady po udanym spawnie (>= 1, domyślnie 1) |
+| `quiet_hours` | `[od, do]` w godzinach **lokalnych**, także przez północ |
+| `action` | treść zadania workera (wymagane, niepuste) |
+| `note` | opis dla człowieka (logowany razem z trafieniem) |
+| `profile` | opcjonalna nazwa profilu przekazywana workerowi |
+
+Walidacja jest **fail-closed**: zły JSON, nieznane `when`, puste `action`,
+`cooldown_hours < 1` albo zły `quiet_hours` kończą się `FAILED policies`
+i exit 2 — zanim powstanie jakakolwiek akcja. Brak trafień w dry-run nie
+tworzy `.agent`. `SUPPRESS <reguła> cooldown` i `SUPPRESS <reguła> cisza`
+pokazują, dlaczego wyzwalacz nie odpalił.
+
+Cooldown (`<ws>/.agent/proactive.json`, `rules.<name>.last_run`) zapisuje
+**tylko udany spawn** w `--run`; podgląd go nie zjada, a błąd spawnu nie
+blokuje następnej próby. Log `.agent/policies.log` ma linie
+`{"at","policy","effect","shadow"}` — format czytelny dla starego rdzenia.
+
+Worker to `python3 host/run.py -w <ws> --once --provider <ten sam>
+--session worker-<name>-<epoch> [--profile <nazwa>] "<action>"`, startowany
+w nowej sesji procesu (`start_new_session=True`), bez czekania; stdout/stderr
+idą do `.agent/workers/<sesja>.log`, a env dostaje `ARNDTAI_WORKER=1`.
+Ten znacznik jest jednocześnie bezpiecznikiem: `tick` uruchomiony w workerze
+kończy się natychmiast (exit 0, zero spawnów), więc reguła nie może
+wywołać samej siebie. Sesja `worker-*` jest tworzona pod podanym `id` tylko
+w procesie z `ARNDTAI_WORKER=1`; zwykłe `--session` z literówką nadal daje
+exit 2.
+
 ## Pomiar
 
 ```sh
@@ -474,6 +520,7 @@ host/
     memory.py         # sekcje, budżet, fakty/supersede, FTS5
     persona.py        # karta: pola, character_book, budżet, containment
     provider.py       # OpenAI-compatible: klucz, tools, tool_calls, redact
+    proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
     cli.py            # argumenty, kody wyjścia, raport
   tests/              # unittest (stdlib)
 profiles/             # przykłady: research, writer, ops

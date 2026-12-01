@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import unittest
 
@@ -125,6 +126,27 @@ class SelectTest(unittest.TestCase):
             ["profile", "project", "facts", "episodes", "fts"],
         )
 
+    def test_vault_is_kept_before_facts(self) -> None:
+        sections = [
+            section("profile", 400),  # 100
+            section("project", 200),  # 50
+            section("vault", 800),    # 200
+            section("facts", 800),    # 200
+        ]
+        kept = mem.select(sections, 400)  # 350 mieści się bez faktów
+        self.assertEqual([s.name for s in kept], ["profile", "project", "vault"])
+        self.assertLessEqual(sum(s.tokens for s in kept), 400)
+
+    def test_vault_falls_after_project_when_budget_shrinks(self) -> None:
+        sections = [
+            section("profile", 400),  # 100
+            section("project", 200),  # 50
+            section("vault", 800),    # 200
+            section("facts", 800),    # 200
+        ]
+        kept = mem.select(sections, 300)  # zostaje 150 miejsca: vault nie wchodzi
+        self.assertEqual([s.name for s in kept], ["profile", "project"])
+
 
 class ContextTest(WorkspaceCase):
     def test_no_files_means_empty_sections_without_error(self) -> None:
@@ -213,6 +235,90 @@ class FtsTest(WorkspaceCase):
         self.assertIsNone(mem.search_transcripts(self.ws, "cokolwiek"))
 
 
+class VaultTest(WorkspaceCase):
+    def _vault(self, index: str | None = None) -> None:
+        path = self.ws / ".agent-memory" / "vault"
+        path.mkdir(parents=True)
+        if index is not None:
+            (path / "index.md").write_text(index, encoding="utf-8")
+
+    def test_absent_vault_means_no_section(self) -> None:
+        names = [s.name for s in mem.context_sections("x", self.ws, level="pro")]
+        self.assertNotIn("vault", names)
+        self.assertIsNone(mem.vault_section(self.ws))
+
+    def test_empty_vault_means_no_section(self) -> None:
+        self._vault()
+        self.assertIsNone(mem.vault_section(self.ws))
+
+    def test_index_and_notes_build_a_section_with_header(self) -> None:
+        self._vault("# Second brain — index\n\n- [Nota](nota.md)\n")
+        vault = self.ws / ".agent-memory" / "vault"
+        (vault / "nota.md").write_text("# Nota\n\ntresc notatki", encoding="utf-8")
+        (vault / "druga.md").write_text("# Druga\n\ninna tresc", encoding="utf-8")
+
+        found = mem.vault_section(self.ws)
+        self.assertIsNotNone(found)
+        assert found is not None
+        self.assertEqual(found.name, "vault")
+        self.assertEqual(found.priority, 2)
+        self.assertIn("(2 notatek, ~", found.text)
+        self.assertIn("tokenow)", found.text)
+        self.assertEqual(found.tokens, mem.estimate_tokens(found.text))
+        self.assertIn("- [Nota](nota.md)", found.text)
+        self.assertIn("tresc notatki", found.text)
+        self.assertIn("inna tresc", found.text)
+
+    def test_index_comes_first_then_notes_newest_first(self) -> None:
+        self._vault("# INDEX-MARKER\n")
+        vault = self.ws / ".agent-memory" / "vault"
+        old = vault / "stara.md"
+        new = vault / "nowa.md"
+        old.write_text("STARA-TRESC", encoding="utf-8")
+        new.write_text("NOWA-TRESC", encoding="utf-8")
+        os.utime(old, ns=(1_000_000_000, 1_000_000_000))
+        os.utime(new, ns=(2_000_000_000, 2_000_000_000))
+
+        text = mem.vault_section(self.ws).text
+        self.assertLess(text.index("INDEX-MARKER"), text.index("NOWA-TRESC"))
+        self.assertLess(text.index("NOWA-TRESC"), text.index("STARA-TRESC"))
+
+    def test_non_utf8_note_is_skipped(self) -> None:
+        self._vault("# index\n")
+        vault = self.ws / ".agent-memory" / "vault"
+        (vault / "dobra.md").write_text("DOBRA-TRESC", encoding="utf-8")
+        (vault / "zla.md").write_bytes(b"\xff\xfe ZLA")
+
+        found = mem.vault_section(self.ws)
+        assert found is not None
+        self.assertIn("DOBRA-TRESC", found.text)
+        self.assertNotIn("ZLA", found.text)
+        self.assertIn("(1 notatek, ~", found.text)
+
+    def test_lite_level_does_not_read_the_vault(self) -> None:
+        self._vault("# index\n\n- [Nota](nota.md)\n")
+        (self.ws / ".agent-memory" / "vault" / "nota.md").write_text(
+            "TRESC", encoding="utf-8"
+        )
+        names = [s.name for s in mem.context_sections("x", self.ws, level="lite")]
+        self.assertNotIn("vault", names)
+        names = [s.name for s in mem.context_sections("x", self.ws, level="ultra")]
+        self.assertIn("vault", names)
+
+    def test_rust_ingest_layout_is_visible_in_context(self) -> None:
+        # Dokladnie to, co zapisuje `vault::ingest` w rdzeniu.
+        self._vault("# Second brain — index\n\n- [Nota](nota.md)\n")
+        (self.ws / ".agent-memory" / "vault" / "nota.md").write_text(
+            "# Nota\n\ntresc", encoding="utf-8"
+        )
+        (self.ws / "profile.md").write_text("Profil", encoding="utf-8")
+        sections = {
+            s.name: s for s in mem.context_sections("x", self.ws, level="pro")
+        }
+        self.assertIn("Nota", sections["vault"].text)
+        self.assertIn("- [Nota](nota.md)", sections["vault"].text)
+
+
 class CliContextTest(WorkspaceCase):
     def _write_base(self) -> None:
         (self.ws / "profile.md").write_text("Profil: tester pamieci.", encoding="utf-8")
@@ -250,7 +356,7 @@ class CliContextTest(WorkspaceCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PROFILE research", result.stdout)
         self.assertIn("CONTEXT level=pro", result.stdout)
-        self.assertIn("SECTION facts priority=2", result.stdout)
+        self.assertIn("SECTION facts priority=3", result.stdout)
 
         cut = run_host(
             [
@@ -264,6 +370,55 @@ class CliContextTest(WorkspaceCase):
         self.assertIn("sections=1", cut.stdout)
         self.assertIn("SECTION profile", cut.stdout)
         self.assertNotIn("SECTION project", cut.stdout)
+
+    def _write_vault(self) -> None:
+        vault = self.ws / ".agent-memory" / "vault"
+        vault.mkdir(parents=True)
+        (vault / "index.md").write_text(
+            "# Second brain — index\n\n- [Nota](nota.md)\n", encoding="utf-8"
+        )
+        (vault / "nota.md").write_text(
+            "# Nota\n\ntresc notatki z vaulta", encoding="utf-8"
+        )
+
+    def test_show_context_prints_vault_before_facts(self) -> None:
+        self._write_base()
+        self._write_vault()
+        target = self.ws / "profiles"
+        target.mkdir()
+        shutil.copy(PROFILES / "research.json", target / "research.json")
+        result = run_host(
+            [
+                "-w", str(self.ws),
+                "--profile", "research",
+                "--show-context",
+                "zbierz notatki",
+            ]
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SECTION vault priority=2", result.stdout)
+        self.assertIn("(1 notatek, ~", result.stdout)
+        self.assertIn("tresc notatki z vaulta", result.stdout)
+        self.assertLess(
+            result.stdout.index("SECTION vault"), result.stdout.index("SECTION facts")
+        )
+
+    def test_show_context_without_vault_is_not_an_error(self) -> None:
+        self._write_base()
+        target = self.ws / "profiles"
+        target.mkdir()
+        shutil.copy(PROFILES / "research.json", target / "research.json")
+        result = run_host(
+            [
+                "-w", str(self.ws),
+                "--profile", "research",
+                "--show-context",
+                "zbierz notatki",
+            ]
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("SECTION vault", result.stdout)
+        self.assertIn("SECTION profile priority=0", result.stdout)
 
     def test_show_context_survives_non_utf8_files(self) -> None:
         (self.ws / "profile.md").write_bytes(b"\xff\xfe profil")

@@ -872,3 +872,31 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   biegnie przed transkryptem, wiec jego `store_error` jest tylko w strumieniu,
   a plik zaczyna sie od `task_start` i jednego `store`; (2) `--resume` bez
   transkryptu — raport jest tylko w strumieniu, plik nie powstaje.
+
+- [x] G55: vault drugiego mozgu w kontekscie pamieci hosta (T13b, #18)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
+  EXPECT: 320 testow unit + 43 integration (0 failed); host 217 (skip 1
+          z zbudowana binarka perimetru, 32 bez; +11 w `test_memory.py`: brak/empty vault
+          bez sekcji, `index.md` + notatki z naglowkiem `(N notatek, ~T tokenow)`,
+          kolejnosc index → najnowsza notatka, pominiety plik nie-UTF8, `lite`
+          bez vaulta a `pro`/`ultra` z vaultem, uklad `vault::ingest` widoczny,
+          budzet tnie fakty przed vaultem i vault po `project`, `--show-context`
+          z `SECTION vault priority=2` i exit 0, brak vaulta bez bledu);
+          `make verify-full` zielone, zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-01 — `host/ardntai_py/memory.py`: `PRIORITY` ma
+  `vault: 2` (przed `facts: 3`), `LEVEL_SECTIONS` daje vault na `pro`/`ultra`,
+  `vault_section` czyta `.agent-memory/vault/index.md` przez istniejący
+  `read_text` (nie-UTF8/OSError → pominięcie) oraz pliki `.md` bezpośrednio
+  w katalogu, sortowane `st_mtime_ns` malejąco z nazwą jako tie-break;
+  nagłówek podaje liczbę notatek i `estimate_tokens` treści, a budżet liczy
+  całą sekcję. `--show-context` bez zmian w `cli.py` drukuje
+  `SECTION vault priority=2 tokens=…`. `host/README.md` i `docs/STATUS.md`
+  opisują poziomy, kolejność i cięcie. `make verify-full` zielone, zero zmian
+  w `app/src/*`, zero nowych zależności (host: stdlib).
+  sha256: memory.py=fa91458571487eb25c3dd6e380ced03c16be43079c557aaeffd6c508ec5331d1,
+  test_memory.py=7ebd9da251c24f6789d76d2f15aa328d6837bbe00c74d91c01b4a3fc0c36152a,
+  README.md=888cbeb60504ec68bc765ae0c530fec085a6ef0e86efbc52ba551ad2ee6dd65c.
+  NOTE: `vault` czyta tylko pliki bezpośrednio w katalogu vaulta — podkatalogi
+  i pliki inne niż `.md` są ignorowane. Vault bez `index.md`, ale z notatkami,
+  nadal tworzy sekcję; pusty vault to brak sekcji.

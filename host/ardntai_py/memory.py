@@ -3,11 +3,17 @@
 Poziomy (zgodnie ze spec 2026-11-27):
 
 - `lite`  — `profile.md` + `memory/project.md`,
-- `pro`   — wyzej + `memory/facts.md` + `memory/episodes.md`,
+- `pro`   — wyzej + vault drugiego mozgu + `memory/facts.md` +
+  `memory/episodes.md`,
 - `ultra` — wyzej + `memory/graph.md`.
 
-Sekcje maja priorytet: `profile` (nigdy nie ucinany) > `project` > `facts` >
-`episodes` > `graph` > `fts`. Budzet jest szacowany jako `ceil(chars / 4)`.
+Vault to katalog `.agent-memory/vault/` zapisywany przez `memory.ingest`
+w rdzeniu: `index.md` plus notatki `.md` (bez podkatalogow). Sekcja `vault`
+najpierw pokazuje `index.md`, potem notatki od najnowszej.
+
+Sekcje maja priorytet: `profile` (nigdy nie ucinany) > `project` > `vault` >
+`facts` > `episodes` > `graph` > `fts`. Budzet jest szacowany jako
+`ceil(chars / 4)`.
 Przepelnienie usuwa najpierw cala sekcje o najnizszym priorytecie; `profile`
 zostaje nawet wowczas, gdy sam przekracza budzet.
 
@@ -45,18 +51,23 @@ SECTION_FILES = {
 PRIORITY = {
     "profile": 0,
     "project": 1,
-    "facts": 2,
-    "episodes": 3,
-    "graph": 4,
-    "fts": 5,
+    "vault": 2,
+    "facts": 3,
+    "episodes": 4,
+    "graph": 5,
+    "fts": 6,
 }
 
 #: Sekcje obecne na danym poziomie (poza FTS, ktory zalezy od zapytania).
 LEVEL_SECTIONS = {
     "lite": ("profile", "project"),
-    "pro": ("profile", "project", "facts", "episodes"),
-    "ultra": ("profile", "project", "facts", "episodes", "graph"),
+    "pro": ("profile", "project", "vault", "facts", "episodes"),
+    "ultra": ("profile", "project", "vault", "facts", "episodes", "graph"),
 }
+
+#: Katalog drugiego mozgu zapisywany przez `memory.ingest` w rdzeniu.
+VAULT_DIR = ".agent-memory/vault"
+VAULT_INDEX = "index.md"
 
 #: Budzet nie uciania zadnej sekcji z tej listy.
 NEVER_CUT = frozenset({"profile"})
@@ -164,6 +175,64 @@ def profile_text(workspace: Path | str) -> str | None:
     return read_text(Path(workspace) / SECTION_FILES["profile"])
 
 
+def _note_mtime(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def vault_notes(workspace: Path | str) -> list[Path]:
+    """Notatki `.md` bezposrednio w vaultcie, od najnowszej.
+
+    `index.md` nie jest notatka (ma wlasne miejsce w sekcji). Podkatalogi sa
+    ignorowane, a plik, ktorego nie da sie odczytac, po prostu wypada.
+    """
+    try:
+        entries = list((Path(workspace) / VAULT_DIR).iterdir())
+    except OSError:
+        return []
+    notes: list[Path] = []
+    for path in entries:
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            continue
+        if path.suffix.lower() == ".md" and path.name != VAULT_INDEX:
+            notes.append(path)
+    return sorted(notes, key=lambda path: (-_note_mtime(path), path.name))
+
+
+def vault_section(workspace: Path | str) -> Section | None:
+    """Sekcja `vault`: `index.md`, potem notatki od najnowszej.
+
+    Brak vaulta, pusty vault i nie-UTF8 pliki daja `None` (albo pomijaja plik)
+    — drugi mozg nie moze wywrocic zadania. Naglowek podaje liczbe notatek
+    i szacunek tokenow samej tresci (bez naglowka).
+    """
+    workspace = Path(workspace)
+    index_text = read_text(workspace / VAULT_DIR / VAULT_INDEX)
+    parts: list[str] = []
+    if index_text:
+        parts.append(index_text)
+    notes = 0
+    for path in vault_notes(workspace):
+        text = read_text(path)
+        if not text:
+            continue
+        notes += 1
+        parts.append("## {}".format(path.name))
+        parts.append(text)
+    if not parts:
+        return None
+    body = "\n\n".join(parts)
+    header = "# Second brain vault ({} notatek, ~{} tokenow)".format(
+        notes, estimate_tokens(body)
+    )
+    return make_section("vault", header + "\n\n" + body)
+
+
 def _sections_from_files(workspace: Path, level: str) -> list[Section]:
     if level not in LEVELS:
         raise MemoryError(
@@ -172,6 +241,11 @@ def _sections_from_files(workspace: Path, level: str) -> list[Section]:
     workspace = Path(workspace)
     sections: list[Section] = []
     for name in LEVEL_SECTIONS[level]:
+        if name == "vault":
+            vault = vault_section(workspace)
+            if vault is not None:
+                sections.append(vault)
+            continue
         text = read_text(workspace / SECTION_FILES[name])
         if text:
             sections.append(make_section(name, text))

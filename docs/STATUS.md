@@ -12,6 +12,20 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 (TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog); w #10
 zostaje podłączenie listy sesji hosta.
 
+## 2026-12-01 — T13b: vault drugiego mózgu w kontekście pamięci (host)
+
+- `memory.py` ma sekcję `vault`: czyta `.agent-memory/vault/index.md` i pliki
+  `.md` bezpośrednio z tego katalogu (bez podkatalogów), z pominięciem
+  nie-UTF8/IOError. Kolejność: `index.md`, potem notatki od najnowszej
+  (mtime); nagłówek podaje liczbę notatek i szacunek tokenów.
+- Poziomy: `lite` bez vaulta, `pro`/`ultra` z vaultem. Priorytet:
+  `profile` (nigdy nie ucinany) > `project` > `vault` > `facts` > `episodes` >
+  `graph` > `fts`; budżet tnie fakty przed vaultem. `--show-context` pokazuje
+  `SECTION vault priority=2`, a brak vaulta to zero sekcji, nie błąd.
+- Dowód: 11 nowych testów hosta (`test_memory.py`: brak/notatki/kolejność/
+  nie-UTF8/poziomy/układ z `vault::ingest`/budżet/CLI), bramka G55;
+  `make verify-full` zielone, zero zmian w `app/src/*`.
+
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
 - **Pomiar kodu:** 309 testów unit + 43 integration, demo 47/47, 27 plików

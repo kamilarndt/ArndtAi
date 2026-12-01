@@ -434,9 +434,10 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
 ## Proaktywność: `--tick` / `--tick --run` (T13a, #17)
 
 Host sprawdza reguły **bez modelu i bez sieci**. Aktywne reguły leżą
-w `policies/*.json` workspace (ten sam katalog co w starym rdzeniu), a plik
-`policies/example.json` w repo jest tylko przykładem — świeży workspace go
-nie ma, więc nic nie działa (default-deny).
+w `policies/*.json` workspace (ten sam katalog co w starym rdzeniu).
+Przykłady (`host/examples/policies/`) są poza tym katalogiem — świeży
+workspace ich nie ma, więc nic nie działa (default-deny); `-w .` w repo
+też nie zamienia przykładów w aktywne reguły.
 
 ```sh
 python3 host/run.py -w /tmp/ws --tick          # dry-run: co by odpalilo
@@ -447,20 +448,25 @@ Reguła (JSON, bez nowych zależności):
 
 | pole | znaczenie |
 |---|---|
-| `name` | nazwa reguły; trafia do sesji `worker-<name>-<epoch>` i logu |
+| `name` | nazwa reguły; trafia do sesji `worker-<name>-<epoch>-<pid>` i logu |
 | `when` | `session_failed`, `denied` albo `idle_hours` |
 | `threshold` | minimum dla `denied` / `idle_hours` (domyślnie 1) |
 | `cooldown_hours` | okno blokady po udanym spawnie (>= 1, domyślnie 1) |
-| `quiet_hours` | `[od, do]` w godzinach **lokalnych**, także przez północ |
+| `quiet_hours` | `[od, do)` w godzinach **lokalnych**, także przez północ |
+| `shadow_days` | przez tyle dni od mtime pliku reguła tylko loguje (0 = od razu) |
+| `max_per_day` | globalny budżet odpalen/24 h; bierze najniższą wartość (0 = brak) |
 | `action` | treść zadania workera (wymagane, niepuste) |
 | `note` | opis dla człowieka (logowany razem z trafieniem) |
-| `profile` | opcjonalna nazwa profilu przekazywana workerowi |
+| `profile` | opcjonalna nazwa profilu; walidowana **przed** spawnem |
 
 Walidacja jest **fail-closed**: zły JSON, nieznane `when`, puste `action`,
-`cooldown_hours < 1` albo zły `quiet_hours` kończą się `FAILED policies`
-i exit 2 — zanim powstanie jakakolwiek akcja. Brak trafień w dry-run nie
-tworzy `.agent`. `SUPPRESS <reguła> cooldown` i `SUPPRESS <reguła> cisza`
-pokazują, dlaczego wyzwalacz nie odpalił.
+`cooldown_hours < 1`, zły `quiet_hours` (`od == do` też jest błędem) albo
+nieistniejący `profile` kończą się `FAILED policies` i exit 2 — zanim
+powstanie jakakolwiek akcja. Brak trafień w dry-run nie tworzy `.agent`.
+`SUPPRESS <reguła> cooldown|shadow|cisza|budzet` pokazuje, dlaczego
+wyzwalacz nie odpalił. Sygnały pomijają sesje `worker-*`, więc worker nie
+napędza kolejnego workera; odmowy są deduplikowane po
+`(at, tool, reason)` przy łączeniu transkryptu i `trigger_inbox`.
 
 Cooldown (`<ws>/.agent/proactive.json`, `rules.<name>.last_run`) zapisuje
 **tylko udany spawn** w `--run`; podgląd go nie zjada, a błąd spawnu nie
@@ -468,14 +474,18 @@ blokuje następnej próby. Log `.agent/policies.log` ma linie
 `{"at","policy","effect","shadow"}` — format czytelny dla starego rdzenia.
 
 Worker to `python3 host/run.py -w <ws> --once --provider <ten sam>
---session worker-<name>-<epoch> [--profile <nazwa>] "<action>"`, startowany
-w nowej sesji procesu (`start_new_session=True`), bez czekania; stdout/stderr
-idą do `.agent/workers/<sesja>.log`, a env dostaje `ARNDTAI_WORKER=1`.
-Ten znacznik jest jednocześnie bezpiecznikiem: `tick` uruchomiony w workerze
-kończy się natychmiast (exit 0, zero spawnów), więc reguła nie może
-wywołać samej siebie. Sesja `worker-*` jest tworzona pod podanym `id` tylko
-w procesie z `ARNDTAI_WORKER=1`; zwykłe `--session` z literówką nadal daje
-exit 2.
+--session worker-<name>-<epoch>-<pid> [--profile <nazwa>] -- "<action>"`,
+startowany w nowej sesji procesu (`start_new_session=True`), bez czekania;
+stdout/stderr idą do `.agent/workers/<sesja>.log` (tryb `0600`), a env
+dostaje `ARNDTAI_WORKER=1`. `--` sprawia, że action zaczynające się od `-`
+jest zadaniem, nie flagą. `tick --run` bierze `.agent/proactive.lock`
+(`O_CREAT|O_EXCL` + pid) i zwalnia go w `finally`; równoległy tick kończy
+się `tick: locked` (exit 0, zero spawnów). Po spawnie jest krótki
+`wait(0.2)`: natychmiastowy exit != 0 nie zapisuje cooldownu. Znacznik
+`ARNDTAI_WORKER=1` jest bezpiecznikiem: `tick` w workerze kończy się
+natychmiast (exit 0, zero spawnów). W tym env CLI przyjmuje tylko
+`--session worker-*` (i wymaga go); zwykłe `--session` z literówką nadal
+daje exit 2.
 
 ## Pomiar
 
@@ -522,6 +532,7 @@ host/
     provider.py       # OpenAI-compatible: klucz, tools, tool_calls, redact
     proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
     cli.py            # argumenty, kody wyjścia, raport
+  examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)
   tests/              # unittest (stdlib)
 profiles/             # przykłady: research, writer, ops
 personality/          # karta ArndtAi (card.json) + base.md

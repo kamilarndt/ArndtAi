@@ -27,24 +27,37 @@ zostaje podłączenie listy sesji hosta.
   zjada okna; błąd spawnu nie zapisuje cooldownu (następny tick próbuje
   ponownie). Log `.agent/policies.log` zachowuje format Rusta
   `{"at","policy","effect","shadow"}`.
-- **Cisza** `quiet_hours` liczona w godzinach lokalnych, okno przez północ
-  (`[22, 6]`) obsłużone jako suma przedziałów; trafienie w ciszy daje
-  `SUPPRESS … cisza` i zero spawnów.
+- **Cisza** `quiet_hours` liczona w godzinach lokalnych jako `[od, do)`;
+  `od == do` to błąd, a okno przez północ (`[22, 6)`) jest sumą
+  przedziałów. Trafienie w ciszy daje `SUPPRESS … cisza` i zero spawnów.
+- **Paritet shadow/budżet:** `shadow_days` liczy się od mtime pliku reguły
+  (świeża reguła tylko loguje), a `max_per_day` jest globalnym budżetem
+  odpalen/24 h (najniższa wartość); brak pól = brak limitu. Oba stany
+  wchodzą do cooldownu dopiero po udanym spawnie.
+- **Pętla i lock:** sygnały pomijają transkrypty `worker-*` (worker nie
+  napędza kolejnego workera), a odmowy są deduplikowane po
+  `(at, tool, reason)` między transkryptem a `trigger_inbox`.
+  `--tick --run` bierze `.agent/proactive.lock` (`O_CREAT|O_EXCL` + pid)
+  i zwalnia w `finally`; równoległy tick daje `tick: locked`, exit 0, zero
+  spawnów. Sesja ma sufiks pid, więc dwa ticki nie piszą tego samego logu.
 - **Worker:** `python3 host/run.py -w <ws> --once --provider <ten sam>
-  --session worker-<name>-<epoch> [--profile …] "<action>"`, nowa sesja
-  procesu (`start_new_session=True`), log `.agent/workers/<sesja>.log`,
-  `ARNDTAI_WORKER=1`. Host nie czeka na wynik. Ten sam znacznik jest
-  bezpiecznikiem: tick w workerze kończy się natychmiast (exit 0, zero
-  spawnów). `--session worker-*` tworzy nową sesję tylko przy tym env;
-  zwykła literówka w `--session` nadal daje exit 2.
-- **Testy:** 21 nowych w `host/tests/test_proactive.py` (default-deny, zły
-  JSON, nieznane `when`, puste `action`, cooldown, cisza przez północ,
-  `session_failed`, `denied` z inboxu, `idle_hours`, brak rekurencji, argv
-  i env workera, brak cooldownu po błędzie spawnu, sesja `worker-*`).
-  Host: **227 testów (skip 1)**; `make verify-full` zielone; zero nowych
-  zależności i zero zmian w `app/src/*`.
-- **Przykład:** `policies/example.json` (poza `.agent`, więc nieaktywny
-  w świeżym workspace). Opis: `host/README.md`, `policies/README.md`, G54.
+  --session worker-<name>-<epoch>-<pid> [--profile …] -- "<action>"`, nowa
+  sesja procesu (`start_new_session=True`), log `.agent/workers/<sesja>.log`
+  (`0600`), `ARNDTAI_WORKER=1`. Host nie czeka; krótki `wait(0.2)`
+  odrzuca natychmiastowy exit != 0 bez zapisu cooldownu. `--` chroni
+  action zaczynające się od `-`. W tym env CLI wymaga `--session worker-*`;
+  zwykła literówka w `--session` nadal daje exit 2. Profil reguły jest
+  walidowany przed spawnem.
+- **Testy:** 32 w `host/tests/test_proactive.py` (m.in. default-deny, zły
+  JSON, nieznane `when`, puste `action`, zły profil, cooldown, shadow,
+  `max_per_day`, cisza przez północ i granice, `session_failed`, `denied`
+  z inboxu i dedup, `idle_hours`, worker jako sygnał, lock równoległy,
+  brak rekurencji, env/sesja widoczne w logu, natychmiastowy błąd workera,
+  sesja `worker-*`). Host: **238 testów (skip 1)**; `make verify-full`
+  zielone; zero nowych zależności i zero zmian w `app/src/*`.
+- **Przykłady:** `host/examples/policies/` (poza aktywnym `policies/`, więc
+  nieaktywne w świeżym workspace i przy `-w .`). Opis: `host/README.md`,
+  `policies/README.md`, G54.
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 

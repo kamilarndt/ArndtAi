@@ -303,9 +303,28 @@ def main(argv: list[str] | None = None) -> int:
     # `id`, ale tylko gdy proces jest oznaczony przez rodzica jako worker.
     # Zwykly `--session` z literowka nadal konczy sie bledem uzycia.
     worker_new_session = False
+    worker_env = os.environ.get(proactive_mod.WORKER_ENV) == "1"
+    if worker_env and not session_id:
+        message = "worker: wymagane --session {}".format(
+            proactive_mod.WORKER_SESSION_PREFIX
+        )
+        print("FAILED session: {}".format(message), file=sys.stderr)
+        events.failure("session: {}".format(message))
+        return 2
     if session_id:
+        # W env workera wolno uzyc tylko id z prefiksem `worker-`: to nie
+        # furtka do tworzenia dowolnych sesji pod cudzym id.
+        if worker_env and not session_id.startswith(
+            proactive_mod.WORKER_SESSION_PREFIX
+        ):
+            message = "worker: session musi zaczynac sie od {}".format(
+                proactive_mod.WORKER_SESSION_PREFIX
+            )
+            print("FAILED session: {}".format(message), file=sys.stderr)
+            events.failure("session: {}".format(message))
+            return 2
         if not sessions_mod.session_exists(workspace, session_id):
-            if os.environ.get("ARNDTAI_WORKER") == "1":
+            if worker_env:
                 worker_new_session = True
             else:
                 message = "nieznana sesja: {}".format(session_id)

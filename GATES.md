@@ -875,48 +875,59 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G54: proaktywnosc hosta — `tick` default-deny, cooldown, cisza, worker (T13a, #17)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: 320 unit + 43 integration (0 failed); host 227 (skip 1; +21 w
-          `test_proactive.py`: default-deny bez `.agent`, zly JSON, nieznane
-          `when`, puste `action`, `cooldown_hours < 1`, odrzucenie zadania przy
-          `--tick`, `session_failed`, `denied` z transkryptu i inboxu,
-          `idle_hours` z mtime, brak stanu, cisza przez polnoc, dry-run bez
-          stanu, cooldown po udanym spawnie, brak cooldownu po bledzie
-          spawnu, brak rekurencji, argv/env workera, sesja `worker-*` tylko
-          z `ARNDTAI_WORKER=1`); `make verify-full` zielone, zero nowych
-          zaleznosci.
+  EXPECT: 320 unit + 43 integration (0 failed); host 238 (skip 1; 32 testy
+          w `test_proactive.py`: default-deny bez `.agent`, zly JSON, nieznane
+          `when`, puste `action`, `cooldown_hours < 1`, zly profil, granice
+          `quiet_hours`, odrzucenie zadania przy `--tick`, `session_failed`,
+          `denied` z transkryptu i inboxu oraz dedup `(at,tool,reason)`,
+          `idle_hours` z mtime, brak stanu, worker jako sygnal, cisza przez
+          polnoc, shadow, `max_per_day`, dry-run bez stanu, cooldown po
+          udanym spawnie, brak cooldownu po bledzie spawnu i po
+          natychmiastowym exit != 0, lock i zwolnienie locka, rownolegly
+          lock, brak rekurencji, env/sesja widoczne w logu workera, sesja
+          `worker-*` tylko z `ARNDTAI_WORKER=1`); `make verify-full` zielone,
+          zero nowych zaleznosci.
   CWD: .
   EVIDENCE: 2026-12-01 — `host/ardntai_py/proactive.py`: reguly z
   `policies/*.json` (stala kolejnosc, zduplikowane `name` to blad);
   **default-deny** (brak plikow = zero akcji i zero `.agent`), walidacja
   fail-closed (zly JSON / nieznane `when` / puste `action` /
   `cooldown_hours < 1` / zly `quiet_hours` / zly `profile` → `PolicyError`,
-  CLI exit 2 przed jakakolwiek akcja). Sygnaly: status ostatniego
-  `task_end`/`summary` (`FAILED*`), `denied` z najnowszego transkryptu
-  i `.agent/trigger_inbox.jsonl`, `idle_hours` z mtime najnowszego
-  transkryptu; brak transkryptu = brak stanu = brak wyzwalacza. Cooldown
+  CLI exit 2 przed jakakolwiek akcja). Profil reguly jest rozwiazywany
+  i walidowany przez `profiles.load_profile_by_name` **przed** spawnem.
+  Sygnaly: status ostatniego `task_end`/`summary` (`FAILED*`), `denied`
+  z najnowszego transkryptu i `.agent/trigger_inbox.jsonl` (dedup po
+  `(at,tool,reason)`), `idle_hours` z mtime najnowszego transkryptu;
+  transkrypty `worker-*` sa pomijane, wiec worker nie napedza kolejnego
+  workera; brak transkryptu = brak stanu = brak wyzwalacza. Cooldown
   (`rules.<name>.last_run`) zapisuje **tylko udany spawn** w `--run`;
-  dry-run nie tworzy `.agent/proactive.json` ani logu, a blad spawnu nie
-  zapisuje cooldownu. `quiet_hours` w godzinach lokalnych, okno przez
-  polnoc (`[22,6]`) jako suma przedzialow. Log `.agent/policies.log` ma
-  format Rusta `{"at","policy","effect","shadow"}`. Worker:
+  dry-run nie tworzy `.agent/proactive.json` ani logu. `shadow_days` liczy
+  sie od mtime pliku reguly, `max_per_day` jest globalnym budzetem
+  odpalen/24 h (najnizsza wartosc); oba bez wpisu przy dry-run/shadow.
+  `quiet_hours` to `[od,do)` w godzinach lokalnych (od != do), okno przez
+  polnoc jako suma przedzialow. Log `.agent/policies.log` ma format Rusta
+  `{"at","policy","effect","shadow"}`. Worker:
   `python3 host/run.py -w <ws> --once --provider <ten sam> --session
-  worker-<name>-<epoch> [--profile ...] "<action>"`, `start_new_session=True`,
-  bez czekania, log `.agent/workers/<sesja>.log`, env `ARNDTAI_WORKER=1`;
-  tick z tym env konczy sie natychmiast (exit 0, zero spawnow), wiec nie ma
-  rekurencji. `host/ardntai_py/cli.py`: `--tick`/`--run` bez zadania
-  i bez `--once`; konflikt z trybami zadania to exit 2; `--session
-  worker-*` tworzy nowa sesje tylko przy `ARNDTAI_WORKER=1`, zwykla
-  literowka nadal daje exit 2. `policies/example.json` to przyklad poza
-  `.agent` (swiezy workspace go nie ma). `host/README.md`,
+  worker-<name>-<epoch>-<pid> [--profile ...] -- "<action>"`,
+  `start_new_session=True`, log `.agent/workers/<sesja>.log` (0600), env
+  `ARNDTAI_WORKER=1`; krotki `wait(0.2)` odrzuca natychmiastowy exit != 0
+  bez zapisu cooldownu. `--tick --run` bierze `.agent/proactive.lock`
+  (`O_CREAT|O_EXCL` + pid) i zwalnia w `finally`; rownolegly tick daje
+  `tick: locked`, exit 0, zero spawnow. Tick z `ARNDTAI_WORKER=1` konczy
+  sie natychmiast. `host/ardntai_py/cli.py`: `--tick`/`--run` bez zadania
+  i bez `--once`; konflikt z trybami zadania to exit 2; w env workera
+  wymagane jest `--session worker-*`, zwykla literowka nadal daje exit 2.
+  Przyklady przeniesione do `host/examples/policies/` (poza aktywnym
+  `policies/`, wiec `-w .` nie zamienia ich w reguly). `host/README.md`,
   `policies/README.md` i `docs/STATUS.md` opisuja te same zasady.
   `make verify-full` zielone; zero zmian w `app/src/*`.
-  sha256: proactive.py=66c53f31dba20eb1891bf48e57175a875fb589aec3ac452e7483f24766ef8a5b,
-  cli.py=e9dcbc3cbfd66b3121f16d70d1976156e7cbb1778b8526a29cdf1e892a4b801c,
-  test_proactive.py=da09e51cac217c6a37904427c5db88b6160f2854ed0e3cac4af0556f3395f2c3,
+  sha256: proactive.py=7ae4251a2c66b9bc4001bc7d568c7d005ccd8a3091c64ef635dd84d8707c87e1,
+  cli.py=f435ea5f16c4f2cd2dfce68b4e39847eeb1ad2e39497cfe6cf5f72d45adea986,
+  test_proactive.py=1a94bf4379b8cb0fc94dac362a46083d9103d2bbf1b81e119d84270372316e05,
   example.json=3d55ac8384c234092416c21357daa2194df881f5e81a97d9a6c4bf137fd9d5bc.
   NOTE: to parytet semantyki `app/src/proactive.rs`, nie kopiowanie kodu.
-  `shadow_days` i `max_per_day` zostaja w starym rdzeniu; host ich nie
-  implementuje i ignoruje w plikach regul. Cooldown jest per regula i liczy
-  sie od faktycznego uruchomienia, wiec podglad nie zjada okna — roznica
-  swiadoma wzgledem `tick` Rusta (tam dry-run loguje efekt). Worker nie
-  czeka na wynik, wiec `tick --run` nie blokuje wolajacego.
+  Cooldown jest per regula i liczy sie od faktycznego uruchomienia, wiec
+  podglad nie zjada okna — roznica swiadoma wzgledem `tick` Rusta (tam
+  dry-run loguje efekt). Worker nie czeka na wynik, wiec `tick --run` nie
+  blokuje wolajacego; natychmiastowy blad jest jednak wykrywany krotkim
+  waitem, zeby nie zjadl cooldownu.

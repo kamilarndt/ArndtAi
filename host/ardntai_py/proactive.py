@@ -3,8 +3,8 @@
 Ten moduł przenosi semantykę `app/src/proactive.rs` do hosta Pythona:
 
 - aktywne reguły: `policies/*.json` w workspace (jak w starym rdzeniu),
-- przykład reguły: `policies/example.json` w repo — świeży workspace go nie
-  ma, więc nie jest aktywny,
+- przykład reguły: `host/examples/policies/` w repo — świeży workspace go
+  nie ma, więc nie jest aktywny;
 - log przebiegów: `.agent/policies.log` (ten sam format linii JSON co Rust:
   `{"at", "policy", "effect", "shadow"}`),
 - cooldown: `.agent/proactive.json` (`rules.<name>.last_run`),
@@ -21,8 +21,8 @@ Zasady, które muszą być prawdziwe naraz:
    workera (`tick --run`). Dry-run nic nie zapisuje, więc podgląd nie zjada
    okna. Błąd spawnu też nie zapisuje cooldownu (następny tick może
    spróbować ponownie).
-4. **Cisza** — `quiet_hours: [od, do]` w godzinach lokalnych; okno przez
-   północ (`[22, 6]`) jest sumą dwóch przedziałów.
+4. **Cisza** — `quiet_hours: [od, do)` w godzinach lokalnych; `start == end`
+   jest błędem, a okno przez północ (`[22, 6)`) jest sumą dwóch przedziałów.
 5. **Bez rekurencji** — `ARNDTAI_WORKER=1` kończy `tick` natychmiast
    (exit 0, zero spawnów), zanim ktokolwiek dotknie polityk.
 """
@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import profiles as profiles_mod
 from . import sessions as sessions_mod
 
 AGENT = Path(".agent")
@@ -48,7 +49,11 @@ LOG_FILE = AGENT / "policies.log"
 WORKERS_DIR = AGENT / "workers"
 TRANSCRIPTS = AGENT / "transcripts"
 TRIGGER_INBOX = AGENT / "trigger_inbox.jsonl"
+LOCK_FILE = AGENT / "proactive.lock"
 WORKER_ENV = "ARNDTAI_WORKER"
+WORKER_SESSION_PREFIX = "worker-"
+PROVIDERS = ("mock", "openai")
+DAY_SECONDS = 86_400
 
 WHEN = ("session_failed", "denied", "idle_hours")
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -69,6 +74,8 @@ class Policy:
     note: str
     profile: str | None
     path: Path
+    shadow_days: int = 0
+    max_per_day: int = 0
 
 
 @dataclass
@@ -156,9 +163,10 @@ def _parse_policy(path: Path) -> Policy:
                 "{}: `quiet_hours` musi byc lista [od, do]".format(path.name)
             )
         start, end = raw_quiet
-        if not (0 <= start <= 23 and 0 <= end <= 24):
+        if not (0 <= start <= 23 and 0 <= end <= 24) or start == end:
             raise PolicyError(
-                "{}: `quiet_hours` musi byc w zakresie 0..23 / 0..24".format(path.name)
+                "{}: `quiet_hours` musi byc [od, do) w zakresie 0..23 / 0..24"
+                " i od != do".format(path.name)
             )
         quiet = (start, end)
 
@@ -169,6 +177,9 @@ def _parse_policy(path: Path) -> Policy:
                 "{}: `profile` musi byc nazwa [A-Za-z0-9._-]".format(path.name)
             )
         profile = profile.strip()
+
+    shadow_days = _int_field(data, "shadow_days", 0, minimum=0, path=path)
+    max_per_day = _int_field(data, "max_per_day", 0, minimum=0, path=path)
 
     note = data.get("note")
     if not isinstance(note, str):
@@ -184,6 +195,8 @@ def _parse_policy(path: Path) -> Policy:
         note=note,
         profile=profile,
         path=path,
+        shadow_days=shadow_days,
+        max_per_day=max_per_day,
     )
 
 
@@ -213,6 +226,17 @@ def load_policies(workspace: Path) -> list[Policy]:
         raise PolicyError(
             "policies: zduplikowane nazwy: {}".format(", ".join(duplicates))
         )
+    # Profil jest czescia perimetru workera: nieistniejacy albo zepsuty plik
+    # to blad przed spawnem, nie cichy `FAILED profile` w tle.
+    for policy in policies:
+        if not policy.profile:
+            continue
+        try:
+            profiles_mod.load_profile_by_name(policy.profile, workspace)
+        except profiles_mod.ProfileError as exc:
+            raise PolicyError(
+                "{}: profil {!r}: {}".format(policy.name, policy.profile, exc)
+            ) from exc
     return policies
 
 
@@ -226,7 +250,13 @@ def _newest_transcript(workspace: Path) -> Path | None:
     if not directory.is_dir():
         return None
     try:
-        paths = [path for path in directory.glob("*.jsonl") if path.is_file()]
+        # Sesje `worker-*` nie sa sygnalem dla kolejnych regul: inaczej worker
+        # z FAILED napedzalby petle worker -> worker.
+        paths = [
+            path
+            for path in directory.glob("*.jsonl")
+            if path.is_file() and not path.stem.startswith(WORKER_SESSION_PREFIX)
+        ]
     except OSError:
         return None
     if not paths:
@@ -237,13 +267,18 @@ def _newest_transcript(workspace: Path) -> Path | None:
         return None
 
 
-def _denied_in_inbox(workspace: Path) -> int:
+def _denied_key(at, tool, reason) -> tuple:
+    return (at, tool, reason)
+
+
+def _denied_in_inbox(workspace: Path) -> set[tuple]:
+    """Klucze odmow z inboxu; te sama odmowa w transkrypcie nie liczy sie dwa razy."""
     path = Path(workspace) / TRIGGER_INBOX
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return 0
-    count = 0
+        return set()
+    keys: set[tuple] = set()
     for line in lines:
         line = line.strip()
         if not line:
@@ -253,8 +288,12 @@ def _denied_in_inbox(workspace: Path) -> int:
         except json.JSONDecodeError:
             continue
         if isinstance(event, dict) and event.get("kind") == "denied":
-            count += 1
-    return count
+            keys.add(
+                _denied_key(
+                    event.get("at"), event.get("tool"), event.get("reason")
+                )
+            )
+    return keys
 
 
 def signals(workspace: Path, now: int | None = None) -> Signals:
@@ -278,18 +317,22 @@ def signals(workspace: Path, now: int | None = None) -> Signals:
         result.idle_hours = int((moment - mtime) // 3600)
 
     status = "brak"
-    denied = 0
+    denied: set[tuple] = set()
     for event in sessions_mod.read_events(latest):
         kind = event.get("kind")
         data = event.get("data") or {}
         if kind == "denied":
-            denied += 1
+            denied.add(
+                _denied_key(
+                    event.get("at"), data.get("tool"), data.get("reason")
+                )
+            )
         if kind in ("task_end", "summary"):
             value = data.get("status")
             if isinstance(value, str) and value:
                 status = value
     result.last_status = status
-    result.denied = denied + _denied_in_inbox(workspace)
+    result.denied = len(denied | _denied_in_inbox(workspace))
     return result
 
 
@@ -306,7 +349,7 @@ def matches(policy: Policy, signal: Signals) -> bool:
 
 
 def in_quiet_hours(hour: int, start: int, end: int) -> bool:
-    """Czy godzina `hour` wpada w okno ciszy; `[22, 6]` przechodzi północ."""
+    """Czy godzina `hour` wpada w okno `[start, end)`; `[22, 6)` przechodzi północ."""
     if start == end:
         return False
     if start < end:
@@ -408,7 +451,9 @@ def worker_command(
     ]
     if policy.profile:
         argv.extend(["--profile", policy.profile])
-    argv.append(policy.action)
+    # `--` konczy opcje: action zaczynajace sie od `-` jest zadaniem, nie
+    # flaga hosta (np. `--stdin-tasks` nie przelaczy trybu).
+    argv.extend(["--", policy.action])
     return argv
 
 
@@ -433,7 +478,14 @@ def spawn_worker(
     argv = worker_command(
         workspace, policy, session_id, provider, python=python, run_py=run_py
     )
-    with open(log_path, "ab") as log:
+    # Log workera moze zawierac tresc zadania: nowy plik od razu 0600,
+    # a istniejacy dostaje ten tryb jawnie (open nie zmienia uprawnien).
+    fd = os.open(log_path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+    try:
+        os.chmod(log_path, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "ab") as log:
         return subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
@@ -450,37 +502,89 @@ def spawn_worker(
 # ---------------------------------------------------------------------------
 
 
-def tick(
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _lock_pid(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def acquire_lock(workspace: Path) -> bool:
+    """`O_CREAT|O_EXCL` + pid. Stary lock po crashu jest usuwany raz."""
+    path = Path(workspace) / LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            descriptor = os.open(
+                path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+            )
+        except FileExistsError:
+            if _pid_alive(_lock_pid(path)):
+                return False
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            continue
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+        return True
+    return False
+
+
+def release_lock(workspace: Path) -> None:
+    try:
+        (Path(workspace) / LOCK_FILE).unlink()
+    except OSError:
+        pass
+
+
+def _run_policies(
     workspace: Path,
+    policies: list[Policy],
+    moment: int,
     *,
-    now: int | None = None,
-    run: bool = False,
-    provider: str = "mock",
-    spawn: Callable[[Policy, str], object] | None = None,
-    out: Callable[[str], None] | None = None,
+    run: bool,
+    provider: str,
+    spawn: Callable[[Policy, str], object] | None,
+    emit: Callable[[str], None],
+    result: TickResult,
 ) -> TickResult:
-    """Jeden przebieg. `run=False` to dry-run: tylko wydruk, zero zapisu.
-
-    `spawn` jest wstrzykiwany w testach; domyślnie startuje prawdziwego
-    workera. `spawn` zwraca cokolwiek (np. pid) albo rzuca `OSError`.
-    """
-    emit = out or (lambda line: print(line, flush=True))
-    moment = int(time.time() if now is None else now)
-
-    # Bez rekurencji: worker nie może wywołać kolejnego ticka.
-    if os.environ.get(WORKER_ENV) == "1":
-        emit("tick: pominiety ({}=1, zero spawnow)".format(WORKER_ENV))
-        return TickResult()
-
-    result = TickResult()
-    policies = load_policies(workspace)
-    if not policies:
-        emit("tick: brak polityk — default-deny (zero akcji)")
-        return result
-
     signal = signals(workspace, moment)
     state = load_state(workspace) if (Path(workspace) / STATE_FILE).is_file() else {}
     rules = state.setdefault("rules", {})
+    raw_runs = state.get("runs", [])
+    runs = (
+        [
+            value
+            for value in raw_runs
+            if isinstance(value, int)
+            and not isinstance(value, bool)
+            and 0 <= moment - value < DAY_SECONDS
+        ]
+        if isinstance(raw_runs, list)
+        else []
+    )
+    # Budzet uwagi jest globalny, jak w Rust: najnizszy `max_per_day` wyznacza
+    # limit odpalen w oknie 24 h. Brak pola = brak limitu.
+    budget = min(
+        (policy.max_per_day for policy in policies if policy.max_per_day > 0),
+        default=0,
+    )
     hour = time.localtime(moment).tm_hour
 
     for policy in policies:
@@ -490,18 +594,35 @@ def tick(
             result.suppressed.append((policy.name, "cooldown"))
             emit("SUPPRESS {} cooldown ({}h)".format(policy.name, policy.cooldown_hours))
             continue
+        if policy.shadow_days > 0:
+            try:
+                created = policy.path.stat().st_mtime
+            except OSError:
+                created = 0
+            if created > 0 and moment - created < policy.shadow_days * DAY_SECONDS:
+                result.suppressed.append((policy.name, "shadow"))
+                emit("SUPPRESS {} shadow ({}d od pliku)".format(policy.name, policy.shadow_days))
+                if run:
+                    append_log(workspace, moment, policy.name, "shadow", shadow=True)
+                continue
         if policy.quiet_hours and in_quiet_hours(hour, *policy.quiet_hours):
             result.suppressed.append((policy.name, "cisza"))
             emit("SUPPRESS {} cisza {:02d}:00".format(policy.name, hour))
             if run:
                 append_log(workspace, moment, policy.name, "cisza — wstrzymane")
             continue
+        if budget > 0 and len(runs) >= budget:
+            result.suppressed.append((policy.name, "budzet"))
+            emit("SUPPRESS {} budzet {} odpalen/24h".format(policy.name, budget))
+            if run:
+                append_log(workspace, moment, policy.name, "budzet uwagi — wstrzymane")
+            continue
         result.hits.append(policy)
 
     if not result.hits:
         if not result.suppressed:
             emit("tick: brak trafien")
-        # Dry-run nie zostawia stanu; `--run` zostawia ślad, że sprawdził.
+        # Dry-run nie zostawia stanu; `--run` zostawia slad, ze sprawdzil.
         if run:
             append_log(workspace, moment, "-", "brak trafien")
         return result
@@ -516,27 +637,47 @@ def tick(
         return result
 
     for policy in result.hits:
-        session_id = "worker-{}-{}".format(policy.name, moment)
+        # pid w sesji: dwa rownolegle ticki nie moga trafic w ten sam plik.
+        session_id = "worker-{}-{}-{}".format(policy.name, moment, os.getpid())
         try:
             if spawn is None:
                 process = spawn_worker(workspace, policy, session_id, provider)
                 pid = getattr(process, "pid", None)
+                # Spawn != start: natychmiastowy exit != 0 (np. zle action)
+                # nie jest udanym uruchomieniem i nie zapisuje cooldownu.
+                code = None
+                try:
+                    code = process.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    code = None
+                if code is not None and code != 0:
+                    message = "{}: worker zakonczyl sie kodem {}".format(
+                        policy.name, code
+                    )
+                    result.errors.append(message)
+                    emit("FAILED " + message)
+                    append_log(
+                        workspace, moment, policy.name, "worker: blad exit {}".format(code)
+                    )
+                    continue
             else:
-                outcome = spawn(policy, session_id)
-                pid = outcome
+                pid = spawn(policy, session_id)
         except OSError as exc:
             message = "{}: blad spawnu: {}".format(policy.name, exc)
             result.errors.append(message)
             emit("FAILED " + message)
             append_log(workspace, moment, policy.name, "worker: blad {}".format(exc))
-            # Bez wpisu cooldownu: następny tick może spróbować ponownie.
+            # Bez wpisu cooldownu: nastepny tick moze sprobowac ponownie.
             continue
         result.fired.append((policy.name, session_id))
+        runs.append(moment)
+        runs = [value for value in runs if 0 <= moment - value < DAY_SECONDS]
         rules[policy.name] = {
             "last_run": moment,
             "session": session_id,
             "when": policy.when,
         }
+        state["runs"] = runs
         try:
             _save_state(workspace, state)
         except OSError as exc:
@@ -554,3 +695,68 @@ def tick(
         )
 
     return result
+
+
+def tick(
+    workspace: Path,
+    *,
+    now: int | None = None,
+    run: bool = False,
+    provider: str = "mock",
+    spawn: Callable[[Policy, str], object] | None = None,
+    out: Callable[[str], None] | None = None,
+) -> TickResult:
+    """Jeden przebieg. `run=False` to dry-run: tylko wydruk, zero zapisu.
+
+    `spawn` jest wstrzykiwany w testach; domyslnie startuje prawdziwego
+    workera. `spawn` zwraca cokolwiek (np. pid) albo rzuca `OSError`.
+    """
+    emit = out or (lambda line: print(line, flush=True))
+    moment = int(time.time() if now is None else now)
+
+    # Bez rekurencji: worker nie moze wywolac kolejnego ticka.
+    if os.environ.get(WORKER_ENV) == "1":
+        emit("tick: pominiety ({}=1, zero spawnow)".format(WORKER_ENV))
+        return TickResult()
+
+    if provider not in PROVIDERS:
+        raise PolicyError(
+            "provider {!r} nieznany (dozwolone: {})".format(
+                provider, ", ".join(PROVIDERS)
+            )
+        )
+
+    result = TickResult()
+    policies = load_policies(workspace)
+    if not policies:
+        emit("tick: brak polityk — default-deny (zero akcji)")
+        return result
+
+    if not run:
+        return _run_policies(
+            workspace,
+            policies,
+            moment,
+            run=False,
+            provider=provider,
+            spawn=spawn,
+            emit=emit,
+            result=result,
+        )
+
+    if not acquire_lock(workspace):
+        emit("tick: locked (.agent/proactive.lock, zero spawnow)")
+        return result
+    try:
+        return _run_policies(
+            workspace,
+            policies,
+            moment,
+            run=True,
+            provider=provider,
+            spawn=spawn,
+            emit=emit,
+            result=result,
+        )
+    finally:
+        release_lock(workspace)

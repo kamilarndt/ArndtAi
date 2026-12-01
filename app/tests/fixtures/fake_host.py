@@ -23,6 +23,36 @@ def emit(kind: str, **data: object) -> None:
 
 
 def main() -> int:
+    # T8c: lista sesji hosta — JSON czytany przez TUI, bez pętli i bez stanu.
+    if "--list-sessions" in sys.argv[1:]:
+        rows = [
+            {
+                "id": "s-t8c-new",
+                "task": "write a.txt :: alfa",
+                "started_at": 20,
+                "status": "DONE",
+                "steps": 2,
+                "tool_calls": 2,
+                "denied": 0,
+                "turns": 1,
+                "last_at": 20,
+            },
+            {
+                "id": "s-t8c-old",
+                "task": "read brak.txt",
+                "started_at": 10,
+                "status": "FAILED",
+                "steps": 1,
+                "tool_calls": 1,
+                "denied": 0,
+                "turns": 1,
+                "last_at": 10,
+            },
+        ]
+        sys.stdout.write(json.dumps(rows, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+        return 0
+
     # Nie-UTF8 bajt na stderr: pompa w kliencie musi go zdekodować lossy
     # i czytać dalej, a nie zatrzymać się na pierwszym błędzie dekodowania.
     sys.stderr.buffer.write(b"atrapa: \xff log startowy\n")

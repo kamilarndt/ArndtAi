@@ -176,6 +176,28 @@ Transkrypt: `.agent/transcripts/<session>.jsonl` (`task_start`, `tool_call`,
 `tool_result`, `tool_result_skipped`, `store_error`, `task_end`). To eksport;
 źródłem prawdy jest SQLite.
 
+### Sesje i wznowienie (T8c, #14)
+
+```sh
+python3 host/run.py -w /tmp/ws --list-sessions --json   # id, task, status, kroki, narzedzia
+python3 host/run.py -w /tmp/ws --session <id> "read a.txt"   # kolejna tura
+python3 host/run.py -w /tmp/ws --resume <id> "read a.txt"    # alias --session
+```
+
+`--list-sessions` czyta `.agent/state.db` w trybie `mode=ro` i transkrypty,
+sortuje od najnowszej i **nie tworzy stanu**: świeży workspace nie dostaje
+`.agent`, a istniejąca baza WAL może przy odczycie zostawić `-wal`/`-shm`
+(efekt SQLite, nie nowa sesja). `--session <id>` kontynuuje tę samą sesję:
+`id` zostaje, numer kroków startuje powyżej zapisanego, `tasks.id` dostaje
+kolejny numer (`<id>-2`, …), a historia rozmowy jest odtwarzana
+z transkryptu (`task_start`/`provider_decision`/`tool_*`) po każdej turze.
+Samo `--resume` nadal raportuje przerwaną sesję (`UNKNOWN`, bez powtórki);
+`--resume --session <id>` to błąd użycia.
+
+`--stdin-tasks`: **wszystkie linie to jedna sesja** (wspólne `id`, transkrypt
+i historia; kroki numerują dalej). To świadoma zmiana T8c — wcześniej każda
+linia zaczynała nową sesję.
+
 ## Profile (T7)
 
 Profil to JSON: `name`, `tools`, `memory` (`lite|pro|ultra`), `skills`,

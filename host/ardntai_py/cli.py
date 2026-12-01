@@ -11,8 +11,10 @@ Kody wyjścia:
 Tryby pracy (T8a):
 
 - jedno zadanie z argv (domyślnie, `--once` jawnie),
-- `--stdin-tasks`: linia = zadanie, wykonywane po kolei w tym samym
-  workspace i z tym samym perimetrem; po każdym zadaniu `summary`,
+- `--stdin-tasks`: linia = zadanie; **wszystkie linie to jedna sesja**
+  (ten sam `id`, jeden transkrypt, kroki dalej, historia z poprzednich tur)
+  w tym samym workspace i z tym samym perimetrem; po każdym zadaniu
+  `summary` (świadoma zmiana T8c — wcześniej każda linia miała nowe `id`),
 - `--json-events`: stdout wyłącznie eventy kontraktu v3
   (`docs/contracts/events.md`), logi postępu na stderr.
 """
@@ -31,8 +33,31 @@ from . import memory as memory_mod
 from . import persona as persona_mod
 from . import profiles as profiles_mod
 from . import provider as provider_mod
+from . import sessions as sessions_mod
 from .mcp import McpClient, McpError
 from .store import StoreError
+
+
+def normalize_argv(argv: list[str]) -> list[str]:
+    """`--resume <id>` → `--session <id>`; samo `--resume` zostaje recovery.
+
+    Identyfikator sesji hosta zaczyna się od `s-`, więc zadanie zaczynające
+    się od litery nie zostanie wzięte za sesję — stara składnia `--resume`
+    bez argumentu działa dalej.
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--resume" and index + 1 < len(argv):
+            candidate = argv[index + 1]
+            if candidate.startswith("s-"):
+                out.extend(["--session", candidate])
+                index += 2
+                continue
+        out.append(token)
+        index += 1
+    return out
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,7 +83,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="raportuj przerwana sesje z .agent/resume (bez powtarzania efektu)",
+        help="raportuj przerwana sesje z .agent/resume (bez powtarzania efektu);"
+        " `--resume <id>` to alias `--session <id>`",
+    )
+    parser.add_argument(
+        "--session",
+        default=None,
+        metavar="ID",
+        help="kontynuuj TE SAMA sesje (ten sam id, kolejna tura, kroki dalej)",
+    )
+    parser.add_argument(
+        "--list-sessions",
+        action="store_true",
+        help="wypisz sesje hosta (id, zadanie, status, kroki, narzedzia);"
+        " niczego nie tworzy",
+    )
+    parser.add_argument(
+        "--json-sessions",
+        action="store_true",
+        help="jak --list-sessions, ale JSON (format czytany przez TUI)",
     )
     prof = parser.add_mutually_exclusive_group()
     prof.add_argument(
@@ -119,7 +162,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--stdin-tasks",
         action="store_true",
-        help="czytaj zadania liniami ze stdin i wykonuj po kolei (ten sam workspace)",
+        help="czytaj zadania liniami ze stdin i wykonuj po kolei; wszystkie linie"
+        " to JEDNA sesja (kroki dalej, wspolna historia)",
     )
     parser.add_argument(
         "--once",
@@ -133,7 +177,44 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
+    argv = normalize_argv(list(argv) if argv is not None else sys.argv[1:])
     args = parser.parse_args(argv)
+
+    # Lista sesji to operacja tylko do odczytu: bez eventów, bez `.agent`,
+    # bez walidacji zadania. `--json-sessions` jest aliasem TUI.
+    if args.list_sessions or args.json_sessions:
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        rows = sessions_mod.list_sessions(workspace)
+        if args.json or args.json_sessions:
+            print(
+                json.dumps(
+                    [
+                        {
+                            key: row.get(key)
+                            for key in (
+                                "id",
+                                "task",
+                                "started_at",
+                                "status",
+                                "steps",
+                                "tool_calls",
+                                "denied",
+                                "turns",
+                                "last_at",
+                            )
+                        }
+                        for row in rows
+                    ],
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            for line in sessions_mod.render_lines(rows):
+                print(line)
+        return 0
 
     task = " ".join(args.task).strip()
     if not task and not args.resume and not args.show_context and not args.stdin_tasks:
@@ -142,6 +223,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--stdin-tasks czyta zadania ze stdin; nie podawaj zadania w argv")
     if args.stdin_tasks and args.resume:
         parser.error("--stdin-tasks nie laczy sie z --resume")
+    if args.resume and args.session:
+        parser.error(
+            "--resume (raport przerwanej sesji) nie laczy sie z --session <id>"
+        )
     if args.json_events and args.json:
         parser.error("--json i --json-events wykluczaja sie (oba pisza raport na stdout)")
     if args.json_events and args.show_context:
@@ -161,6 +246,25 @@ def main(argv: list[str] | None = None) -> int:
         print("blad: {}".format(message), file=sys.stderr)
         events.failure(message)
         return 2
+
+    # Kontynuacja sesji: nieznane `id` to błąd użycia (exit 2), zero efektu.
+    # Historię odtwarzamy na starcie i po każdej turze (`load_history`), bo
+    # transkrypt jest jedynym źródłem kontekstu dla kolejnej linii stdin.
+    session_id = args.session
+    history = None
+    if session_id:
+        if not sessions_mod.session_exists(workspace, session_id):
+            message = "nieznana sesja: {}".format(session_id)
+            print("FAILED session: {}".format(message), file=sys.stderr)
+            events.failure("session: {}".format(message))
+            return 2
+        history = sessions_mod.load_history(workspace, session_id)
+        if not args.json_events:
+            print(
+                "RESUME session={} history={}".format(session_id, len(history)),
+                file=sys.stderr,
+                flush=True,
+            )
 
     def emit(line: str) -> None:
         if not args.quiet:
@@ -347,6 +451,11 @@ def main(argv: list[str] | None = None) -> int:
 
     exit_code = 0
     executed = 0
+    current_session = session_id
+    current_history = history
+    # Pierwsza linia stdin z jawnym `--session` kontynuuje istniejącą sesję;
+    # kolejne linie zawsze kontynuują sesję założoną przez pierwszą.
+    continue_session = session_id is not None
     try:
         # Stdin jest czytany leniwie: zadanie startuje po swojej linii, bez
         # czekania na EOF. Kazde zadanie konczy sie `summary` (T8a).
@@ -383,6 +492,9 @@ def main(argv: list[str] | None = None) -> int:
                     persona_budget=args.persona_budget,
                     out=emit,
                     events=events,
+                    session_id=current_session,
+                    history=current_history,
+                    continue_session=continue_session,
                 )
             except loop_mod.PlanError as exc:
                 print("FAILED plan: {}".format(exc), file=sys.stderr)
@@ -409,6 +521,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(outcome.as_dict(), ensure_ascii=False, indent=2))
             if outcome.exit_code != 0:
                 exit_code = outcome.exit_code
+            # Jedno okno TUI = jedna sesja: kolejna linia stdin kontynuuje
+            # tę samą sesję (kroki dalej, jeden transkrypt), a nie tworzy
+            # nowej z nowym `id`. Historia jest odtwarzana po KAŻDEJ turze,
+            # więc druga linia widzi kontekst pierwszej (T8c review).
+            current_session = outcome.session_id
+            current_history = sessions_mod.load_history(workspace, current_session)
+            continue_session = True
 
         if args.stdin_tasks and executed == 0:
             print("FAILED plan: brak zadan na stdin", file=sys.stderr)

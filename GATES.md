@@ -875,36 +875,43 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G55: vault drugiego mozgu w kontekscie pamieci hosta (T13b, #18)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
-  EXPECT: 320 testow unit + 43 integration (0 failed); host 222 (skip 1
-          z zbudowana binarka perimetru, 32 bez; +16 w `test_memory.py`: brak/empty vault
+  EXPECT: 320 testow unit + 43 integration (0 failed); host 223 (skip 1
+          z zbudowana binarka perimetru, 32 bez; +17 w `test_memory.py`: brak/empty vault
           bez sekcji, `index.md` + notatki z naglowkiem `(N notatek, ~T tokenow)`,
           kolejnosc index → najnowsza notatka, pominiety plik nie-UTF8, `lite`
           bez vaulta a `pro`/`ultra` z vaultem, uklad `vault::ingest` widoczny po
           `profile`, budzet tnie fakty przed vaultem i vault po `project`,
           `--show-context` z `SECTION vault priority=2` i exit 0, brak vaulta bez
-          bledu, symlinki do `/etc/hostname` i pliku poza workspace nie sa sledzone,
-          symlink `index.md` pominiety, notatka 8 MB czytana tylko do budzetu,
+          bledu, symlinki plikow do `/etc/hostname` i pliku poza workspace nie sa
+          sledzone, symlink `index.md` pominiety, vault jako symlink katalogu poza
+          workspace daje zero sekcji, notatka 8 MB czytana tylko do budzetu,
           mtime z przyszlosci przyciety (kolejnosc po nazwie), limit 200 notatek);
           `make verify-full` zielone, zero nowych zaleznosci.
   CWD: .
   EVIDENCE: 2026-12-01 — `host/ardntai_py/memory.py`: `PRIORITY` ma
   `vault: 2` (przed `facts: 3`), `LEVEL_SECTIONS` daje vault na `pro`/`ultra`.
-  `vault_notes` filtruje przez `os.lstat` (tylko zwykły plik `.md`), odrzuca
-  symlinki, `Path.resolve().parent` musi równać się realnemu vaultowi, a mtime
-  z przyszłości jest przycinany do `time.time_ns()`; lista jest cięta do
-  `MAX_NOTES = 200`. `_read_note` otwiera przez
-  `os.open(..., O_RDONLY | O_NOFOLLOW)` i czyta najwyżej
+  `_open_vault` wymaga, żeby `lstat(workspace/.agent-memory/vault)` był
+  katalogiem, nie symlinkiem (`S_ISDIR`), `Path.resolve()` musi dać dokładnie
+  `<realny workspace>/.agent-memory/vault` (symlink vaulta lub rodzica →
+  `None`), a katalog jest otwierany
+  `os.open(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW)` i `fstat` porównuje
+  inode z `lstat` (TOCTOU). Lista i odczyt idą z fd katalogu
+  (`os.listdir(fd)`, `os.lstat(name, dir_fd=fd)`, `os.open(name, O_NOFOLLOW,
+  dir_fd=fd)`), więc containment liczy się od prawdziwego katalogu, nie od
+  celu linku. `_vault_note_names` odrzuca symlinki i podkatalogi, przycina
+  mtime z przyszłości do `time.time_ns()` i listę do `MAX_NOTES = 200`.
+  `_read_note_at` czyta najwyżej
   `min(MAX_NOTE_BYTES, pozostały_budżet*4 + 1)` bajtów, więc 8 MB notatka nie
   jest ładowana w całości; nie-UTF8 (poza obcięciem granicy znaku) jest
   pomijany. `vault_section` dostaje pozostały budżet po sekcjach o wyższym
   priorytecie, a `MAX_NOTE_BYTES = 256 KB`. `--show-context` bez zmian w
   `cli.py` drukuje `SECTION vault priority=2 tokens=…`. `host/README.md`
   i `docs/STATUS.md` opisują poziomy, kolejność, cięcie oraz brak podążania za
-  symlinkami i limity. `make verify-full` zielone, zero zmian w `app/src/*`,
-  zero nowych zależności (host: stdlib).
-  sha256: memory.py=72df67dea4838cd0f04153b14a2d75a33da5dfcf773862cbd4971e82f7b1cfd2,
-  test_memory.py=a6cb1c7b4f139e0be6494c167c05894f7869d98ee434b73bd154a57683e20453,
-  README.md=d9685e96b8e6973fab6a70a727f70583ee079cde4362a1fcd1c29c33749117dd.
+  symlinkami, wymóg realnego katalogu i limity. `make verify-full` zielone,
+  zero zmian w `app/src/*`, zero nowych zależności (host: stdlib).
+  sha256: memory.py=4990efa9491d9c7bbc2b1d89c8fd216776409c89299e38e782b85db8976d0d9d,
+  test_memory.py=cf74f73aedcf740750d6443b5fab5453318214668c78da7ef6c6cb4b12360310,
+  README.md=d8b31080b4b95f5b4aeb89dca6326a6da81e217d8adea5a7d5ceec25f9c1c899.
   NOTE: `vault` czyta tylko pliki bezpośrednio w katalogu vaulta — podkatalogi,
-  symlinki i pliki inne niż `.md` są ignorowane. Vault bez `index.md`, ale
-  z notatkami, nadal tworzy sekcję; pusty vault to brak sekcji.
+  symlinki plików i vault jako symlink katalogu są ignorowane. Vault bez
+  `index.md`, ale z notatkami, nadal tworzy sekcję; pusty vault to brak sekcji.

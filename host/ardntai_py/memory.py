@@ -10,8 +10,9 @@ Poziomy (zgodnie ze spec 2026-11-27):
 Vault to katalog `.agent-memory/vault/` zapisywany przez `memory.ingest`
 w rdzeniu: `index.md` plus notatki `.md` (bez podkatalogow). Sekcja `vault`
 najpierw pokazuje `index.md`, potem notatki od najnowszej. Czytanie jest
-zawężone: symlinki i pliki poza realnym vaultem są pomijane (`lstat`,
-`resolve`, `O_NOFOLLOW`), liczba notatek to `MAX_NOTES`, plik to najwyżej
+zawężone: sam katalog vaulta musi być realnym katalogiem (symlink daje zero
+sekcji), a symlinki plików i pliki poza realnym vaultem są pomijane (`lstat`,
+`resolve`, `O_NOFOLLOW`); liczba notatek to `MAX_NOTES`, plik to najwyżej
 `MAX_NOTE_BYTES`, a odczyt kończy się z budżetem.
 
 Sekcje maja priorytet: `profile` (nigdy nie ucinany) > `project` > `vault` >
@@ -188,86 +189,91 @@ def profile_text(workspace: Path | str) -> str | None:
     return read_text(Path(workspace) / SECTION_FILES["profile"])
 
 
-def _note_mtime(path: Path, now_ns: int | None = None) -> int:
-    """mtime do sortowania; z przyszlosci jest przycinany do `now`."""
+def _open_vault(workspace: Path | str) -> int | None:
+    """Otwiera realny katalog vaulta bez podazania za symlinkami.
+
+    `lstat` wymaga katalogu (nie symlinku), `resolve()` musi wskazac dokladnie
+    `<realny workspace>/.agent-memory/vault` (wiec symlink vaulta albo rodzica
+    jest odrzucany), a `O_DIRECTORY|O_NOFOLLOW` zamyka wyscig; `fstat` pilnuje,
+    ze otwarty fd to ten sam inode, ktory sprawdzil `lstat`. Zwraca fd do
+    zamkniecia przez wywolujacego albo `None`.
+    """
+    path = Path(workspace) / VAULT_DIR
     try:
-        mtime = os.lstat(path).st_mtime_ns
-    except OSError:
-        return 0
-    now = time.time_ns() if now_ns is None else now_ns
-    return min(mtime, now)
-
-
-def _is_plain_note(path: Path) -> bool:
-    """Czy to zwykly plik `.md` (nie symlink, nie katalog) w vaultcie."""
-    try:
-        mode = os.lstat(path).st_mode
-    except OSError:
-        return False
-    return stat.S_ISREG(mode) and path.suffix.lower() == ".md"
-
-
-def _real_vault(workspace: Path) -> Path | None:
-    try:
-        return (workspace / VAULT_DIR).resolve(strict=True)
+        checked = os.lstat(path)
     except OSError:
         return None
-
-
-def vault_notes(workspace: Path | str) -> list[Path]:
-    """Notatki `.md` bezposrednio w vaultcie, od najnowszej.
-
-    `index.md` nie jest notatka (ma wlasne miejsce w sekcji). Symlinki i
-    podkatalogi sa pomijane, mtime z przyszlosci jest przycinany do `now`,
-    a liczba notatek jest ograniczona do `MAX_NOTES`.
-    """
-    workspace = Path(workspace)
-    real = _real_vault(workspace)
-    if real is None:
-        return []
+    if stat.S_ISLNK(checked.st_mode) or not stat.S_ISDIR(checked.st_mode):
+        return None
     try:
-        entries = list((workspace / VAULT_DIR).iterdir())
+        real_workspace = Path(workspace).resolve(strict=True)
+        real_vault = path.resolve(strict=True)
+    except OSError:
+        return None
+    if real_vault != real_workspace / VAULT_DIR:
+        return None  # vault albo jego rodzic ucieka poza realny workspace
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        opened = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        return None
+    if (opened.st_dev, opened.st_ino) != (checked.st_dev, checked.st_ino):
+        os.close(fd)
+        return None
+    return fd
+
+
+def _vault_note_names(fd: int) -> list[tuple[str, int]]:
+    """Nazwy notatek `.md` z fd katalogu, od najnowszej, max `MAX_NOTES`.
+
+    `lstat(dir_fd=fd)` odrzuca symlinki i podkatalogi; mtime z przyszlosci
+    jest przycinany do `now`.
+    """
+    try:
+        names = os.listdir(fd)
     except OSError:
         return []
-    notes: list[Path] = []
-    for path in entries:
-        if not _is_plain_note(path) or path.name == VAULT_INDEX:
+    now = time.time_ns()
+    notes: list[tuple[str, int]] = []
+    for name in names:
+        if name == VAULT_INDEX or not name.lower().endswith(".md"):
             continue
         try:
-            if path.resolve().parent != real:
-                continue  # containment: realny plik musi lezec w realnym vaultcie
+            st = os.lstat(name, dir_fd=fd)
         except OSError:
             continue
-        notes.append(path)
-    now = time.time_ns()
-    notes.sort(key=lambda path: (-_note_mtime(path, now), path.name))
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        notes.append((name, min(st.st_mtime_ns, now)))
+    notes.sort(key=lambda item: (-item[1], item[0]))
     return notes[:MAX_NOTES]
 
 
-def _read_note(path: Path, real_vault: Path, max_bytes: int) -> str | None:
-    """Czytaj notatke bez podazania za symlinkami i bez wyjscia z vaulta.
+def _read_note_at(fd: int, name: str, max_bytes: int) -> str | None:
+    """Czytaj plik z fd katalogu, bez symlinkow i najwyzej `max_bytes`.
 
-    `lstat` odrzuca symlink, `resolve()` pilnuje realnego rodzica, a `O_NOFOLLOW`
-    zamyka wyscig miedzy sprawdzeniem a otwarciem. Czytamy najwyzej `max_bytes`
-    i dekodujemy UTF-8; nie-UTF8 plik jest pomijany.
+    `lstat(dir_fd=fd)` odrzuca symlinki, `O_NOFOLLOW` zamyka wyscig, a odczyt
+    jest ograniczony budzetem. Nie-UTF8 plik (poza obcieciem granicy znaku)
+    jest pomijany.
     """
-    clipped = path
     try:
-        if stat.S_ISLNK(os.lstat(clipped).st_mode):
-            return None
-        if clipped.resolve().parent != real_vault:
+        if not stat.S_ISREG(os.lstat(name, dir_fd=fd).st_mode):
             return None
     except OSError:
         return None
     try:
-        fd = os.open(clipped, os.O_RDONLY | os.O_NOFOLLOW)
+        note_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
     except OSError:
         return None
     chunks: list[bytes] = []
     total = 0
     try:
         while total < max_bytes:
-            chunk = os.read(fd, max_bytes - total)
+            chunk = os.read(note_fd, max_bytes - total)
             if not chunk:
                 break
             chunks.append(chunk)
@@ -275,7 +281,7 @@ def _read_note(path: Path, real_vault: Path, max_bytes: int) -> str | None:
     except OSError:
         return None
     finally:
-        os.close(fd)
+        os.close(note_fd)
     data = b"".join(chunks)
     try:
         text = data.decode("utf-8")
@@ -291,48 +297,52 @@ def vault_section(
 ) -> Section | None:
     """Sekcja `vault`: `index.md`, potem notatki od najnowszej.
 
-    Brak vaulta, pusty vault, symlinki i pliki nie-UTF8 sa pomijane — drugi
-    mozg nie moze wywrocic zadania. Czytamy tylko do wyczerpania `budget`
-    (bajty = `min(MAX_NOTE_BYTES, pozostale_znaki + 1)`), wiec duzy plik nie
-    zuzywa pamieci ponad budzet. Naglowek podaje liczbe notatek i szacunek
-    tokenow tresci.
+    Brak vaulta, vault-symlink, pusty vault, symlinki i pliki nie-UTF8 sa
+    pomijane — drugi mozg nie moze wywrocic zadania. Czytamy tylko do
+    wyczerpania `budget` (bajty = `min(MAX_NOTE_BYTES, pozostale_znaki + 1)`),
+    wiec duzy plik nie zuzywa pamieci ponad budzet. Naglowek podaje liczbe
+    notatek i szacunek tokenow tresci.
     """
-    workspace = Path(workspace)
-    real = _real_vault(workspace)
-    if real is None or budget <= 0:
+    if budget <= 0:
         return None
-    remaining = max(0, budget * 4 - VAULT_HEADER_RESERVE)
-    parts: list[str] = []
-    index_text = _read_note(
-        workspace / VAULT_DIR / VAULT_INDEX, real, min(MAX_NOTE_BYTES, remaining + 1)
-    )
-    if index_text:
-        chunk = index_text[:remaining]
-        parts.append(chunk)
-        remaining -= len(chunk)
+    fd = _open_vault(workspace)
+    if fd is None:
+        return None
+    try:
+        remaining = max(0, budget * 4 - VAULT_HEADER_RESERVE)
+        parts: list[str] = []
+        index_text = _read_note_at(
+            fd, VAULT_INDEX, min(MAX_NOTE_BYTES, remaining + 1)
+        )
+        if index_text:
+            chunk = index_text[:remaining]
+            parts.append(chunk)
+            remaining -= len(chunk)
 
-    notes = 0
-    truncated = False
-    for path in vault_notes(workspace):
-        if remaining <= 0:
-            break
-        heading = "## {}".format(path.name)
-        text = _read_note(path, real, min(MAX_NOTE_BYTES, remaining + 1))
-        if not text:
-            continue
-        avail = remaining - len(heading) - 2
-        if avail <= 0:
-            break
-        chunk = text[:avail]
-        if len(text) > avail:
-            chunk += "…"
-            truncated = True
-        parts.append(heading)
-        parts.append(chunk)
-        remaining -= len(heading) + 2 + len(chunk)
-        notes += 1
-        if truncated:
-            break
+        notes = 0
+        truncated = False
+        for name, _mtime in _vault_note_names(fd):
+            if remaining <= 0:
+                break
+            heading = "## {}".format(name)
+            text = _read_note_at(fd, name, min(MAX_NOTE_BYTES, remaining + 1))
+            if not text:
+                continue
+            avail = remaining - len(heading) - 2
+            if avail <= 0:
+                break
+            chunk = text[:avail]
+            if len(text) > avail:
+                chunk += "…"
+                truncated = True
+            parts.append(heading)
+            parts.append(chunk)
+            remaining -= len(heading) + 2 + len(chunk)
+            notes += 1
+            if truncated:
+                break
+    finally:
+        os.close(fd)
     if not parts:
         return None
     body = "\n\n".join(parts)

@@ -244,8 +244,10 @@ i szacunek tokenów. Brak vaulta to zero sekcji, nie błąd; pliki nie-UTF8 są
 pomijane.
 
 Czytanie jest zawężone: symlinki nie są śledzone (`lstat`, `Path.resolve()`
-z wymogiem realnego rodzica równego vaultowi, `os.open(O_NOFOLLOW)`), limit to
-200 notatek i 256 KB na plik, a odczyt kończy się wraz z budżetem
+z wymogiem realnego rodzica równego vaultowi, `os.open(O_NOFOLLOW)`), a sam
+katalog vaulta musi być zwykłym katalogiem — symlink vaulta (albo jego rodzica)
+poza workspace daje zero sekcji. Limit to 200 notatek i 256 KB na plik,
+a odczyt kończy się wraz z budżetem
 (`min(256 KB, pozostały budżet × 4 + 1)` bajtów), więc duża notatka jest
 ucinana, zamiast ładowana w całości.
 

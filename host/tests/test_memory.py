@@ -356,6 +356,28 @@ class VaultTest(WorkspaceCase):
         self.assertNotIn("SEKRETNY-INDEX", found.text)
         self.assertIn("NOTATKA", found.text)
 
+    def test_vault_directory_symlink_outside_is_rejected(self) -> None:
+        outside = Path(tempfile.mkdtemp(prefix="ardntai-evil-vault-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "index.md").write_text("# EVIL-INDEX", encoding="utf-8")
+        (outside / "evil.md").write_text("EVIL-NOTATKA", encoding="utf-8")
+        base = self.ws / ".agent-memory"
+        base.mkdir(parents=True)
+        os.symlink(outside, base / "vault")
+
+        self.assertIsNone(mem.vault_section(self.ws))
+        names = [s.name for s in mem.context_sections("x", self.ws, level="pro")]
+        self.assertNotIn("vault", names)
+
+        # Zwykly katalog po usunieciu symlinka dziala, a index jest pierwszy.
+        os.unlink(base / "vault")
+        (base / "vault").mkdir()
+        (base / "vault" / "index.md").write_text("# INDEX-OK", encoding="utf-8")
+        (base / "vault" / "nota.md").write_text("NOTATKA-OK", encoding="utf-8")
+        found = mem.vault_section(self.ws)
+        assert found is not None
+        self.assertLess(found.text.index("# INDEX-OK"), found.text.index("NOTATKA-OK"))
+
     def test_huge_note_is_read_only_to_the_budget(self) -> None:
         self._vault("# index\n")
         huge = self.ws / ".agent-memory" / "vault" / "ogromna.md"
@@ -368,8 +390,12 @@ class VaultTest(WorkspaceCase):
         self.assertIn("…", found.text)
 
         # Sama funkcja odczytu nie bierze wiecej niz limit budzetu.
-        real = mem._real_vault(self.ws)
-        text = mem._read_note(huge, real, 300 * 4 + 1)
+        fd = mem._open_vault(self.ws)
+        assert fd is not None
+        try:
+            text = mem._read_note_at(fd, "ogromna.md", 300 * 4 + 1)
+        finally:
+            os.close(fd)
         assert text is not None
         self.assertLessEqual(len(text.encode("utf-8")), 300 * 4 + 1)
 

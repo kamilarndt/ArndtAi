@@ -743,14 +743,20 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G52: sesje hosta i wznowienie w trybie TUI (T8c, #14)
   CHECK: make verify-full
-  EXPECT: 312 testow unit + 43 integration (0 failed), host 190 (skip 1;
-          8 nowych: 7 w `host/tests/test_sessions.py` i 1 w `test_provider.py`), `make verify` 5/5,
+  EXPECT: 312 testow unit + 43 integration (0 failed), host 194 (skip 1;
+          12 nowych: 9 w `host/tests/test_sessions.py`, 2 E2E historii
+          w `test_events.py`, 1 w `test_provider.py`), `make verify` 5/5,
           `cargo run -- demo` 47/47; `--list-sessions --json` na pustym
-          workspace zwraca `[]` i NIE tworzy `.agent`; dwie tury tej samej
-          sesji daja `steps` (1,2) bez duplikatu i `tasks` `<id>`/`<id>-2`;
-          nieznane `--session` to exit 2 bez stanu; TUI `--host` czyta liste
-          z `--list-sessions --json`, `Enter` ustawia `--session <id>`,
-          odtwarza transkrypt i pokazuje `kroki N · narzedzia M`.
+          workspace zwraca `[]` i nie tworzy stanu (swiezy workspace bez
+          `.agent`; istniejaca baza WAL moze dostac `-wal`/`-shm`); dwie tury
+          tej samej sesji daja kroki dalej bez duplikatu i `tasks`
+          `<id>`/`<id>-2`; nieznane `--session` to exit 2 bez stanu;
+          `--resume --session <id>` to blad uzycia; `--stdin-tasks` to jedna
+          sesja i druga tura widzi `messages` pierwszej; TUI `--host` czyta
+          liste z `--list-sessions --json`, `Enter` ustawia `--session <id>`,
+          odtwarza transkrypt plaski i zagniezdzony, a `kroki` licza sie
+          z `provider_decision` (takze bez `thought`, syntetyczna mysl
+          `plan: <tool>`), wiec nie ma `kroki 0`, gdy lista ma kroki > 0.
   CWD: .
   EVIDENCE: 2026-11-30 — `host/ardntai_py/sessions.py` (nowy): lista sesji
   z `state.db` otwartej `mode=ro` + `.agent/transcripts`; pola `id`, `task`,
@@ -779,6 +785,14 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   historia, liczniki). Ograniczenie: historia jest tekstowa (brak
   `tool_call_id` i pelnej tresci finalnej odpowiedzi w transkrypcie), wiec
   provider dostaje `thought` + `[OBSERVATION]`, nie natywne `tool_calls`
-  z przeszlosci. Zero nowych zaleznosci (host stdlib, TUI bez nowych crate).
+  z przeszlosci. Po review (2026-12-01): `current_history` jest odtwarzane
+  po KAZDEJ turze (druga linia stdin widzi pierwsza); E2E providera sprawdza
+  `--session <id>` i `messages` z poprzedniej tury; licznik decyzji w TUI
+  liczy `provider_decision` takze bez `thought` (syntetyczna mysl
+  `plan: <tool>` w replayu), a test TUI przechodzi na plaski transkrypt
+  produkcyjny i dodatkowo zagniezdzony; `--list-sessions` opisane jako
+  „nie tworzy stanu” z udokumentowanymi `-wal`/`-shm`; `--resume --session`
+  to blad uzycia; zostal jeden `gate RESUME` na ture (emiter w `loop.py`,
+  usuniety z `cli.py`). Zero nowych zaleznosci (host stdlib, TUI bez nowych crate).
   `make verify-full` zielone; stary tryb TUI (bez `--host`) bez zmian.
-  sha256: sessions.py `40f4b930cc7d31f0dc130bfc87f8b90eb77874c7215088d858322824860b5860`, test_sessions.py `93e93b65d68b6c2855d5c8e83235826139e2ddbc249d2767b9da25487b179f7f`, tui.rs `4c1824bea549b0b3b047396047f18318960cb54fe6018a6e7afbfb5bd8f98def`.
+  sha256: sessions.py `40f4b930cc7d31f0dc130bfc87f8b90eb77874c7215088d858322824860b5860`, cli.py `53a2b04c18c72a00334c8fdfe88419460ab244884be11fb7a0decf067d9eb86e`, loop.py `abeb175b67ff1d213648fe017d4acde5102cc21e57cdbe487765353a12a37929`, test_sessions.py `ea3d423e288be0a5a900544f87b92370294251a5f7c5f5317e3e17770189abb7`, test_events.py `0cc270a5c2e2eee9066acaf0b4b0325fd2b49ad911b2d411fbad915b469952d1`, tui.rs `59ee7af6f3eb4c1a2d177ce87b0bfa29d99e878a35117bfc0fe7cf979e065b23`.

@@ -163,9 +163,11 @@ a bramki zostają wyłącznie po stronie hosta (TUI ich nie duplikuje).
   sesje hosta z `.agent/state.db` i `.agent/transcripts`, od najnowszej;
   po każdym `summary` jest odświeżana, bez restartu TUI.
 - Druga linia wiersza ma rozdzielone liczniki: `kroki N` to decyzje modelu
-  (także `finish`), `narzedzia M` to wywołania narzędzi. Dzięki temu rozmowa
-  bez narzędzi nie kończy się mylącym `DONE · kroki 0`; stopka hosta ma ten
-  sam podział (`kroki N · narzedzia M`).
+  (`provider_decision`, także `finish` i decyzje bez tekstu — w replayu
+  dostają syntetyczną myśl `plan: <tool>`), `narzedzia M` to wywołania
+  narzędzi. Dzięki temu rozmowa bez narzędzi nie kończy się mylącym
+  `DONE · kroki 0`; stopka hosta ma ten sam podział
+  (`kroki N · narzedzia M`).
 - `Enter` na wierszu wznawia sesję: TUI zamyka stary proces hosta, odtwarza
   historię z `.agent/transcripts/<id>.jsonl` (`task_start`,
   `provider_decision`, `tool_*`, `task_end`) do scrollbacku i następny spawn

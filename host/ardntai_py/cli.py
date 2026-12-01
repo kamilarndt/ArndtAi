@@ -11,8 +11,10 @@ Kody wyjścia:
 Tryby pracy (T8a):
 
 - jedno zadanie z argv (domyślnie, `--once` jawnie),
-- `--stdin-tasks`: linia = zadanie, wykonywane po kolei w tym samym
-  workspace i z tym samym perimetrem; po każdym zadaniu `summary`,
+- `--stdin-tasks`: linia = zadanie; **wszystkie linie to jedna sesja**
+  (ten sam `id`, jeden transkrypt, kroki dalej, historia z poprzednich tur)
+  w tym samym workspace i z tym samym perimetrem; po każdym zadaniu
+  `summary` (świadoma zmiana T8c — wcześniej każda linia miała nowe `id`),
 - `--json-events`: stdout wyłącznie eventy kontraktu v3
   (`docs/contracts/events.md`), logi postępu na stderr.
 """
@@ -160,7 +162,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--stdin-tasks",
         action="store_true",
-        help="czytaj zadania liniami ze stdin i wykonuj po kolei (ten sam workspace)",
+        help="czytaj zadania liniami ze stdin i wykonuj po kolei; wszystkie linie"
+        " to JEDNA sesja (kroki dalej, wspolna historia)",
     )
     parser.add_argument(
         "--once",
@@ -220,6 +223,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--stdin-tasks czyta zadania ze stdin; nie podawaj zadania w argv")
     if args.stdin_tasks and args.resume:
         parser.error("--stdin-tasks nie laczy sie z --resume")
+    if args.resume and args.session:
+        parser.error(
+            "--resume (raport przerwanej sesji) nie laczy sie z --session <id>"
+        )
     if args.json_events and args.json:
         parser.error("--json i --json-events wykluczaja sie (oba pisza raport na stdout)")
     if args.json_events and args.show_context:
@@ -241,7 +248,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     # Kontynuacja sesji: nieznane `id` to błąd użycia (exit 2), zero efektu.
-    # Historię odtwarzamy raz — kolejne linie stdin są już w pamięci procesu.
+    # Historię odtwarzamy na starcie i po każdej turze (`load_history`), bo
+    # transkrypt jest jedynym źródłem kontekstu dla kolejnej linii stdin.
     session_id = args.session
     history = None
     if session_id:
@@ -251,18 +259,12 @@ def main(argv: list[str] | None = None) -> int:
             events.failure("session: {}".format(message))
             return 2
         history = sessions_mod.load_history(workspace, session_id)
-        emit_line = (
-            "RESUME session={} history={}".format(session_id, len(history))
-            if not args.json_events
-            else None
-        )
-        if emit_line:
-            print(emit_line, file=sys.stderr, flush=True)
-        events.emit(
-            "gate",
-            stage="RESUME",
-            detail="{} history={}".format(session_id, len(history)),
-        )
+        if not args.json_events:
+            print(
+                "RESUME session={} history={}".format(session_id, len(history)),
+                file=sys.stderr,
+                flush=True,
+            )
 
     def emit(line: str) -> None:
         if not args.quiet:
@@ -521,9 +523,10 @@ def main(argv: list[str] | None = None) -> int:
                 exit_code = outcome.exit_code
             # Jedno okno TUI = jedna sesja: kolejna linia stdin kontynuuje
             # tę samą sesję (kroki dalej, jeden transkrypt), a nie tworzy
-            # nowej z nowym `id`. Historia jest już w pamięci procesu.
+            # nowej z nowym `id`. Historia jest odtwarzana po KAŻDEJ turze,
+            # więc druga linia widzi kontekst pierwszej (T8c review).
             current_session = outcome.session_id
-            current_history = None
+            current_history = sessions_mod.load_history(workspace, current_session)
             continue_session = True
 
         if args.stdin_tasks and executed == 0:

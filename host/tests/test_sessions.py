@@ -25,6 +25,33 @@ class ListSessionsTest(WorkspaceCase):
             "--list-sessions nie moze tworzyc .agent/state.db",
         )
 
+    def test_list_on_existing_wal_db_touches_sidecars_but_creates_no_state(self) -> None:
+        # Udokumentowany efekt SQLite: odczyt istniejącej bazy WAL tworzy
+        # `-wal`/`-shm`. To nie jest nowy stan sesji — świeży workspace nie
+        # dostaje nawet `.agent` (test wyżej).
+        require_binary(self)
+        first = run_host(["-w", str(self.ws), "write a.txt :: alfa"])
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        state = self.ws / ".agent" / "state.db"
+        self.assertTrue(state.is_file())
+        for suffix in ("-wal", "-shm"):
+            (self.ws / ".agent" / ("state.db" + suffix)).unlink(missing_ok=True)
+
+        listed = run_host(["-w", str(self.ws), "--list-sessions", "--json"])
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        self.assertTrue(
+            (self.ws / ".agent" / "state.db-wal").is_file(),
+            "odczyt WAL zostawia sidecar -wal (SQLite)",
+        )
+        self.assertTrue(
+            (self.ws / ".agent" / "state.db-shm").is_file(),
+            "odczyt WAL zostawia sidecar -shm (SQLite)",
+        )
+        rows = json.loads(listed.stdout)
+        self.assertEqual([row["id"] for row in rows], [
+            (self.ws / ".agent" / "resume").read_text(encoding="utf-8").strip()
+        ])
+
     def test_json_sessions_alias_has_the_fields_tui_reads(self) -> None:
         result = run_host(["-w", str(self.ws), "--json-sessions"])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -38,6 +65,20 @@ class ListSessionsTest(WorkspaceCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("nieznana sesja", result.stderr)
         self.assertFalse((self.ws / ".agent").exists(), "brak stanu przy bledzie")
+
+    def test_resume_and_session_together_is_a_usage_error(self) -> None:
+        result = run_host(
+            [
+                "-w",
+                str(self.ws),
+                "--resume",
+                "--session",
+                "s-cokolwiek",
+                "read a.txt",
+            ]
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("nie laczy sie z --session", result.stderr)
 
     def test_resume_with_id_is_an_alias_for_session(self) -> None:
         result = run_host(

@@ -71,23 +71,30 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
   `--list-sessions [--json]` (alias `--json-sessions`) — czyta
   `.agent/state.db` w trybie `mode=ro` i `.agent/transcripts`, zwraca `id`,
   `task`, `started_at`, `status`, `steps` (decyzje), `tool_calls`, `turns`,
-  `last_at`, sortuje od najnowszej i **nie tworzy** `.agent`. `--session <id>`
-  (oraz `--resume <id>`) kontynuuje tę samą sesję: `id` zostaje, kolejne tury
-  dostają `tasks.id` `<id>-2`, `<id>-3`, a numer kroków startuje powyżej
-  zapisanego (`step_base`), więc `steps` nie łapie kolizji `(session_id,
-  step_id)`; nieznane `id` to exit 2 bez efektu. Historia wraca z transkryptu
-  (`task_start`/`provider_decision`/`tool_*`) do messages providera, a wejście
-  w sesję jest jawne w `gate RESUME` i `task_start.resume`. TUI `--host`
-  pokazuje listę sesji hosta (spawn `--list-sessions --json` na starcie,
-  odświeżenie po każdym `summary`), `Enter` odtwarza transkrypt i restartuje
-  hosta z `--session <id>`, a `n` zamyka proces starej sesji. Liczniki są
-  rozdzielone: `kroki N` = decyzje (`host_decisions`), `narzedzia M` =
-  wywołania — koniec mylącego `DONE · kroki 0` przy rozmowie. Testy: **312
-  unit + 43 integration** (3 nowe: 2 `host_client` z listą/resume i 1 TUI
-  host-list), host **190** (8 nowych: 7 w `host/tests/test_sessions.py` i 1 w `test_provider.py`; reszta
-  bez regresji). Ograniczenie: historia jest tekstowa — transkrypt nie ma
-  `tool_call_id` ani pełnej treści finalnej odpowiedzi, więc assistant dostaje
-  `thought`, a wynik narzędzia wraca jako `[OBSERVATION]` w `user`.
+  `last_at`, sortuje od najnowszej i **nie tworzy stanu**: świeży workspace
+  nie dostaje `.agent`, a odczyt istniejącej bazy WAL może zostawić
+  `-wal`/`-shm` (efekt SQLite). `--session <id>` (oraz `--resume <id>`)
+  kontynuuje tę samą sesję: `id` zostaje, kolejne tury dostają `tasks.id`
+  `<id>-2`, `<id>-3`, a numer kroków startuje powyżej zapisanego
+  (`step_base`), więc `steps` nie łapie kolizji `(session_id, step_id)`;
+  nieznane `id` to exit 2 bez efektu. Historia wraca z transkryptu
+  (`task_start`/`provider_decision`/`tool_*`) do messages providera **po
+  każdej turze**, także kolejnych linii `--stdin-tasks` (wszystkie linie =
+  jedna sesja; świadoma zmiana). Wejście w sesję jest jawne w `gate RESUME`
+  (dokładnie raz na turę) i `task_start.resume`. TUI `--host` pokazuje listę
+  sesji hosta (spawn `--list-sessions --json` na starcie, odświeżenie po
+  każdym `summary`), `Enter` odtwarza transkrypt (płaski `SessionLog` i
+  zagnieżdżone `data`) i restartuje hosta z `--session <id>`, a `n` zamyka
+  proces starej sesji. Liczniki są rozdzielone: `kroki N` = decyzje
+  (`provider_decision`, także bez tekstu — w replayu syntetyczna myśl
+  `plan: <tool>`), `narzedzia M` = wywołania; koniec mylącego
+  `DONE · kroki 0` przy rozmowie. Testy: **312 unit + 43 integration**
+  (3 nowe: 2 `host_client` z listą/resume i 1 TUI host-list), host **194**
+  (12 nowych: 9 w `test_sessions.py`, 2 E2E historii w `test_events.py`,
+  1 w `test_provider.py`; reszta bez regresji). Ograniczenie: historia jest
+  tekstowa — transkrypt nie ma `tool_call_id` ani pełnej treści finalnej
+  odpowiedzi, więc assistant dostaje `thought`, a wynik narzędzia wraca jako
+  `[OBSERVATION]` w `user`.
 
 ## Co działa (z dowodem)
 
@@ -121,7 +128,7 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G52. Host: 190 testów.
+   G39, G41–G52. Host: 194 testy.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

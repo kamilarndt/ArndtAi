@@ -4233,19 +4233,32 @@ fn host_transcript_events(events: &[Value]) -> Vec<Value> {
             }
             "provider_decision" => {
                 decisions += 1;
-                let thought = data
+                let raw = data
                     .get("thought")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                if !thought.trim().is_empty() {
-                    let step = data.get("step").cloned().unwrap_or(json!(decisions));
-                    out.push(json!({
-                        "at": at,
-                        "kind": "thought",
-                        "data": {"step": step, "thought": thought},
-                    }));
-                }
+                let tool = data
+                    .get("tool")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                // Decyzja liczy się także wtedy, gdy model nie zostawił
+                // tekstu. Dla decyzji narzędziowej syntetyczna myśl
+                // `plan: <tool>` trzyma licznik `kroki` równy liście.
+                let thought = if !raw.trim().is_empty() {
+                    raw
+                } else if !tool.trim().is_empty() {
+                    format!("plan: {}", tool)
+                } else {
+                    "finish".to_string()
+                };
+                let step = data.get("step").cloned().unwrap_or(json!(decisions));
+                out.push(json!({
+                    "at": at,
+                    "kind": "thought",
+                    "data": {"step": step, "thought": thought},
+                }));
             }
             "tool_call" => {
                 tools += 1;
@@ -7341,56 +7354,111 @@ mod tests {
         let ws = temp_ws("host-sessions");
         let dir = ws.join(".agent").join("transcripts");
         std::fs::create_dir_all(&dir).unwrap();
-        let body = [
-            serde_json::json!({"at": 10, "kind": "task_start", "data": {"task": "write a.txt :: alfa"}}),
-            serde_json::json!({"at": 11, "kind": "provider_decision", "data": {"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "alfa"}, "finish": false, "thought": "pisze alfa"}}),
-            serde_json::json!({"at": 12, "kind": "tool_call", "data": {"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "alfa"}}}),
-            serde_json::json!({"at": 13, "kind": "tool_result", "data": {"step": 1, "tool": "fs.write", "ok": true, "code": "", "bytes": 4, "output": "ok"}}),
-            serde_json::json!({"at": 14, "kind": "provider_decision", "data": {"step": 2, "tool": "", "args": {}, "finish": true, "thought": "gotowe"}}),
-            serde_json::json!({"at": 15, "kind": "task_end", "data": {"status": "DONE", "reason": "model zakonczyl zadanie"}}),
-        ]
-        .iter()
-        .map(|v| format!("{}\n", v))
-        .collect::<String>();
-        std::fs::write(dir.join("s-t8c-new.jsonl"), body).unwrap();
-
+        // Produkcyjny `SessionLog` pisze pola PŁASKO; stare/testowe wpisy
+        // mają `data`. Oba kształty muszą dać ten sam scrollback i liczniki.
+        // Pierwsza decyzja celowo nie ma `thought` — syntetyczna myśl
+        // `plan: fs.write` pilnuje, żeby `kroki` nie spadły do zera.
+        let payloads: Vec<(&str, serde_json::Value)> = vec![
+            (
+                "task_start",
+                serde_json::json!({"task": "write a.txt :: alfa"}),
+            ),
+            (
+                "provider_decision",
+                serde_json::json!({
+                    "step": 1,
+                    "tool": "fs.write",
+                    "args": {"path": "a.txt", "content": "alfa"},
+                    "finish": false
+                }),
+            ),
+            (
+                "tool_call",
+                serde_json::json!({"step": 1, "tool": "fs.write", "args": {"path": "a.txt", "content": "alfa"}}),
+            ),
+            (
+                "tool_result",
+                serde_json::json!({"step": 1, "tool": "fs.write", "ok": true, "code": "", "bytes": 4, "output": "ok"}),
+            ),
+            (
+                "provider_decision",
+                serde_json::json!({"step": 2, "tool": "", "args": {}, "finish": true, "thought": "gotowe"}),
+            ),
+            (
+                "task_end",
+                serde_json::json!({"status": "DONE", "reason": "model zakonczyl zadanie"}),
+            ),
+        ];
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("fixtures")
             .join("fake_host.py");
-        let mut opts = Options::new(ws.clone());
-        opts.host = true;
-        opts.start = Start::Sessions;
-        opts.host_cmd = Some(format!("python3 {}", fixture.display()));
-        let mut app = App::new(opts);
-        assert_eq!(
-            app.visible_sessions().len(),
-            2,
-            "lista z hosta, nie z .agent/sessions"
-        );
-        assert_eq!(app.visible_sessions()[0].id, "s-t8c-new");
-        assert_eq!(app.visible_sessions()[0].steps, 2, "kroki = decyzje");
 
-        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(app.view, View::Session, "Enter wchodzi w sesje hosta");
-        assert_eq!(app.host_resume.as_deref(), Some("s-t8c-new"));
-        assert!(app
-            .entries
-            .iter()
-            .any(|e| e.kind == Kind::Task && e.subject.contains("write a.txt")));
-        assert_eq!(app.status.as_deref(), Some("DONE"));
-        assert_eq!(app.steps, 2, "dwie decyzje, nie zero");
-        assert_eq!(app.tool_calls, 1, "jedno narzedzie");
-        let summary = app
-            .entries
-            .iter()
-            .find(|e| e.kind == Kind::Summary)
-            .expect("podsumowanie z transkryptu");
-        assert!(
-            summary.detail.contains("kroki 2") && summary.detail.contains("narzedzia 1"),
-            "kroki i narzedzia rozdzielnie: {:?}",
-            summary.detail
-        );
+        for flat in [true, false] {
+            let body = payloads
+                .iter()
+                .enumerate()
+                .map(|(index, (kind, data))| {
+                    let at = 10 + index;
+                    if flat {
+                        let mut map = data.as_object().cloned().unwrap_or_default();
+                        map.insert("kind".to_string(), serde_json::json!(kind));
+                        map.insert("at".to_string(), serde_json::json!(at));
+                        serde_json::Value::Object(map)
+                    } else {
+                        serde_json::json!({"at": at, "kind": kind, "data": data})
+                    }
+                })
+                .map(|value| format!("{}\n", value))
+                .collect::<String>();
+            std::fs::write(dir.join("s-t8c-new.jsonl"), body).unwrap();
+
+            let mut opts = Options::new(ws.clone());
+            opts.host = true;
+            opts.start = Start::Sessions;
+            opts.host_cmd = Some(format!("python3 {}", fixture.display()));
+            let mut app = App::new(opts);
+            assert_eq!(
+                app.visible_sessions().len(),
+                2,
+                "lista z hosta, nie z .agent/sessions (flat={})",
+                flat
+            );
+            assert_eq!(app.visible_sessions()[0].id, "s-t8c-new");
+            assert_eq!(app.visible_sessions()[0].steps, 2, "kroki = decyzje");
+
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert_eq!(app.view, View::Session, "Enter wchodzi w sesje hosta");
+            assert_eq!(app.host_resume.as_deref(), Some("s-t8c-new"));
+            assert!(app
+                .entries
+                .iter()
+                .any(|e| e.kind == Kind::Task && e.subject.contains("write a.txt")));
+            assert_eq!(app.status.as_deref(), Some("DONE"));
+            assert_eq!(
+                app.steps, 2,
+                "dwie decyzje (takze bez thought), nie zero (flat={})",
+                flat
+            );
+            assert_eq!(app.tool_calls, 1, "jedno narzedzie");
+            let summary = app
+                .entries
+                .iter()
+                .find(|e| e.kind == Kind::Summary)
+                .expect("podsumowanie z transkryptu");
+            assert!(
+                summary.detail.contains("kroki 2") && summary.detail.contains("narzedzia 1"),
+                "kroki i narzedzia rozdzielnie: {:?}",
+                summary.detail
+            );
+            assert!(
+                app.entries
+                    .iter()
+                    .any(|e| e.kind == Kind::Thought && e.subject.contains("plan: fs.write")),
+                "decyzja bez tekstu dostaje syntetyczna mysl (flat={})",
+                flat
+            );
+        }
         let _ = std::fs::remove_dir_all(&ws);
     }
 

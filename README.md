@@ -36,6 +36,8 @@ ardntai tui --host --provider mock             # TUI jako klient hosta Pythona
 ardntai --resume "dopisz druga linie"           # wznowienie po przerwaniu
 python3 host/run.py -w /tmp/ws --list-sessions --json   # sesje hosta (tylko odczyt)
 python3 host/run.py -w /tmp/ws --session <id> "read a.txt"  # kolejna tura tej sesji
+# --stdin-tasks: WSZYSTKIE linie to jedna sesja (kroki dalej, wspólna historia)
+printf 'write a.txt :: alfa\nread a.txt\n' | python3 host/run.py -w /tmp/ws --stdin-tasks
 ```
 
 Podgląd sesji w przeglądarce (tylko odczyt):
@@ -120,7 +122,7 @@ Komendy pomocnicze: `mcp` (serwer MCP na stdin/stdout), `skills`, `status`,
 | `ardntai run --resume "<dopisek>"` | wznowienie ostatniej sesji (at-most-once) |
 | `ardntai tui` | terminalowy interfejs (historia, `/model`, `/skills`, `/export`) |
 | `ardntai tui --host` | to samo UI, ale eventy i zadania idą do hosta Pythona (`--provider` domyślnie `openai`); lista sesji czyta `--list-sessions`, `Enter` wznawia `--session <id>` i odtwarza historię z `.agent/transcripts` |
-| `python3 host/run.py --list-sessions [--json]` | sesje hosta: `id`, zadanie, status, kroki (decyzje) i narzędzia; zero zapisu |
+| `python3 host/run.py --list-sessions [--json]` | sesje hosta: `id`, zadanie, status, kroki (decyzje) i narzędzia; **nie tworzy stanu** (świeży workspace bez `.agent`; odczyt istniejącej bazy WAL może zostawić `-wal`/`-shm`) |
 | `python3 host/run.py --session <id> "<zadanie>"` | kontynuacja tej samej sesji: ten sam `id`, kolejna tura, kroki dalej; historia z transkryptu |
 | `ardntai demo` | 47 sprawdzeń na realnych artefaktach |
 | `ardntai status` | stan workspace: sesje, pamięć, outbox, model |

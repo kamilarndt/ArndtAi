@@ -72,13 +72,13 @@ def kinds(events: list[dict]) -> list[str]:
     return [event["kind"] for event in events]
 
 
-def run_host_with_input(args: list[str], text: str, timeout: int = 60):
+def run_host_with_input(args: list[str], text: str, env: dict | None = None, timeout: int = 60):
     return subprocess.run(
         [sys.executable, str(RUN)] + args,
         input=text,
         capture_output=True,
         text=True,
-        env=host_env(),
+        env=env or host_env(),
         timeout=timeout,
     )
 
@@ -187,7 +187,9 @@ class UnknownEventTest(unittest.TestCase):
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 - nazwa wymagana przez http.server
         length = int(self.headers.get("Content-Length", "0"))
-        self.rfile.read(length)
+        raw = self.rfile.read(length)
+        # T8c: historia wznowienia sprawdzana jest po `messages` żądania.
+        self.server.requests.append(json.loads(raw.decode("utf-8")) if raw else {})
         status, payload = (
             self.server.replies.pop(0)
             if self.server.replies
@@ -210,6 +212,7 @@ class ProviderCase(WorkspaceCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.server.reply = (500, {"error": {"message": "boom"}})
         self.server.replies = []
+        self.server.requests = []
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self._stop)
@@ -233,7 +236,9 @@ class ProviderCase(WorkspaceCase):
         return files[0]
 
 
-def _tool_call(name: str, args: dict, call_id: str = "call-1") -> dict:
+def _tool_call(
+    name: str, args: dict, call_id: str = "call-1", content: str = ""
+) -> dict:
     return {
         "id": "cmpl-1",
         "model": "m-test",
@@ -243,7 +248,7 @@ def _tool_call(name: str, args: dict, call_id: str = "call-1") -> dict:
                 "finish_reason": "tool_calls",
                 "message": {
                     "role": "assistant",
-                    "content": "",
+                    "content": content,
                     "tool_calls": [
                         {
                             "id": call_id,
@@ -470,6 +475,144 @@ class ProviderJsonEventsTest(ProviderCase):
         self.assertEqual(events[-1]["data"]["status"], "FAILED_ERROR")
         self.assertNotIn(KEY, result.stdout + result.stderr)
         self.assertFalse((self.ws / "a.txt").exists(), "401 nie tworzy efektu")
+
+    def test_stdin_tasks_share_one_session_and_history(self) -> None:
+        # T8c review: druga linia stdin to ta sama sesja i widzi kontekst
+        # pierwszej — provider dostaje jej zadanie w `messages`.
+        require_binary(self)
+        self.server.replies = [(200, _finish("pierwsza")), (200, _finish("druga"))]
+        result = run_host_with_input(
+            [
+                "-w",
+                str(self.ws),
+                "--provider",
+                "openai",
+                "--json-events",
+                "--stdin-tasks",
+            ],
+            "pierwsze zadanie\ndrugie zadanie\n",
+            env=self.env(),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        events = events_of(result.stdout)
+        self.assertEqual(
+            [e["data"]["text"] for e in events if e["kind"] == "task"],
+            ["pierwsze zadanie", "drugie zadanie"],
+        )
+        files = list((self.ws / ".agent" / "transcripts").glob("*.jsonl"))
+        self.assertEqual(len(files), 1, "obie linie to jedna sesja")
+        starts = [json.loads(line) for line in files[0].read_text().splitlines()]
+        self.assertEqual(
+            len([e for e in starts if e["kind"] == "task_start"]),
+            2,
+            "dwie tury w jednym transkrypcie",
+        )
+        self.assertEqual(len(self.server.requests), 2)
+        second = self.server.requests[1]["messages"]
+        self.assertTrue(
+            any(
+                message.get("role") == "user"
+                and "pierwsze zadanie" in str(message.get("content"))
+                for message in second
+            ),
+            "druga tura musi dostac historie pierwszej: {}".format(second),
+        )
+
+    def test_session_flag_replays_history_and_continues_steps(self) -> None:
+        # T8c review: E2E `--session <id>` — ten sam id, kroki dalej,
+        # a pierwsze żądanie drugiej tury niesie rozmowę z transkryptu.
+        require_binary(self)
+        self.server.replies = [
+            (
+                200,
+                _tool_call(
+                    "fs.write",
+                    {"path": "a.txt", "content": "alfa"},
+                    content="mysl pierwsza",
+                ),
+            ),
+            (200, _finish("zapisane")),
+        ]
+        first = run_host(
+            [
+                "-w",
+                str(self.ws),
+                "--provider",
+                "openai",
+                "--json-events",
+                "write a.txt :: alfa",
+            ],
+            env=self.env(),
+            timeout=60,
+        )
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        session = (self.ws / ".agent" / "resume").read_text(encoding="utf-8").strip()
+
+        self.server.replies = [
+            (200, _tool_call("fs.read", {"path": "a.txt"})),
+            (200, _finish("druga tura")),
+        ]
+        second = run_host(
+            [
+                "-w",
+                str(self.ws),
+                "--provider",
+                "openai",
+                "--json-events",
+                "--session",
+                session,
+                "read a.txt",
+            ],
+            env=self.env(),
+            timeout=60,
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        events = events_of(second.stdout)
+        self.assertEqual(
+            [e["data"]["stage"] for e in events if e["kind"] == "gate"].count("RESUME"),
+            1,
+            "dokladnie jeden gate RESUME na ture",
+        )
+        messages = self.server.requests[-1]["messages"]
+        self.assertTrue(
+            any(
+                message.get("role") == "user"
+                and "write a.txt :: alfa" in str(message.get("content"))
+                for message in messages
+            ),
+            "poprzednie zadanie w historii: {}".format(messages),
+        )
+        self.assertTrue(
+            any(
+                message.get("role") == "assistant"
+                and "mysl pierwsza" in str(message.get("content"))
+                for message in messages
+            ),
+            "poprzednia decyzja w historii: {}".format(messages),
+        )
+        self.assertTrue(
+            any(
+                message.get("role") == "user"
+                and "[OBSERVATION]" in str(message.get("content"))
+                for message in messages
+            ),
+            "wynik narzedzia w historii: {}".format(messages),
+        )
+        self.assertEqual(
+            [(row[1], row[2]) for row in self.steps(session)],
+            # Tura 1: decyzja 1 = fs.write, decyzja 2 = finish. Tura 2
+            # startuje od 3, więc wiersze `steps` to 1 i 3 (bez kolizji).
+            [(1, "fs.write"), (3, "fs.read")],
+            "kroki numeruja dalej w tej samej sesji",
+        )
+        files = list((self.ws / ".agent" / "transcripts").glob("*.jsonl"))
+        self.assertEqual(len(files), 1)
+        lines = [json.loads(line) for line in files[0].read_text().splitlines()]
+        self.assertEqual(
+            len([e for e in lines if e["kind"] == "task_start"]),
+            2,
+            "dwie tury w jednym transkrypcie",
+        )
 
     def test_provider_failure_emits_error_then_summary(self) -> None:
         require_binary(self)

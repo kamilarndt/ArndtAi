@@ -99,6 +99,9 @@ Błędy: 401/403 **przed pierwszym efektem** → `FAILED provider` i exit 2.
 kłamałby „zero efektu”. Timeout, sieć, HTTP 5xx, zły/pusty JSON odpowiedzi
 albo złe `arguments` → `FAILED` (exit 4), bez powtórki efektu. Historia rozmowy niesie `assistant.tool_calls` i `role: tool`
 (observation); fallback JSON używa `assistant` + `user [OBSERVATION]`.
+Odtworzona historia po crashu w środku paczki domyka brakujące odpowiedzi
+syntetycznym `{"ok": false, "code": "INTERRUPTED"}`, więc każde
+`tool_call_id` ma `role: tool` i model nie dostaje błędu 400.
 
 Bezpieczeństwo: klucz nie trafia do argv ani do env dziecka — `mcp.child_env()`
 usuwa `ARNDTAI_API_KEY` przed spawnem perimetru, a `provider.redact()` czyści

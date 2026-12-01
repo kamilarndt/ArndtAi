@@ -824,7 +824,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G53: pelny slad audytu w transkrypcie hosta — te same kindy co strumien (T12, #16)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
-  EXPECT: 320 testow unit + 43 integration (0 failed); host 268 (skip 1; +11 w
+  EXPECT: 320 testow unit + 43 integration (0 failed); host 270 (skip 1; +11 w
           `test_transcript.py`: jawne `session_id` daje `task_start`, potem
           dokladnie jeden `store`, potem bramki; `task_start` + `store` i osiem
           bramek w kolejnosci dla kroku z narzedziem, `denied` profilu bez `tool_call`,
@@ -875,7 +875,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G54: proaktywnosc hosta — `tick` default-deny, cooldown, cisza, worker (T13a, #17)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: 320 unit + 43 integration (0 failed); host 268 (skip 1; 32 testy
+  EXPECT: 320 unit + 43 integration (0 failed); host 270 (skip 1; 32 testy
           w `test_proactive.py`: default-deny bez `.agent`, zly JSON, nieznane
           `when`, puste `action`, `cooldown_hours < 1`, zly profil, granice
           `quiet_hours`, odrzucenie zadania przy `--tick`, `session_failed`,
@@ -933,8 +933,8 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   waitem, zeby nie zjadl cooldownu.
 - [x] G55: vault drugiego mozgu w kontekscie pamieci hosta (T13b, #18)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
-  EXPECT: 320 testow unit + 43 integration (0 failed); host 268 (skip 1
-          z zbudowana binarka perimetru, 34 bez; +17 w `test_memory.py`: brak/empty vault
+  EXPECT: 320 testow unit + 43 integration (0 failed); host 270 (skip 1
+          z zbudowana binarka perimetru, 35 bez; +17 w `test_memory.py`: brak/empty vault
           bez sekcji, `index.md` + notatki z naglowkiem `(N notatek, ~T tokenow)`,
           kolejnosc index → najnowsza notatka, pominiety plik nie-UTF8, `lite`
           bez vaulta a `pro`/`ultra` z vaultem, uklad `vault::ingest` widoczny po
@@ -969,16 +969,16 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   zero zmian w `app/src/*`, zero nowych zależności (host: stdlib).
   sha256: memory.py=4990efa9491d9c7bbc2b1d89c8fd216776409c89299e38e782b85db8976d0d9d,
   test_memory.py=cf74f73aedcf740750d6443b5fab5453318214668c78da7ef6c6cb4b12360310,
-  README.md=d1f51b5b378b7dfede975dd51f91d8404cdc0a7d0389ab466ccaa09a5aab1cca.
+  README.md=f33c0a16ebb4a52d15acc24471f7eb6638b7bbcc5f7c50590d55929ee9ded808.
   NOTE: `vault` czyta tylko pliki bezpośrednio w katalogu vaulta — podkatalogi,
   symlinki plików i vault jako symlink katalogu są ignorowane. Vault bez
   `index.md`, ale z notatkami, nadal tworzy sekcję; pusty vault to brak sekcji.
 
 - [x] G56: sekwencyjne `tool_calls` w jednej decyzji modelu (T14, #19)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: 320 unit + 43 integration (0 failed); host 268 (skip 1 z zbudowana
-          binarka perimetru, 34 bez; +13 wzgledem stanu sprzed T14, m.in. w
-          `test_provider.py` i `test_events.py`: dwa `fs.write` w jednej decyzji → dwa pliki, dwa
+  EXPECT: 320 unit + 43 integration (0 failed); host 270 (skip 1 z zbudowana
+          binarka perimetru, 35 bez; +15 wzgledem stanu sprzed T14, m.in. w
+          `test_provider.py`, `test_sessions.py` i `test_events.py`: dwa `fs.write` w jednej decyzji → dwa pliki, dwa
           wiersze `steps` i dwa `role: tool` z `tool_call_id`; `fs.read`+
           `fs.list` → oba wyniki w kolejnej turze; `unknown` w pierwszym
           wywolaniu → drugi niewykonany i zero efektu; `DENIED` w drugim →
@@ -987,7 +987,9 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
           odrzucone; crash miedzy krokami → wczesniejszy `done`, nastepny
           `proposed`→`abandoned`/`unknown`; budzet wyczerpany paczka + finish
           → `DONE`, + narzedzia → `FAILED_BUDGET` przed efektem; historia
-          2 wywolan odtworzona jako 2 `role: tool`; pojedyncza decyzja bez
+          2 wywolan odtworzona jako 2 `role: tool`; przerwana paczka domyka
+          brakujace odpowiedzi syntetycznym `INTERRUPTED` (kazde id ma
+          `role: tool`), pelna paczka bez syntetyka; pojedyncza decyzja bez
           regresji); `make verify-full` zielone, zero nowych zaleznosci.
   CWD: .
   EVIDENCE: 2026-12-01 — `provider.Decision.tool_calls` (`ToolCall`: name,
@@ -1007,12 +1009,17 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   ture providera bez prawa do narzedzi — finish daje `DONE`, prosba o
   narzedzia `FAILED_BUDGET` przed efektem. `provider_decision` zapisuje pelna
   liste `calls` (`{name,args,id}` po redakcji), a `sessions.load_history`
-  odtwarza wszystkie `tool_calls` i `role: tool` po id; stare transkrypty bez
-  `calls` zachowuja tekstowy fallback `[OBSERVATION]`. `host/README.md`
+  odtwarza wszystkie `tool_calls` i `role: tool` po id; po crashu w srodku
+  paczki brakujace odpowiedzi dostaja syntetyczny
+  `{"ok": false, "code": "INTERRUPTED"}` (spojny z `abandoned`) w kolejnosci
+  wywolan, bez duplikowania istniejacych, wiec kazde `tool_call_id` ma
+  odpowiedz i OpenAI-compatible nie odrzuca historii (400). Stare transkrypty
+  bez `calls` zachowuja tekstowy fallback `[OBSERVATION]`. `host/README.md`
   i `docs/STATUS.md` opisuja semantyke, id, limit 8 i budzet. `make
   verify-full` zielone, zero zmian w `app/src/*`.
   sha256: provider.py=f03b1cdc4eeffacfccbcb3d7a75754c4931b927205eacc5b2aa49e653d7918de,
   loop.py=5f2092b26731d801faee1804f89af85c2a1b3bd080e576c432d676cd1faad051,
-  sessions.py=2f2d273b411bf4a439a81bebf8ad5a0912b879e685a5565f375cc818bb9ac10e,
+  sessions.py=ac22877496e01146ce9af942e05420d40932aa9416faf084693f2d29f9beff3a,
   test_provider.py=da8858b05fdd8e8c50a5154b31d03fae57fafce0424b324b5e0736e34e831e11,
-  README.md=d1f51b5b378b7dfede975dd51f91d8404cdc0a7d0389ab466ccaa09a5aab1cca.
+  test_sessions.py=3a8c97b82ed74a8b800b414889941825c74e5272b1f508b6698d216764126be9,
+  README.md=f33c0a16ebb4a52d15acc24471f7eb6638b7bbcc5f7c50590d55929ee9ded808.

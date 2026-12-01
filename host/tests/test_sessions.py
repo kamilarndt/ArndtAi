@@ -206,6 +206,87 @@ class HistoryTest(WorkspaceCase):
     def test_missing_transcript_is_empty_history_not_an_error(self) -> None:
         self.assertEqual(sessions_mod.load_history(self.ws, "s-brak"), [])
 
+    def _write_pack(self, session: str, *, results: int) -> None:
+        directory = self.ws / ".agent" / "transcripts"
+        directory.mkdir(parents=True, exist_ok=True)
+        events = [
+            {"at": 1, "kind": "task_start", "data": {"task": "dwa zapisy"}},
+            {
+                "at": 2,
+                "kind": "provider_decision",
+                "data": {
+                    "step": 1,
+                    "tool": "fs.write",
+                    "args": {"path": "a.txt", "content": "alfa"},
+                    "finish": False,
+                    "thought": "zapisuje",
+                    "calls": [
+                        {"name": "fs.write", "args": {"path": "a.txt"}, "id": "call-1"},
+                        {"name": "fs.write", "args": {"path": "b.txt"}, "id": "call-2"},
+                    ],
+                },
+            },
+        ]
+        for position in range(results):
+            events.append(
+                {
+                    "at": 3 + position,
+                    "kind": "tool_result",
+                    "data": {
+                        "step": 1 + position,
+                        "tool": "fs.write",
+                        "ok": True,
+                        "code": "",
+                        "bytes": 1,
+                        "output": {"path": "f{}.txt".format(position + 1)},
+                    },
+                }
+            )
+        events.append({"at": 9, "kind": "task_end", "data": {"status": "UNKNOWN"}})
+        path = directory / (session + ".jsonl")
+        path.write_text(
+            "\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8"
+        )
+
+    def test_interrupted_pack_gets_synthetic_tool_response(self) -> None:
+        session = "s-przerwana-paczka"
+        self._write_pack(session, results=1)
+
+        messages = sessions_mod.load_history(self.ws, session)
+        self.assertEqual(
+            [message["role"] for message in messages],
+            ["user", "assistant", "tool", "tool"],
+        )
+        assistant = messages[1]
+        self.assertEqual(
+            [call["id"] for call in assistant["tool_calls"]], ["call-1", "call-2"]
+        )
+        responses = [message["tool_call_id"] for message in messages[2:]]
+        self.assertEqual(
+            set(responses),
+            {call["id"] for call in assistant["tool_calls"]},
+            "kazde id musi miec odpowiedz",
+        )
+        self.assertEqual(len(responses), 2, "brak duplikatu istniejacej odpowiedzi")
+        self.assertEqual(
+            json.loads(messages[3]["content"]),
+            {"ok": False, "code": "INTERRUPTED"},
+        )
+
+    def test_complete_pack_has_no_synthetic_response(self) -> None:
+        session = "s-pelna-paczka"
+        self._write_pack(session, results=2)
+
+        messages = sessions_mod.load_history(self.ws, session)
+        self.assertEqual(
+            [message["role"] for message in messages],
+            ["user", "assistant", "tool", "tool"],
+        )
+        self.assertNotIn("INTERRUPTED", json.dumps(messages))
+        self.assertEqual(
+            [message["tool_call_id"] for message in messages[2:]], ["call-1", "call-2"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,8 +35,11 @@ sesji hosta.
 - Historia: `provider_decision.calls` zapisuje pełną listę
   `{name,args,id}` (z redakcją), a `sessions.load_history` odtwarza wszystkie
   `tool_calls` i odpowiadające im `role: tool` po `tool_call_id`; stare
-  transkrypty bez `calls` nadal dają tekstowe `[OBSERVATION]`.
-- Dowód: 13 nowych testów hosta względem 255 sprzed T14 (`test_provider.py`:
+  transkrypty bez `calls` nadal dają tekstowe `[OBSERVATION]`. Po crashu w
+  środku paczki brakującym odpowiedziom dopisuje syntetyczny
+  `{"ok": false, "code": "INTERRUPTED"}` (zgodny z `abandoned`), więc
+  historia nie kończy się assistantem bez odpowiedzi (OpenAI 400).
+- Dowód: 15 nowych testów hosta względem 255 sprzed T14 (`test_provider.py`:
   dwa `fs.write` w jednej
   decyzji → dwa pliki, dwa wiersze i dwa `role: tool`; `fs.read`+`fs.list` →
   oba wyniki w następnej turze; `unknown` w pierwszym → drugi niewykonany;
@@ -44,8 +47,10 @@ sesji hosta.
   plików i zero wierszy; 8 dozwolone / 9 odrzucone; crash między krokami →
   wcześniejszy `done`, następny `proposed`→`abandoned`/`unknown`; budżet
   wyczerpany paczką + finish → `DONE`, + narzędzia → `FAILED_BUDGET`;
-  pełna historia 2 wywołań z transkryptu), bramka G56; host **268 testów
-  (skip 1 z binarką, 34 bez)**; `make verify-full` zielone, zero nowych
+  pełna historia 2 wywołań z transkryptu; `test_sessions.py`: przerwana
+  paczka → dwa `role: tool` z syntetycznym `INTERRUPTED`, pełna paczka bez
+  syntetyka), bramka G56; host **270 testów
+  (skip 1 z binarką, 35 bez)**; `make verify-full` zielone, zero nowych
   zależności i zero zmian w `app/src/*`.
 
 ## 2026-12-01 — T13a: proaktywność hosta (#17)

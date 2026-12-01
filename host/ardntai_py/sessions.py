@@ -297,6 +297,47 @@ def _observation(data: dict) -> str:
     return "[OBSERVATION]\n" + _observation_body(data)
 
 
+def _close_tool_calls(messages: list[dict]) -> list[dict]:
+    """Każde `tool_call_id` z assistant musi mieć odpowiedź `role: tool`.
+
+    Po crashu w środku paczki transkrypt ma assistant z dwoma wywołaniami i
+    tylko pierwszy wynik; OpenAI-compatible odrzuca taką historię błędem 400
+    „tool_call_ids did not have response messages”. Brakujące odpowiedzi
+    dostają syntetyczny `{"ok": false, "code": "INTERRUPTED"}`, zgodny ze
+    stanem `abandoned`, w kolejności wywołań. Istniejące odpowiedzi nie są
+    duplikowane.
+    """
+    result: list[dict] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        result.append(message)
+        calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if not calls:
+            index += 1
+            continue
+        answered: set[str] = set()
+        cursor = index + 1
+        while cursor < len(messages) and messages[cursor].get("role") == "tool":
+            answered.add(str(messages[cursor].get("tool_call_id") or ""))
+            result.append(messages[cursor])
+            cursor += 1
+        for call in calls:
+            call_id = str(call.get("id") or "")
+            if call_id and call_id not in answered:
+                result.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": json.dumps(
+                            {"ok": False, "code": "INTERRUPTED"}, ensure_ascii=False
+                        ),
+                    }
+                )
+        index = cursor
+    return result
+
+
 def load_history(workspace: Path, session_id: str, *, max_messages: int = 80) -> list[dict]:
     """Messages providera odtworzone z transkryptu (bez `system`).
 
@@ -383,6 +424,7 @@ def load_history(workspace: Path, session_id: str, *, max_messages: int = 80) ->
                 )
             else:
                 messages.append({"role": "user", "content": _observation(data)})
+    messages = _close_tool_calls(messages)
     if len(messages) > max_messages:
         messages = messages[-max_messages:]
         # Historia ma zaczynać się od usera; samotny assistant/tool na

@@ -86,8 +86,12 @@ zostaje podłączenie listy sesji hosta.
   `OBSERVE` → `STOP_CHECK`), `thought`, `tool_call`, `tool_result`,
   `denied`, `tool_result_unknown`, `store_error`, `error`, `task_end`.
   Każdy wpis przechodzi tę samą redakcję co strumień (klucz nie trafia do
-  pliku), a `error` przy 401 jest dokładnie jeden i poprzedza `task_end`.
-  Testy hosta: **190** (skip 1; 7 nowych w `test_transcript.py`), G53.
+  pliku), a `error` przy 401 jest dokładnie jeden i poprzedza `task_end`
+  (`error` → `STOP_CHECK` → `task_end`). Recovery wiąże transkrypt przed
+  odzyskiwaniem, gdy sesja jest znana (jawne `session_id` albo pointer
+  `--resume` z istniejącym plikiem), a `--resume` dopisuje `task_end` tylko do
+  istniejącego transkryptu — dwa jawne wyjątki opisuje `events.md`.
+  Testy hosta: **193** (skip 1; 10 nowych w `test_transcript.py`), G53.
 
 ## Co działa (z dowodem)
 

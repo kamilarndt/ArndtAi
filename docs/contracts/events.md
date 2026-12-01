@@ -74,11 +74,27 @@ trafić do pliku nawet wtedy, gdy model wstawi go do `thought`, `args` albo
 `task` i `summary` nie są dublowane w transkrypcie: mają tam własne
 `task_start`/`task_end`. Kolejność bramek jest kolejnością wykonania:
 `RECEIVED` → `PLANNING` → `STEP_PROPOSED` → `SCOPE_CHECK` → `POLICY_CHECK` →
-`EXECUTING` → `OBSERVE` → `STOP_CHECK`, a `STOP_CHECK` poprzedza `task_end`.
+`EXECUTING` → `OBSERVE` → `STOP_CHECK`, a `STOP_CHECK` poprzedza `task_end`
+(także na ścieżce 401: `error` → `STOP_CHECK` → `task_end`).
 Host dopisuje też wpisy bogatsze od strumienia (`provider_decision`,
 `provider_error`, `tool_denied`, `tool_retry`, `tool_result_cached`) — to
 audyt, nie nowe typy kontraktu; konsument strumienia ich nie zobaczy.
 Transkrypt jest eksportem: źródłem prawdy pozostaje SQLite `.agent/state.db`.
+
+Dwa jawne wyjątki od „każdy event trafia do pliku”:
+
+1. **Nowe zadanie bez znanej sesji.** `recover_interrupted` biegnie przed
+   utworzeniem sesji nowego zadania. Gdy sesja jest już znana (jawne
+   `session_id` albo pointer `--resume` z istniejącym transkryptem), sink jest
+   wiązany **przed** recovery i `store_error` z odzyskiwania trafia do pliku.
+   Gdy sesji nie ma, ten `store_error` zostaje wyłącznie w strumieniu — nie ma
+   pliku, do którego mógłby należeć.
+2. **`--resume` bez transkryptu.** Raport `--resume` dopisuje `task_end`
+   (status i powód) do transkryptu wskazanej sesji tylko wtedy, gdy plik już
+   istnieje. Brak pliku nie jest błędem: `--resume` nie tworzy nowego
+   transkryptu, a raport (`store`, `task`, `STOP_CHECK`) idzie tylko
+   strumieniem.
+
 
 ## Klasy efektu (v3, ADR-006)
 

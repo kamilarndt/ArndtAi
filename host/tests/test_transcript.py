@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ardntai_py import loop as loop_mod
 from ardntai_py import profiles as profiles_mod
+from ardntai_py import store as store_mod
 from ardntai_py.events import EventStream
 from ardntai_py.mcp import ToolResult
 from util import (
@@ -242,6 +243,104 @@ class TranscriptKindOrderTest(unittest.TestCase):
         self.assertIn("nie powtarzaj", payload["message"])
 
 
+class RecoveryTranscriptTest(unittest.TestCase):
+    """Recovery i `--resume` też zostawiają ślad w transkrypcie (T12)."""
+
+    def setUp(self) -> None:
+        self.ws = workspace("ardntai-t12-recovery-")
+        self.addCleanup(cleanup, self.ws)
+
+    def _seed_crash(self, session: str = "s-crash") -> store_mod.Store:
+        store = store_mod.Store.for_workspace(self.ws)
+        store.init()
+        store.create_session(session, "przerwane zadanie")
+        store.create_task(session, session, "przerwane zadanie", "running")
+        store.proposed(
+            session, 1, "fs.append", '{"path": "a.txt", "content": "x"}'
+        )
+        (self.ws / ".agent" / "resume").write_text(session + "\n", encoding="utf-8")
+        return store
+
+    def _transcript(self, session: str = "s-crash") -> Path:
+        return self.ws / ".agent" / "transcripts" / (session + ".jsonl")
+
+    def _seed_transcript(self) -> Path:
+        path = self._transcript()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"kind": "task_start", "at": 1, "task": "stara tura"}) + "\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def _resume(self, store, events):
+        return loop_mod.run_task(
+            "wznow",
+            self.ws,
+            client=FakeClient(self.ws),
+            resume=True,
+            store=store,
+            out=lambda _line: None,
+            events=events,
+        )
+
+    def _entries(self, path: Path) -> list[dict]:
+        return [
+            json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+
+    def test_recovery_store_error_lands_in_the_pointer_transcript(self) -> None:
+        store = self._seed_crash()
+        path = self._seed_transcript()
+
+        def boom(*_args, **_kwargs):
+            raise store_mod.StoreError("dysk pelny")
+
+        store.mark_abandoned = boom
+        outcome = self._resume(store, EventStream(None))
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+
+        entries = self._entries(path)
+        errors = [entry for entry in entries if entry["kind"] == "store_error"]
+        self.assertEqual(len(errors), 1, "recovery: jeden store_error, bez duplikatu")
+        self.assertEqual(errors[0]["stage"], "recover")
+        self.assertIn("dysk pelny", errors[0]["message"])
+        kinds = [entry["kind"] for entry in entries]
+        self.assertLess(
+            kinds.index("store_error"),
+            kinds.index("task_end"),
+            "store_error z recovery musi byc przed task_end",
+        )
+        self.assertEqual(kinds[-2:], ["gate", "task_end"])
+        self.assertEqual(entries[-2]["stage"], "STOP_CHECK")
+
+    def test_resume_appends_task_end_to_the_existing_transcript(self) -> None:
+        store = self._seed_crash()
+        path = self._seed_transcript()
+        outcome = self._resume(store, EventStream(None))
+        self.assertEqual(outcome.status, loop_mod.UNKNOWN)
+        entries = self._entries(path)
+        self.assertEqual(entries[-2]["kind"], "gate")
+        self.assertEqual(entries[-2]["stage"], "STOP_CHECK")
+        self.assertEqual(entries[-2]["detail"], loop_mod.UNKNOWN)
+        self.assertEqual(entries[-1]["kind"], "task_end")
+        self.assertEqual(entries[-1]["status"], loop_mod.UNKNOWN)
+        self.assertIn("unknown", entries[-1]["reason"].lower())
+
+    def test_resume_without_transcript_creates_no_file(self) -> None:
+        store = self._seed_crash()
+        lines: list[str] = []
+        outcome = self._resume(store, EventStream(lines.append))
+        self.assertEqual(outcome.status, loop_mod.UNKNOWN)
+        self.assertFalse(
+            self._transcript().exists(),
+            "brak transkryptu to jawny wyjatek: --resume nie tworzy pliku",
+        )
+        stream = [json.loads(line)["kind"] for line in lines]
+        self.assertEqual(stream, ["store", "task", "gate"])
+        self.assertEqual(json.loads(lines[-1])["data"]["stage"], "STOP_CHECK")
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 - nazwa wymagana przez http.server
         length = int(self.headers.get("Content-Length", "0"))
@@ -362,7 +461,13 @@ class ProviderTranscriptTest(WorkspaceCase):
         errors = [entry for entry in entries if entry["kind"] == "error"]
         self.assertEqual(len(errors), 1, "transkrypt: tez dokladnie jeden error")
         self.assertIn("401", errors[0]["message"])
-        self.assertEqual(entries[-1]["kind"], "task_end")
+        kinds = [entry["kind"] for entry in entries]
+        self.assertEqual(kinds[-3:], ["error", "gate", "task_end"])
+        self.assertEqual(entries[-2]["stage"], "STOP_CHECK")
+        self.assertEqual(
+            entries[-2]["detail"], loop_mod.FAILED, "401 konczy sie FAILED"
+        )
+        self.assertEqual(entries[-1]["status"], loop_mod.FAILED)
 
     def test_key_is_redacted_in_args_thought_and_reason(self) -> None:
         require_binary(self)

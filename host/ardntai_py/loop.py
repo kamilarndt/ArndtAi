@@ -239,8 +239,10 @@ class SessionLog:
     def event(self, kind: str, **payload) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            # Ta sama redakcja co strumień (T12): klucz nie może trafić do
-            # pliku także wtedy, gdy wpis powstaje poza `EventStream`.
+            # Ta sama redakcja co strumień (T12). To ostatnia warstwa obrony
+            # (defense in depth): `EventStream` redaguje przed zapisem, a tu
+            # powtarzamy to dla wpisów spoza strumienia. Redakcja jest
+            # idempotentna — klucz już podmieniony zostaje podmieniony.
             payload = provider_mod.redact_obj(payload, self.secret)
             line = json.dumps(
                 {"kind": kind, "at": store_mod.now_ts(), **payload}, ensure_ascii=False
@@ -251,6 +253,17 @@ class SessionLog:
             # Transkrypt to eksport; jego awaria nie może udawać, że efekt
             # się nie stał, ani zablokować kroku.
             pass
+
+
+def _existing_log(workspace: Path, session_id: str, *, secret=None) -> SessionLog | None:
+    """`SessionLog` tylko dla istniejącego transkryptu (T12).
+
+    `--resume` nie tworzy nowego pliku: raport dotyczy sesji, która już
+    zostawiła transkrypt. Brak pliku to jawny wyjątek opisany w
+    `docs/contracts/events.md` (i G53), a nie cicha próżnia.
+    """
+    log = SessionLog(workspace, session_id, secret=secret)
+    return log if log.path.is_file() else None
 
 
 # ---------------------------------------------------------------------------
@@ -846,16 +859,19 @@ def _run_agent(
             message = provider_mod.redact(str(exc), secret)
             log.event("provider_error", step=index, code="AUTH", message=message)
             if not steps:
-                # `error` powstaje tutaj (jeden raz): transkrypt musi mieć go
-                # PRZED `task_end`. CLI doda tylko `summary` (T12).
+                # `error` powstaje tutaj (jeden raz): transkrypt musi mieć
+                # `error` → `STOP_CHECK` → `task_end`. CLI doda tylko
+                # `summary` (T12); ten sam prefiks co na ścieżce z krokami.
                 if events is not None:
                     events.emit("error", code="AUTH", message="provider: " + message)
                 store.set_task_status(task_id, "failed")
+                if events is not None:
+                    events.emit("gate", stage="STOP_CHECK", detail=FAILED)
                 log.event("task_end", status=FAILED, reason="provider: " + message)
                 exc.host_error_emitted = True
                 raise
             if events is not None:
-                events.emit("error", code="AUTH", message=message)
+                events.emit("error", code="AUTH", message="provider: " + message)
             status, reason = FAILED, "provider: " + message
             break
         except provider_mod.ProviderError as exc:
@@ -1046,6 +1062,24 @@ def run_task(
     # przechwycić eventu `store` sprzed utworzenia nowego `SessionLog`.
     if events is not None:
         events.unbind_transcript()
+
+    # Recovery biegnie przed utworzeniem nowej sesji, więc wiążemy sink już
+    # teraz — o ile sesja jest znana: jawne `session_id` albo pointer
+    # `--resume` z istniejącym transkryptem. Bez znanej sesji `store_error`
+    # z recovery zostaje tylko w strumieniu (jawny wyjątek w events.md/G53).
+    pointer = _read_resume_pointer(workspace) if resume else None
+    recovery_log = None
+    if resume and pointer is not None:
+        recovery_log = _existing_log(
+            workspace, pointer, secret=getattr(events, "secret", None)
+        )
+    elif session_id is not None:
+        recovery_log = SessionLog(
+            workspace, session_id, secret=getattr(events, "secret", None)
+        )
+    if events is not None and recovery_log is not None:
+        events.bind_transcript(recovery_log.event)
+
     store.init()
     # `store` na starcie — jak `Session::event("store", …)` w rdzeniu.
     _emit("store", **_store_event_data(store))
@@ -1054,7 +1088,6 @@ def run_task(
     recovered = recover_interrupted(store, out, events=events)
 
     if resume:
-        pointer = _read_resume_pointer(workspace)
         if pointer is None:
             raise PlanError("--resume: brak wskaznika .agent/resume")
         if recovered:
@@ -1084,6 +1117,8 @@ def run_task(
         )
         out("{} session={} — {}".format(status, pointer, reason))
         _emit("gate", stage="STOP_CHECK", detail=status)
+        if recovery_log is not None:
+            recovery_log.event("task_end", status=status, reason=reason)
         return outcome
 
     session = session_id or "s-" + secrets.token_hex(8)

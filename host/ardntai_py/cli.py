@@ -31,6 +31,7 @@ from . import events as events_mod
 from . import loop as loop_mod
 from . import memory as memory_mod
 from . import persona as persona_mod
+from . import proactive as proactive_mod
 from . import profiles as profiles_mod
 from . import provider as provider_mod
 from . import sessions as sessions_mod
@@ -166,6 +167,17 @@ def build_parser() -> argparse.ArgumentParser:
         " to JEDNA sesja (kroki dalej, wspolna historia)",
     )
     parser.add_argument(
+        "--tick",
+        action="store_true",
+        help="jeden przebieg regul proaktywnych z policies/ (dry-run);"
+        " bez zadania i bez --once",
+    )
+    parser.add_argument(
+        "--run",
+        action="store_true",
+        help="z --tick: uruchom akcje trafionych regul jako sesje worker-*",
+    )
+    parser.add_argument(
         "--once",
         action="store_true",
         help="jedno zadanie z argv i wyjdz; nie czyta stdin (domyslne)",
@@ -217,6 +229,40 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     task = " ".join(args.task).strip()
+
+    if args.run and not args.tick:
+        parser.error("--run dziala tylko razem z --tick")
+    if args.tick:
+        # Tick jest osobnym trybem: nie planuje zadania, nie tworzy strumienia
+        # eventow i nie dotyka providera. Wszystko, co sugeruje zadanie,
+        # jest bledem uzycia (exit 2), zanim powstanie jakikolwiek stan.
+        if task:
+            parser.error("--tick nie przyjmuje zadania w argv")
+        for flag, given in (
+            ("--stdin-tasks", args.stdin_tasks),
+            ("--resume", args.resume),
+            ("--session", bool(args.session)),
+            ("--plan-json", bool(args.plan_json)),
+            ("--show-context", args.show_context),
+            ("--json", args.json),
+            ("--json-events", args.json_events),
+            ("--once", args.once),
+        ):
+            if given:
+                parser.error("--tick nie laczy sie z {}".format(flag))
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        try:
+            result = proactive_mod.tick(
+                workspace, run=args.run, provider=args.provider
+            )
+        except proactive_mod.PolicyError as exc:
+            print("FAILED policies: {}".format(exc), file=sys.stderr)
+            return 2
+        return result.exit_code
+
     if not task and not args.resume and not args.show_context and not args.stdin_tasks:
         parser.error("podaj zadanie, --stdin-tasks albo --resume")
     if args.stdin_tasks and task:
@@ -252,19 +298,47 @@ def main(argv: list[str] | None = None) -> int:
     # transkrypt jest jedynym źródłem kontekstu dla kolejnej linii stdin.
     session_id = args.session
     history = None
+    # Worker (T13a) dostaje `--session worker-<regula>-<epoch>` od `tick`.
+    # Ta sesja jeszcze nie istnieje i nie ma historii — tworzymy ja pod tym
+    # `id`, ale tylko gdy proces jest oznaczony przez rodzica jako worker.
+    # Zwykly `--session` z literowka nadal konczy sie bledem uzycia.
+    worker_new_session = False
+    worker_env = os.environ.get(proactive_mod.WORKER_ENV) == "1"
+    if worker_env and not session_id:
+        message = "worker: wymagane --session {}".format(
+            proactive_mod.WORKER_SESSION_PREFIX
+        )
+        print("FAILED session: {}".format(message), file=sys.stderr)
+        events.failure("session: {}".format(message))
+        return 2
     if session_id:
-        if not sessions_mod.session_exists(workspace, session_id):
-            message = "nieznana sesja: {}".format(session_id)
+        # W env workera wolno uzyc tylko id z prefiksem `worker-`: to nie
+        # furtka do tworzenia dowolnych sesji pod cudzym id.
+        if worker_env and not session_id.startswith(
+            proactive_mod.WORKER_SESSION_PREFIX
+        ):
+            message = "worker: session musi zaczynac sie od {}".format(
+                proactive_mod.WORKER_SESSION_PREFIX
+            )
             print("FAILED session: {}".format(message), file=sys.stderr)
             events.failure("session: {}".format(message))
             return 2
-        history = sessions_mod.load_history(workspace, session_id)
-        if not args.json_events:
-            print(
-                "RESUME session={} history={}".format(session_id, len(history)),
-                file=sys.stderr,
-                flush=True,
-            )
+        if not sessions_mod.session_exists(workspace, session_id):
+            if worker_env:
+                worker_new_session = True
+            else:
+                message = "nieznana sesja: {}".format(session_id)
+                print("FAILED session: {}".format(message), file=sys.stderr)
+                events.failure("session: {}".format(message))
+                return 2
+        else:
+            history = sessions_mod.load_history(workspace, session_id)
+            if not args.json_events:
+                print(
+                    "RESUME session={} history={}".format(session_id, len(history)),
+                    file=sys.stderr,
+                    flush=True,
+                )
 
     def emit(line: str) -> None:
         if not args.quiet:
@@ -455,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
     current_history = history
     # Pierwsza linia stdin z jawnym `--session` kontynuuje istniejącą sesję;
     # kolejne linie zawsze kontynuują sesję założoną przez pierwszą.
-    continue_session = session_id is not None
+    continue_session = session_id is not None and not worker_new_session
     try:
         # Stdin jest czytany leniwie: zadanie startuje po swojej linii, bez
         # czekania na EOF. Kazde zadanie konczy sie `summary` (T8a).

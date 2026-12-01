@@ -3,5 +3,6 @@
   "when": "session_failed",
   "cooldown_hours": 6,
   "shadow_days": 0,
+  "action": "read README.md",
   "note": "Ostatnie zadanie nie doszlo do konca — sprawdz powod w transkrypcie"
 }

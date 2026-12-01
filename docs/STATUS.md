@@ -58,6 +58,25 @@ zostaje podłączenie listy sesji hosta.
 - **Przykłady:** `host/examples/policies/` (poza aktywnym `policies/`, więc
   nieaktywne w świeżym workspace i przy `-w .`). Opis: `host/README.md`,
   `policies/README.md`, G54.
+## 2026-12-01 — T13b: vault drugiego mózgu w kontekście pamięci (host)
+
+- `memory.py` ma sekcję `vault`: czyta `.agent-memory/vault/index.md` i pliki
+  `.md` bezpośrednio z tego katalogu (bez podkatalogów), z pominięciem
+  nie-UTF8/IOError. Kolejność: `index.md`, potem notatki od najnowszej
+  (mtime); nagłówek podaje liczbę notatek i szacunek tokenów.
+- Poziomy: `lite` bez vaulta, `pro`/`ultra` z vaultem. Priorytet:
+  `profile` (nigdy nie ucinany) > `project` > `vault` > `facts` > `episodes` >
+  `graph` > `fts`; budżet tnie fakty przed vaultem. `--show-context` pokazuje
+  `SECTION vault priority=2`, a brak vaulta to zero sekcji, nie błąd.
+- Dowód: 17 nowych testów hosta (`test_memory.py`: brak/notatki/kolejność/
+  nie-UTF8/poziomy/układ z `vault::ingest`/budżet/CLI oraz symlinki plików
+  i katalogu vaulta, symlink `index.md`, notatka 8 MB, mtime z przyszłości,
+  limit 200 notatek), bramka G55; `make verify-full` zielone, zero zmian
+  w `app/src/*`.
+- Bezpieczeństwo: vault musi być realnym katalogiem (`lstat` + `S_ISDIR`, bez
+  symlinka; realny vault == `<realny workspace>/.agent-memory/vault`),
+  otwierany `O_DIRECTORY|O_NOFOLLOW` z weryfikacją inode; pliki przez
+  `O_NOFOLLOW`, limit 200 notatek, 256 KB/plik i odczyt tylko do budżetu.
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 
@@ -203,7 +222,7 @@ zostaje podłączenie listy sesji hosta.
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G54. Host: 238 testów.
+   G39, G41–G55. Host: 255 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

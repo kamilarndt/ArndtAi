@@ -233,14 +233,29 @@ znanymi narzędziami, wartości `allow|deny`, lecz realną bramką pozostaje
 | poziom | pliki |
 |---|---|
 | `lite` | `profile.md`, `memory/project.md` |
-| `pro` | + `memory/facts.md`, `memory/episodes.md` |
+| `pro` | + `.agent-memory/vault/`, `memory/facts.md`, `memory/episodes.md` |
 | `ultra` | + `memory/graph.md` |
 
-Priorytet: `profile` (nigdy nie ucinany) > `project` > `facts` > `episodes` >
-`graph` > `fts`. Budżet to `--memory-budget` (domyślnie 1200) w tokenach
-szacowanych jako `ceil(znaki/4)`; przepełnienie usuwa najpierw najniższy
-priorytet. FTS5 przeszukuje `.agent/transcripts/*.jsonl` na poziomie
-`pro`/`ultra`.
+`vault` to drugi mózg zapisywany przez `memory.ingest` w rdzeniu: `index.md`
+plus notatki `.md` bezpośrednio w `.agent-memory/vault/` (bez podkatalogów).
+Sekcja pokazuje najpierw `index.md`, potem notatki od najnowszej (mtime
+z przyszłości jest przycinany do `now`), a nagłówek podaje liczbę notatek
+i szacunek tokenów. Brak vaulta to zero sekcji, nie błąd; pliki nie-UTF8 są
+pomijane.
+
+Czytanie jest zawężone: symlinki nie są śledzone (`lstat`, `Path.resolve()`
+z wymogiem realnego rodzica równego vaultowi, `os.open(O_NOFOLLOW)`), a sam
+katalog vaulta musi być zwykłym katalogiem — symlink vaulta (albo jego rodzica)
+poza workspace daje zero sekcji. Limit to 200 notatek i 256 KB na plik,
+a odczyt kończy się wraz z budżetem
+(`min(256 KB, pozostały budżet × 4 + 1)` bajtów), więc duża notatka jest
+ucinana, zamiast ładowana w całości.
+
+Priorytet: `profile` (nigdy nie ucinany) > `project` > `vault` > `facts` >
+`episodes` > `graph` > `fts`. Budżet to `--memory-budget` (domyślnie 1200)
+w tokenach szacowanych jako `ceil(znaki/4)`; przepełnienie usuwa najpierw
+najniższy priorytet (fakty przed vaultem). FTS5 przeszukuje
+`.agent/transcripts/*.jsonl` na poziomie `pro`/`ultra`.
 
 Fakt ma `source_session`, `date` i `confidence`. Ten sam `key` to jeden fakt:
 nowsza data zastępuje starszą, równa data z wyższą pewnością wygrywa,

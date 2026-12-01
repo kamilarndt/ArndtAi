@@ -9,7 +9,8 @@ błędów.
 Kontrakt decyzji:
 
 - `tool_calls` (1..8) → `Decision(tool_calls=[ToolCall…])`; dla zgodności
-  `tool`/`args`/`tool_call_id` wskazują pierwszy z nich,
+  `tool`/`args`/`tool_call_id` wskazują pierwszy z nich. Każde wywołanie musi
+  mieć niepuste i unikalne `id` (inaczej `ProviderError` przed efektem),
 - brak `tool_calls`, a **cała** treść to JSON `{"thought", "tool", "args"}`
   (albo blok ```json na początku/końcu) → ta sama decyzja; JSON decyzji
   w środku prozy nie jest decyzją,
@@ -432,8 +433,12 @@ def _parse_tool_call(raw, position: int) -> ToolCall:
         raise ProviderError(
             "tool_calls[{}].function.arguments musi byc obiektem".format(position)
         )
-    call_id = raw.get("id") if isinstance(raw.get("id"), str) else None
-    return ToolCall(name=name.strip(), args=args, call_id=call_id)
+    call_id = raw.get("id")
+    if not isinstance(call_id, str) or not call_id.strip():
+        raise ProviderError(
+            "tool_calls[{}] bez niepustego 'id'".format(position)
+        )
+    return ToolCall(name=name.strip(), args=args, call_id=call_id.strip())
 
 
 def chat(
@@ -529,6 +534,12 @@ def chat(
                 "— podziel odpowiedz".format(len(tool_calls), MAX_TOOL_CALLS)
             )
         parsed = [_parse_tool_call(call, position) for position, call in enumerate(tool_calls)]
+        ids = [call.call_id for call in parsed]
+        if len(set(ids)) != len(ids):
+            raise ProviderError(
+                "provider zwrocil tool_calls ze zduplikowanym 'id' — "
+                "kazde wywolanie musi miec unikalny identyfikator"
+            )
         first = parsed[0]
         return Decision(
             tool=first.name,

@@ -284,13 +284,17 @@ def list_sessions(workspace: Path) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def _observation(data: dict) -> str:
+def _observation_body(data: dict) -> str:
     payload = {
         key: data.get(key)
         for key in ("ok", "code", "bytes", "output", "reason", "message")
         if data.get(key) is not None
     }
-    return "[OBSERVATION]\n" + json.dumps(payload, ensure_ascii=False)
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _observation(data: dict) -> str:
+    return "[OBSERVATION]\n" + _observation_body(data)
 
 
 def load_history(workspace: Path, session_id: str, *, max_messages: int = 80) -> list[dict]:
@@ -305,22 +309,54 @@ def load_history(workspace: Path, session_id: str, *, max_messages: int = 80) ->
         return []
     provider_mode = any(event.get("kind") == "provider_decision" for event in events)
     messages: list[dict] = []
+    pending_calls: list[str] = []
     for event in events:
         kind = event.get("kind")
         data = event.get("data") or {}
         if kind == "task_start":
+            # Nowa tura: ewentualne nieskorelowane wywołania z przerwanej
+            # poprzedniej tury nie mogą przejąć wyników tej tury.
+            pending_calls.clear()
             text = str(data.get("task") or data.get("text") or "").strip()
             if text:
                 messages.append({"role": "user", "content": text})
         elif kind == "provider_decision":
             thought = str(data.get("thought") or "").strip()
-            tool = str(data.get("tool") or "").strip()
-            if not thought and tool:
-                thought = json.dumps(
-                    {"tool": tool, "args": data.get("args") or {}}, ensure_ascii=False
+            wire_calls: list[dict] = []
+            raw_calls = data.get("calls")
+            if isinstance(raw_calls, list):
+                for call in raw_calls:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = str(call.get("id") or "").strip()
+                    name = str(call.get("name") or "").strip()
+                    if not call_id or not name:
+                        continue
+                    wire_calls.append(
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": json.dumps(
+                                    call.get("args") or {}, ensure_ascii=False
+                                ),
+                            },
+                        }
+                    )
+                    pending_calls.append(call_id)
+            if wire_calls:
+                messages.append(
+                    {"role": "assistant", "content": thought, "tool_calls": wire_calls}
                 )
-            if thought:
-                messages.append({"role": "assistant", "content": thought})
+            else:
+                tool = str(data.get("tool") or "").strip()
+                if not thought and tool:
+                    thought = json.dumps(
+                        {"tool": tool, "args": data.get("args") or {}}, ensure_ascii=False
+                    )
+                if thought:
+                    messages.append({"role": "assistant", "content": thought})
         elif kind == "tool_call" and not provider_mode:
             tool = str(data.get("tool") or "")
             messages.append(
@@ -337,7 +373,16 @@ def load_history(workspace: Path, session_id: str, *, max_messages: int = 80) ->
             "tool_result_cached",
             "tool_result_unknown",
         ):
-            messages.append({"role": "user", "content": _observation(data)})
+            if provider_mode and pending_calls:
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": pending_calls.pop(0),
+                        "content": _observation_body(data),
+                    }
+                )
+            else:
+                messages.append({"role": "user", "content": _observation(data)})
     if len(messages) > max_messages:
         messages = messages[-max_messages:]
         # Historia ma zaczynać się od usera; samotny assistant/tool na

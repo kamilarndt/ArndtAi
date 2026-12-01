@@ -24,17 +24,29 @@ sesji hosta.
   samym `tool_call_id`. Historia ma jedną wiadomość assistant z całą listą
   `tool_calls`, potem wyniki w kolejności; dopiero po nich kolejna decyzja.
 - Limity: maks. 8 `tool_calls` na decyzję (więcej = `FAILED` przed efektem,
-  także w adapterze providera). `--max-steps` liczy kroki, nie decyzje;
-  paczka nie mieszcząca się w budżecie nie wykonuje się częściowo. Pierwszy
-  `unknown`/błąd przerywa sekwencję — kolejne wywołania z tej decyzji nie
-  powstają (at-most-once per krok zostaje).
-- Dowód: 6 nowych testów hosta (`test_provider.py`: dwa `fs.write` w jednej
+  także w adapterze providera). Każde `call_id` musi być niepuste i unikalne
+  w paczce; duplikat/pusty to `ProviderError`/`FAILED` **przed** pierwszym
+  efektem i bez wierszy `steps`. `--max-steps` liczy kroki, nie decyzje;
+  paczka większa niż pozostały budżet nie wykonuje się częściowo, a paczka,
+  która **wyczerpuje** budżet, dostaje jedną turę providera bez prawa do
+  narzędzi: finish → `DONE`, prośba o narzędzia → `FAILED_BUDGET` przed
+  efektem. Pierwszy `unknown`/błąd przerywa sekwencję — kolejne wywołania z
+  tej decyzji nie powstają (at-most-once per krok zostaje).
+- Historia: `provider_decision.calls` zapisuje pełną listę
+  `{name,args,id}` (z redakcją), a `sessions.load_history` odtwarza wszystkie
+  `tool_calls` i odpowiadające im `role: tool` po `tool_call_id`; stare
+  transkrypty bez `calls` nadal dają tekstowe `[OBSERVATION]`.
+- Dowód: 13 nowych testów hosta względem 255 sprzed T14 (`test_provider.py`:
+  dwa `fs.write` w jednej
   decyzji → dwa pliki, dwa wiersze i dwa `role: tool`; `fs.read`+`fs.list` →
   oba wyniki w następnej turze; `unknown` w pierwszym → drugi niewykonany;
-  9 wywołań → `FAILED` bez efektu; crash między krokami → wcześniejszy `done`,
-  następny `proposed`→`abandoned`/`unknown`; limit 8 w adapterze HTTP),
-  bramka G56; host **261 testów (skip 1 z binarką, 33 bez)**; `make
-  verify-full` zielone, zero nowych zależności i zero zmian w `app/src/*`.
+  `DENIED` w drugim → pierwszy efekt zostaje; duplikat/pusty `call_id` → zero
+  plików i zero wierszy; 8 dozwolone / 9 odrzucone; crash między krokami →
+  wcześniejszy `done`, następny `proposed`→`abandoned`/`unknown`; budżet
+  wyczerpany paczką + finish → `DONE`, + narzędzia → `FAILED_BUDGET`;
+  pełna historia 2 wywołań z transkryptu), bramka G56; host **268 testów
+  (skip 1 z binarką, 34 bez)**; `make verify-full` zielone, zero nowych
+  zależności i zero zmian w `app/src/*`.
 
 ## 2026-12-01 — T13a: proaktywność hosta (#17)
 
@@ -192,10 +204,11 @@ sesji hosta.
   `DONE · kroki 0` przy rozmowie. Testy: **320 unit + 43 integration**
   (3 nowe: 2 `host_client` z listą/resume i 1 TUI host-list), host **194**
   (12 nowych: 9 w `test_sessions.py`, 2 E2E historii w `test_events.py`,
-  1 w `test_provider.py`; reszta bez regresji). Ograniczenie: historia jest
-  tekstowa — transkrypt nie ma `tool_call_id` ani pełnej treści finalnej
-  odpowiedzi, więc assistant dostaje `thought`, a wynik narzędzia wraca jako
-  `[OBSERVATION]` w `user`.
+  1 w `test_provider.py`; reszta bez regresji). Ograniczenie ówczesnej wersji:
+  historia była tekstowa — transkrypt nie miał `tool_call_id` ani pełnej
+  treści finalnej odpowiedzi, więc assistant dostawał `thought`, a wynik
+  narzędzia wracał jako `[OBSERVATION]` w `user`. T14 (wyżej) dokłada pełne
+  `calls` i odtwarza `role: tool`; stare transkrypty zachowują ten fallback.
 - **T12 — pełny ślad audytu w transkrypcie (2026-12-01):** trwały
   `.agent/transcripts/<id>.jsonl` ma te same kindy co strumień
   `--json-events`: `task_start`, `store` (`path`, `journal_mode`,

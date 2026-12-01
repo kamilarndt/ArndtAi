@@ -824,7 +824,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G53: pelny slad audytu w transkrypcie hosta — te same kindy co strumien (T12, #16)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
-  EXPECT: 320 testow unit + 43 integration (0 failed); host 261 (skip 1; +11 w
+  EXPECT: 320 testow unit + 43 integration (0 failed); host 268 (skip 1; +11 w
           `test_transcript.py`: jawne `session_id` daje `task_start`, potem
           dokladnie jeden `store`, potem bramki; `task_start` + `store` i osiem
           bramek w kolejnosci dla kroku z narzedziem, `denied` profilu bez `tool_call`,
@@ -875,7 +875,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G54: proaktywnosc hosta — `tick` default-deny, cooldown, cisza, worker (T13a, #17)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: 320 unit + 43 integration (0 failed); host 261 (skip 1; 32 testy
+  EXPECT: 320 unit + 43 integration (0 failed); host 268 (skip 1; 32 testy
           w `test_proactive.py`: default-deny bez `.agent`, zly JSON, nieznane
           `when`, puste `action`, `cooldown_hours < 1`, zly profil, granice
           `quiet_hours`, odrzucenie zadania przy `--tick`, `session_failed`,
@@ -933,8 +933,8 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   waitem, zeby nie zjadl cooldownu.
 - [x] G55: vault drugiego mozgu w kontekscie pamieci hosta (T13b, #18)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
-  EXPECT: 320 testow unit + 43 integration (0 failed); host 261 (skip 1
-          z zbudowana binarka perimetru, 33 bez; +17 w `test_memory.py`: brak/empty vault
+  EXPECT: 320 testow unit + 43 integration (0 failed); host 268 (skip 1
+          z zbudowana binarka perimetru, 34 bez; +17 w `test_memory.py`: brak/empty vault
           bez sekcji, `index.md` + notatki z naglowkiem `(N notatek, ~T tokenow)`,
           kolejnosc index → najnowsza notatka, pominiety plik nie-UTF8, `lite`
           bez vaulta a `pro`/`ultra` z vaultem, uklad `vault::ingest` widoczny po
@@ -969,38 +969,50 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   zero zmian w `app/src/*`, zero nowych zależności (host: stdlib).
   sha256: memory.py=4990efa9491d9c7bbc2b1d89c8fd216776409c89299e38e782b85db8976d0d9d,
   test_memory.py=cf74f73aedcf740750d6443b5fab5453318214668c78da7ef6c6cb4b12360310,
-  README.md=9be8ac13feb24cbc15dc2e13173f9cd84c5c1b603329f5a96ce16d6f2ee063d9.
+  README.md=d1f51b5b378b7dfede975dd51f91d8404cdc0a7d0389ab466ccaa09a5aab1cca.
   NOTE: `vault` czyta tylko pliki bezpośrednio w katalogu vaulta — podkatalogi,
   symlinki plików i vault jako symlink katalogu są ignorowane. Vault bez
   `index.md`, ale z notatkami, nadal tworzy sekcję; pusty vault to brak sekcji.
 
 - [x] G56: sekwencyjne `tool_calls` w jednej decyzji modelu (T14, #19)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: 320 unit + 43 integration (0 failed); host 261 (skip 1 z zbudowana
-          binarka perimetru, 33 bez; +6 w `test_provider.py`: dwa `fs.write`
-          w jednej decyzji → dwa pliki, dwa wiersze `steps` i dwa `role: tool`
-          z `tool_call_id`; `fs.read`+`fs.list` → oba wyniki w kolejnej turze;
-          `unknown` w pierwszym wywolaniu → drugi niewykonany i zero efektu;
-          9 wywolan → `FAILED` bez efektu, takze limit w adapterze HTTP;
-          crash miedzy krokami → wczesniejszy `done`, nastepny
-          `proposed`→`abandoned`/`unknown`; pojedyncza decyzja bez regresji);
-          `make verify-full` zielone, zero nowych zaleznosci.
+  EXPECT: 320 unit + 43 integration (0 failed); host 268 (skip 1 z zbudowana
+          binarka perimetru, 34 bez; +13 wzgledem stanu sprzed T14, m.in. w
+          `test_provider.py` i `test_events.py`: dwa `fs.write` w jednej decyzji → dwa pliki, dwa
+          wiersze `steps` i dwa `role: tool` z `tool_call_id`; `fs.read`+
+          `fs.list` → oba wyniki w kolejnej turze; `unknown` w pierwszym
+          wywolaniu → drugi niewykonany i zero efektu; `DENIED` w drugim →
+          pierwszy efekt zostaje, sekwencja przerwana; duplikat i pusty
+          `call_id` → zero plikow i zero wierszy; granica 8 dozwolone / 9
+          odrzucone; crash miedzy krokami → wczesniejszy `done`, nastepny
+          `proposed`→`abandoned`/`unknown`; budzet wyczerpany paczka + finish
+          → `DONE`, + narzedzia → `FAILED_BUDGET` przed efektem; historia
+          2 wywolan odtworzona jako 2 `role: tool`; pojedyncza decyzja bez
+          regresji); `make verify-full` zielone, zero nowych zaleznosci.
   CWD: .
   EVIDENCE: 2026-12-01 — `provider.Decision.tool_calls` (`ToolCall`: name,
   args, call_id) zachowuje 1–8 wywolan, a pola `tool`/`args`/`tool_call_id`
   wskazuja pierwsze z nich (pojedyncza decyzja i fallback JSON bez zmian).
-  Wiecej niz 8 wywolan to `ProviderError` **przed** pierwszym efektem; ten sam
-  limit sprawdza petla, wiec kontrakt nie zalezy od adaptera. `_run_agent`
-  wykonuje wywolania po kolei: kazde ma wlasny monotoniczny `step_id`, bramki
-  `STEP_PROPOSED`/`SCOPE_CHECK`/`POLICY_CHECK`/`EXECUTING`/`OBSERVE`, wiersz
-  `proposed`→`done` i observation jako osobne `role: tool` z tym samym id;
-  historia ma jedna wiadomosc assistant z cala lista, potem wyniki w
-  kolejnosci, dopiero potem kolejna decyzja. Pierwszy `unknown`/blad przerywa
-  sekwencje bez wykonywania kolejnych wywolan (at-most-once per krok), a
-  paczka nie mieszczaca sie w `--max-steps` nie wykonuje sie czesciowo.
-  `host/README.md` i `docs/STATUS.md` opisuja semantyke, limit 8 i liczenie
-  budzetu w krokach. `make verify-full` zielone, zero zmian w `app/src/*`.
-  sha256: provider.py=03ea291af88279c29f8ec9248886e391d893c2d6f908ab3c2d43f99c87a1829c,
-  loop.py=f9d383f70416a83417fc1065a2efa757085ae584f05258cde0106b6fba784eeb,
-  test_provider.py=b268268e4809fa545022f5595dffdcad2c6e8e23e1cea3ed0b69cf90864dd47e,
-  README.md=9be8ac13feb24cbc15dc2e13173f9cd84c5c1b603329f5a96ce16d6f2ee063d9.
+  Kazde `call_id` musi byc niepuste i unikalne w paczce; duplikat, pusty id
+  albo brak id to `ProviderError`, a petla powtarza te sama walidacje przed
+  efektem (FAILED, zero wierszy `steps`). Wiecej niz 8 wywolan to blad przed
+  pierwszym efektem. `_run_agent` wykonuje wywolania po kolei: kazde ma
+  wlasny monotoniczny `step_id`, bramki `STEP_PROPOSED`/`SCOPE_CHECK`/
+  `POLICY_CHECK`/`EXECUTING`/`OBSERVE`, wiersz `proposed`→`done` i observation
+  jako osobne `role: tool` z tym samym id; historia ma jedna wiadomosc
+  assistant z cala lista, potem wyniki w kolejnosci. Pierwszy `unknown`/blad
+  przerywa sekwencje bez wykonywania kolejnych wywolan (at-most-once per
+  krok). `--max-steps` liczy kroki: paczka wieksza niz pozostaly budzet nie
+  wykonuje sie czesciowo, a paczka, ktora wyczerpuje budzet, dostaje jedna
+  ture providera bez prawa do narzedzi — finish daje `DONE`, prosba o
+  narzedzia `FAILED_BUDGET` przed efektem. `provider_decision` zapisuje pelna
+  liste `calls` (`{name,args,id}` po redakcji), a `sessions.load_history`
+  odtwarza wszystkie `tool_calls` i `role: tool` po id; stare transkrypty bez
+  `calls` zachowuja tekstowy fallback `[OBSERVATION]`. `host/README.md`
+  i `docs/STATUS.md` opisuja semantyke, id, limit 8 i budzet. `make
+  verify-full` zielone, zero zmian w `app/src/*`.
+  sha256: provider.py=f03b1cdc4eeffacfccbcb3d7a75754c4931b927205eacc5b2aa49e653d7918de,
+  loop.py=5f2092b26731d801faee1804f89af85c2a1b3bd080e576c432d676cd1faad051,
+  sessions.py=2f2d273b411bf4a439a81bebf8ad5a0912b879e685a5565f375cc818bb9ac10e,
+  test_provider.py=da8858b05fdd8e8c50a5154b31d03fae57fafce0424b324b5e0736e34e831e11,
+  README.md=d1f51b5b378b7dfede975dd51f91d8404cdc0a7d0389ab466ccaa09a5aab1cca.

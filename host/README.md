@@ -63,9 +63,13 @@ MCP (te same bramki i stan co `mock`): każde wywołanie to osobny krok w
 `.agent/state.db` (`proposed` → `done`/`unknown`), a wyniki wracają do modelu
 jako osobne `role: tool` z tym samym `tool_call_id`, w kolejności. Pętla kończy
 `DONE`, gdy model odpowie bez `tool_calls` (finish) albo tekstem z JSON-em
-`{"thought","tool","args"}` z `tool: "finish"`. `--max-steps` ogranicza liczbę
-**kroków** (wywołań), nie decyzji; paczka, która nie mieści się w budżecie,
-nie wykonuje się częściowo. Brak finish w budżecie to `FAILED_BUDGET`.
+`{"thought","tool","args"}` z `tool: "finish"`. Każde wywołanie musi mieć
+niepuste i unikalne `id`; duplikat albo brak `id` to `FAILED` przed efektem.
+`--max-steps` ogranicza liczbę **kroków** (wywołań), nie decyzji; paczka
+większa niż pozostały budżet nie wykonuje się częściowo. Paczka, która
+**wyczerpuje** budżet, dostaje jeszcze jedną turę providera **bez prawa do
+narzędzi**: finish kończy `DONE`, a prośba o narzędzia to `FAILED_BUDGET`
+przed jakimkolwiek efektem.
 
 Konfiguracja (klucz **nigdy** w argv):
 

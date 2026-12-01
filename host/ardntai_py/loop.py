@@ -862,10 +862,20 @@ def _run_agent(
     finished = False
 
     offset = 0
-    while offset < max_steps:
+    while True:
+        # Budżet obejmuje kroki (wywołania), nie decyzje. Po wykonaniu paczki,
+        # która wyczerpała budżet, model dostaje jeszcze jedną turę **bez
+        # prawa do narzędzi**: finish kończy DONE, prośba o narzędzia to
+        # FAILED_BUDGET przed jakimkolwiek efektem.
+        finish_only = offset >= max_steps
+        if finish_only and offset == 0:
+            status = FAILED_BUDGET
+            reason = "budzet krokow {} wyczerpany".format(max_steps)
+            out("GATE BUDGET przekroczony: brak finish w {} krokach".format(max_steps))
+            break
         index = step_base + offset + 1
         try:
-            decision = provider.chat(messages, tools)
+            decision = provider.chat(messages, [] if finish_only else tools)
         except provider_mod.ProviderAuthError as exc:
             message = provider_mod.redact(str(exc), secret)
             log.event("provider_error", step=index, code="AUTH", message=message)
@@ -916,7 +926,14 @@ def _run_agent(
             finish=decision.finish,
             thought=provider_mod.redact(decision.thought, secret),
             usage=usage,
-            calls=len(calls),
+            calls=[
+                {
+                    "name": provider_mod.redact(str(call.name or ""), secret),
+                    "args": provider_mod.redact_obj(call.args, secret),
+                    "id": call.call_id,
+                }
+                for call in calls
+            ],
         )
         if events is not None:
             events.emit(
@@ -938,10 +955,36 @@ def _run_agent(
             out("PROVIDER finish step={} usage={}".format(index, json.dumps(usage)))
             break
 
+        if finish_only:
+            # Tura bez prawa do narzędzi: każda prośba o narzędzie to
+            # FAILED_BUDGET i zero nowych efektów.
+            status = FAILED_BUDGET
+            reason = "budzet krokow {} wyczerpany: model poprosil o narzedzia".format(
+                max_steps
+            )
+            out("GATE BUDGET przekroczony: model poprosil o narzedzia po budzecie")
+            break
+
         if not calls:
             status, reason = FAILED, "provider zwrocil decyzje bez tool_calls"
             out("FAILED provider: {}".format(reason))
             break
+
+        # `call_id` musi być niepuste i unikalne w paczce — inaczej nie da się
+        # skorelować wyników, a duplikat mógłby podmienić observation.
+        # Fallback JSON (jedno wywołanie bez id) jest świadomie poza regułą.
+        if decision.tool_calls or decision.tool_call_id is not None:
+            ids = [call.call_id for call in calls]
+            if any(not call_id for call_id in ids) or len(set(ids)) != len(ids):
+                message = (
+                    "provider zwrocil tool_calls bez niepustego, unikalnego 'id'"
+                )
+                log.event("provider_error", step=index, code="FAILED", message=message)
+                if events is not None:
+                    events.emit("error", code="FAILED", message=message)
+                status, reason = FAILED, "provider: " + message
+                out("FAILED provider: {}".format(message))
+                break
 
         # Limit paczki: błąd przed pierwszym efektem tej decyzji. Sprawdzamy
         # też tutaj, żeby kontrakt nie zależał od adaptera providera.
@@ -1035,10 +1078,6 @@ def _run_agent(
                 break
         if stopped:
             break
-    else:
-        status = FAILED_BUDGET
-        reason = "budzet krokow {} wyczerpany".format(max_steps)
-        out("GATE BUDGET przekroczony: brak finish w {} krokach".format(max_steps))
 
     if not finished and status == DONE:
         status, reason = FAILED_BUDGET, "model nie zakonczyl zadania"

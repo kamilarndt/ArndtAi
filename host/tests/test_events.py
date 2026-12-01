@@ -592,11 +592,12 @@ class ProviderJsonEventsTest(ProviderCase):
         )
         self.assertTrue(
             any(
-                message.get("role") == "user"
-                and "[OBSERVATION]" in str(message.get("content"))
+                message.get("role") == "tool"
+                and message.get("tool_call_id") == "call-1"
+                and '"ok"' in str(message.get("content"))
                 for message in messages
             ),
-            "wynik narzedzia w historii: {}".format(messages),
+            "wynik narzedzia w historii jako role:tool: {}".format(messages),
         )
         self.assertEqual(
             [(row[1], row[2]) for row in self.steps(session)],

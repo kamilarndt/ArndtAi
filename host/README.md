@@ -58,11 +58,18 @@ providera (brak klucza, 401/403; żaden efekt nie powstał).
 
 `--provider openai` zamienia deterministyczny plan na prawdziwą pętlę decyzji:
 model dostaje personę, pamięć, profil i listę narzędzi z `tools/list`, wybiera
-`tool_calls[0]`, host wykonuje je przez MCP (te same bramki i stan co `mock`),
-a wynik wraca jako observation do kolejnego kroku. Pętla kończy `DONE`, gdy
-model odpowie bez `tool_calls` (finish) albo tekstem z JSON-em
-`{"thought","tool","args"}` z `tool: "finish"`. `--max-steps` ogranicza liczbę
-decyzji; brak finish w budżecie to `FAILED_BUDGET`.
+**1–8 `tool_calls` w jednej odpowiedzi**, a host wykonuje je sekwencyjnie przez
+MCP (te same bramki i stan co `mock`): każde wywołanie to osobny krok w
+`.agent/state.db` (`proposed` → `done`/`unknown`), a wyniki wracają do modelu
+jako osobne `role: tool` z tym samym `tool_call_id`, w kolejności. Pętla kończy
+`DONE`, gdy model odpowie bez `tool_calls` (finish) albo tekstem z JSON-em
+`{"thought","tool","args"}` z `tool: "finish"`. Każde wywołanie musi mieć
+niepuste i unikalne `id`; duplikat albo brak `id` to `FAILED` przed efektem.
+`--max-steps` ogranicza liczbę **kroków** (wywołań), nie decyzji; paczka
+większa niż pozostały budżet nie wykonuje się częściowo. Paczka, która
+**wyczerpuje** budżet, dostaje jeszcze jedną turę providera **bez prawa do
+narzędzi**: finish kończy `DONE`, a prośba o narzędzia to `FAILED_BUDGET`
+przed jakimkolwiek efektem.
 
 Konfiguracja (klucz **nigdy** w argv):
 
@@ -82,14 +89,19 @@ z `tools/list` są konwertowane do
 natywnych `tool_calls` może zwrócić decyzję tylko jako **całą** treść będącą
 JSON-em obiektu albo blok ```` ```json ```` na początku/końcu; JSON decyzji
 w środku prozy jest traktowany jak zwykły tekst (finish, zero efektu). Więcej
-niż jeden `tool_calls` w odpowiedzi to `ProviderError` — host wykonuje jeden
-krok na żądanie, nigdy cichy finish po pierwszym z dwóch.
+niż 8 `tool_calls` w odpowiedzi to `ProviderError` i `FAILED` **przed**
+pierwszym efektem — nadmiarowa paczka nie wykonuje się częściowo. Jeśli
+którykolwiek krok da `unknown` albo błąd, kolejne wywołania z tej samej
+decyzji nie są wykonywane (at-most-once per krok).
 
 Błędy: 401/403 **przed pierwszym efektem** → `FAILED provider` i exit 2.
 401/403 po wykonanym kroku → `FAILED` (exit 4), bo efekt już zaszedł i exit 2
 kłamałby „zero efektu”. Timeout, sieć, HTTP 5xx, zły/pusty JSON odpowiedzi
 albo złe `arguments` → `FAILED` (exit 4), bez powtórki efektu. Historia rozmowy niesie `assistant.tool_calls` i `role: tool`
 (observation); fallback JSON używa `assistant` + `user [OBSERVATION]`.
+Odtworzona historia po crashu w środku paczki domyka brakujące odpowiedzi
+syntetycznym `{"ok": false, "code": "INTERRUPTED"}`, więc każde
+`tool_call_id` ma `role: tool` i model nie dostaje błędu 400.
 
 Bezpieczeństwo: klucz nie trafia do argv ani do env dziecka — `mcp.child_env()`
 usuwa `ARNDTAI_API_KEY` przed spawnem perimetru, a `provider.redact()` czyści
@@ -101,8 +113,9 @@ wymaga `https://`. Transkrypt zawiera decyzje i `usage`, nigdy klucz.
 Test `test_openai_mode_writes_file_and_never_logs_key` sprawdza to na
 stdout/stderr/transkrypcie.
 
-Koszt: jedno żądanie HTTP na krok (plus ewentualny finish), więc `--max-steps`
-jest także limitem kosztu. `usage` z odpowiedzi jest sumowane w
+Koszt: jedno żądanie HTTP na decyzję (plus ewentualny finish), a decyzja może
+nieść do 8 kroków, więc `--max-steps` jest także limitem kosztu. `usage` z
+odpowiedzi jest sumowane w
 `Outcome.usage` i zapisywane w transkrypcie (`task_end`); `--json` pokazuje je
 w raporcie. Retry nie istnieje: błąd providera przed efektem to `FAILED`,
 a przerwany efekt nadal kończy się `UNKNOWN` bez powtórki.

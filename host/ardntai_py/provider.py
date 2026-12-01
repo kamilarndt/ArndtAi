@@ -8,11 +8,13 @@ błędów.
 
 Kontrakt decyzji:
 
-- `tool_calls[0]` → `Decision(tool=<nazwa>, args=<dict>)`,
+- `tool_calls` (1..8) → `Decision(tool_calls=[ToolCall…])`; dla zgodności
+  `tool`/`args`/`tool_call_id` wskazują pierwszy z nich. Każde wywołanie musi
+  mieć niepuste i unikalne `id` (inaczej `ProviderError` przed efektem),
 - brak `tool_calls`, a **cała** treść to JSON `{"thought", "tool", "args"}`
   (albo blok ```json na początku/końcu) → ta sama decyzja; JSON decyzji
   w środku prozy nie jest decyzją,
-- więcej niż jeden `tool_calls` → `ProviderError` (jeden krok na żądanie),
+- więcej niż 8 `tool_calls` → `ProviderError` (limit na decyzję, zero efektu),
 - brak jednego i drugiego → `Decision(finish=True, content=<tekst>)`.
 
 Błędy: 401/403 przed pierwszym efektem to `ProviderAuthError` (CLI: exit 2,
@@ -250,6 +252,20 @@ class ChatProvider:
 # ---------------------------------------------------------------------------
 
 
+#: Maksymalna liczba `tool_calls` w jednej decyzji modelu. Host wykona je
+#: sekwencyjnie; większa paczka to błąd providera **przed** pierwszym efektem.
+MAX_TOOL_CALLS = 8
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """Jedno wywołanie narzędzia z decyzji: nazwa, argumenty, id korelacji."""
+
+    name: str
+    args: dict = field(default_factory=dict)
+    call_id: str | None = None
+
+
 @dataclass
 class Decision:
     tool: str | None = None
@@ -259,6 +275,7 @@ class Decision:
     tool_call_id: str | None = None
     usage: dict = field(default_factory=dict)
     finish: bool = False
+    tool_calls: list[ToolCall] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {
@@ -392,6 +409,38 @@ def _read_error(exc: urllib.error.HTTPError) -> str:
     return body
 
 
+def _parse_tool_call(raw, position: int) -> ToolCall:
+    """`message.tool_calls[position]` → `ToolCall`; zły kształt to ProviderError."""
+    function = raw.get("function") if isinstance(raw, dict) else None
+    if not isinstance(function, dict):
+        raise ProviderError("tool_calls[{}] bez 'function'".format(position))
+    name = function.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ProviderError("tool_calls[{}].function.name pusty".format(position))
+    raw_args = function.get("arguments", {})
+    if isinstance(raw_args, str):
+        try:
+            args = json.loads(raw_args) if raw_args.strip() else {}
+        except json.JSONDecodeError as exc:
+            raise ProviderError(
+                "tool_calls[{}].function.arguments nie jest JSON-em: {}".format(
+                    position, exc.msg
+                )
+            ) from exc
+    else:
+        args = raw_args
+    if not isinstance(args, dict):
+        raise ProviderError(
+            "tool_calls[{}].function.arguments musi byc obiektem".format(position)
+        )
+    call_id = raw.get("id")
+    if not isinstance(call_id, str) or not call_id.strip():
+        raise ProviderError(
+            "tool_calls[{}] bez niepustego 'id'".format(position)
+        )
+    return ToolCall(name=name.strip(), args=args, call_id=call_id.strip())
+
+
 def chat(
     messages: list[dict],
     tools: dict[str, dict] | list[dict],
@@ -479,36 +528,26 @@ def chat(
 
     tool_calls = message.get("tool_calls")
     if isinstance(tool_calls, list) and tool_calls:
-        if len(tool_calls) > 1:
+        if len(tool_calls) > MAX_TOOL_CALLS:
             raise ProviderError(
-                "provider zwrocil {} tool_calls; host wykonuje jeden na krok "
-                "— podziel odpowiedz".format(len(tool_calls))
+                "provider zwrocil {} tool_calls; limit to {} na decyzje "
+                "— podziel odpowiedz".format(len(tool_calls), MAX_TOOL_CALLS)
             )
-        call = tool_calls[0]
-        function = call.get("function") if isinstance(call, dict) else None
-        if not isinstance(function, dict):
-            raise ProviderError("tool_calls[0] bez 'function'")
-        name = function.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise ProviderError("tool_calls[0].function.name pusty")
-        raw_args = function.get("arguments", {})
-        if isinstance(raw_args, str):
-            try:
-                args = json.loads(raw_args) if raw_args.strip() else {}
-            except json.JSONDecodeError as exc:
-                raise ProviderError(
-                    "tool_calls[0].function.arguments nie jest JSON-em: {}".format(exc.msg)
-                ) from exc
-        else:
-            args = raw_args
-        if not isinstance(args, dict):
-            raise ProviderError("tool_calls[0].function.arguments musi byc obiektem")
+        parsed = [_parse_tool_call(call, position) for position, call in enumerate(tool_calls)]
+        ids = [call.call_id for call in parsed]
+        if len(set(ids)) != len(ids):
+            raise ProviderError(
+                "provider zwrocil tool_calls ze zduplikowanym 'id' — "
+                "kazde wywolanie musi miec unikalny identyfikator"
+            )
+        first = parsed[0]
         return Decision(
-            tool=name.strip(),
-            args=args,
+            tool=first.name,
+            args=first.args,
             thought=content or reasoning,
             content=content,
-            tool_call_id=call.get("id") if isinstance(call.get("id"), str) else None,
+            tool_call_id=first.call_id,
+            tool_calls=parsed,
             usage=usage,
         )
 

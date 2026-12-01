@@ -15,10 +15,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from ardntai_py import events as events_mod
 from ardntai_py import loop as loop_mod
 from ardntai_py import persona as persona_mod
 from ardntai_py import profiles as profiles_mod
 from ardntai_py import provider as provider_mod
+from ardntai_py import sessions as sessions_mod
 from ardntai_py import store as store_mod
 from ardntai_py.mcp import ToolResult
 from ardntai_py.provider import (
@@ -27,6 +29,7 @@ from ardntai_py.provider import (
     ProviderConfig,
     ProviderConfigError,
     ProviderError,
+    ToolCall,
     chat,
     load_api_key,
     openai_tools,
@@ -186,7 +189,7 @@ class ToolCallsTest(ServerCase):
         decision = chat([], TOOLS, config=self.config())
         self.assertEqual(decision.args, {"path": "b.txt"})
 
-    def test_multiple_tool_calls_is_provider_error(self):
+    def test_multiple_tool_calls_are_kept_in_one_decision(self):
         payload = tool_call_payload()
         payload["choices"][0]["message"]["tool_calls"].append(
             {
@@ -199,9 +202,73 @@ class ToolCallsTest(ServerCase):
             }
         )
         self.reply(payload=payload)
-        with self.assertRaises(ProviderError) as caught:
+        decision = chat([], TOOLS, config=self.config())
+        self.assertFalse(decision.finish)
+        self.assertEqual(
+            [(call.name, call.args, call.call_id) for call in decision.tool_calls],
+            [
+                ("fs.write", {"path": "a.txt", "content": "x"}, "call-1"),
+                ("fs.read", {"path": "b.txt"}, "call-2"),
+            ],
+        )
+        # Zgodność: pola pojedynczej decyzji wskazują pierwsze wywołanie.
+        self.assertEqual(decision.tool, "fs.write")
+        self.assertEqual(decision.tool_call_id, "call-1")
+
+    def test_eight_tool_calls_allowed_and_nine_rejected(self):
+        def payload_with(count):
+            payload = tool_call_payload()
+            calls = payload["choices"][0]["message"]["tool_calls"]
+            for position in range(2, count + 1):
+                calls.append(
+                    {
+                        "id": "call-{}".format(position),
+                        "type": "function",
+                        "function": {
+                            "name": "fs.read",
+                            "arguments": json.dumps({"path": "b.txt"}),
+                        },
+                    }
+                )
+            return payload
+
+        # Granica: 8 wywołań to poprawna decyzja z pełną listą.
+        self.reply(payload=payload_with(8))
+        decision = chat([], TOOLS, config=self.config())
+        self.assertEqual(len(decision.tool_calls), 8)
+        self.assertEqual(decision.tool_calls[-1].call_id, "call-8")
+
+        # 9 to błąd adaptera: brak decyzji, więc nie ma czego wykonywać.
+        self.reply(payload=payload_with(9))
+        with self.assertRaises(ProviderError):
             chat([], TOOLS, config=self.config())
-        self.assertIn("tool_calls", str(caught.exception))
+
+    def test_tool_calls_require_unique_non_empty_id(self):
+        # Duplikat id i pusty id to błąd przed jakimkolwiek efektem:
+        # nie da się skorelować observation z wywołaniem.
+        for ids in (("call-1", "call-1"), ("call-1", "")):
+            payload = tool_call_payload()
+            calls = payload["choices"][0]["message"]["tool_calls"]
+            calls.append(
+                {
+                    "id": ids[1],
+                    "type": "function",
+                    "function": {
+                        "name": "fs.read",
+                        "arguments": json.dumps({"path": "b.txt"}),
+                    },
+                }
+            )
+            self.reply(payload=payload)
+            with self.assertRaises(ProviderError):
+                chat([], TOOLS, config=self.config())
+
+    def test_tool_call_without_id_is_provider_error(self):
+        payload = tool_call_payload()
+        del payload["choices"][0]["message"]["tool_calls"][0]["id"]
+        self.reply(payload=payload)
+        with self.assertRaises(ProviderError):
+            chat([], TOOLS, config=self.config())
 
     def test_malformed_argument_json_is_provider_error(self):
         payload = tool_call_payload()
@@ -455,18 +522,31 @@ class ToolsTest(unittest.TestCase):
 
 
 class FakeClient:
-    """Atrapa MCP: rejestruje wywołania, nie dotyka dysku."""
+    """Atrapa MCP: rejestruje wywołania, nie dotyka dysku.
+
+    `root` włącza realny zapis `fs.write` (dowód dwóch plików w T14),
+    `unknown_tools` symuluje transport bez wyniku (efekt mógł zajść).
+    """
 
     contract_version = "0.3"
 
-    def __init__(self) -> None:
+    def __init__(self, root=None, unknown_tools=(), tools=None) -> None:
         self.calls = []
+        self.root = Path(root) if root is not None else None
+        self.unknown_tools = frozenset(unknown_tools)
+        self.tools = TOOLS if tools is None else tools
 
     def list_tools(self):
-        return TOOLS
+        return self.tools
 
     def call(self, name, args, *, task_id, session_id, step_id, timeout=None):
         self.calls.append((name, args, session_id, step_id))
+        if name in self.unknown_tools:
+            return ToolResult.error("IO_ERROR", "brak wyniku (unknown)", transport=True)
+        if self.root is not None and name == "fs.write":
+            target = self.root / args["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(args["content"], encoding="utf-8")
         return ToolResult(ok=True, output={"path": args.get("path", ""), "echo": args.get("content", "")}, bytes=1)
 
 
@@ -497,6 +577,39 @@ def write_decision(path="a.txt", content="alfa", call_id="call-1"):
     )
 
 
+def multi_decision(*specs, thought="robie kilka rzeczy"):
+    """Decyzja z wieloma `tool_calls`: (name, args, call_id) po kolei."""
+    return Decision(
+        tool_calls=[ToolCall(name, args, call_id) for name, args, call_id in specs],
+        thought=thought,
+    )
+
+
+#: Narzędzia do testów sekwencji: pełny zestaw używany lokalnie (T14).
+SEQUENCE_TOOLS = dict(TOOLS)
+SEQUENCE_TOOLS["fs.list"] = {
+    "description": "lista katalogu",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"path": {"type": "string"}},
+        "required": ["path"],
+        "additionalProperties": False,
+    },
+}
+SEQUENCE_TOOLS["fs.append"] = {
+    "description": "dopisz do pliku",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "content": {"type": "string"},
+        },
+        "required": ["path", "content"],
+        "additionalProperties": False,
+    },
+}
+
+
 def finish_decision(text="gotowe"):
     return Decision(finish=True, content=text, usage={"total_tokens": 7})
 
@@ -504,9 +617,9 @@ def finish_decision(text="gotowe"):
 class AgentLoopTest(WorkspaceCase):
     def run_agent(
         self, provider, *, task="zapisz a.txt", max_steps=3, profile=None, card=None,
-        session_id=None, history=None,
+        session_id=None, history=None, client=None, events=None,
     ):
-        client = FakeClient()
+        client = client or FakeClient()
         lines = []
         outcome = loop_mod.run_task(
             task,
@@ -518,6 +631,7 @@ class AgentLoopTest(WorkspaceCase):
             card=card,
             session_id=session_id,
             history=history,
+            events=events,
             out=lines.append,
         )
         return outcome, client, lines
@@ -544,6 +658,259 @@ class AgentLoopTest(WorkspaceCase):
         self.assertEqual(messages[-1]["role"], "tool")
         self.assertEqual(messages[-1]["tool_call_id"], "call-1")
         self.assertIn('"ok": true', messages[-1]["content"])
+
+    def test_two_writes_in_one_decision_write_two_files_in_two_steps(self):
+        provider = StubProvider(
+            [
+                multi_decision(
+                    ("fs.write", {"path": "a.txt", "content": "alfa"}, "call-1"),
+                    ("fs.write", {"path": "b.txt", "content": "beta"}, "call-2"),
+                ),
+                finish_decision(),
+            ]
+        )
+        client = FakeClient(root=self.ws)
+        outcome, client, _lines = self.run_agent(provider, client=client)
+        self.assertEqual(outcome.status, loop_mod.DONE)
+        self.assertEqual(len(outcome.steps), 2)
+        self.assertEqual([step.step_id for step in outcome.steps], [1, 2])
+        self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "alfa")
+        self.assertEqual((self.ws / "b.txt").read_text(encoding="utf-8"), "beta")
+        rows = self.steps(outcome.session_id)
+        self.assertEqual(
+            [(row[1], row[2], row[3]) for row in rows],
+            [(1, "fs.write", "done"), (2, "fs.write", "done")],
+        )
+        # Kolejna tura modelu widzi jedną wiadomość assistant z dwoma
+        # wywołaniami i dwa `role: tool` z tymi samymi id, w kolejności.
+        messages = provider.calls[1][0]
+        assistant = [m for m in messages if m["role"] == "assistant"][-1]
+        self.assertEqual(
+            [call["id"] for call in assistant["tool_calls"]], ["call-1", "call-2"]
+        )
+        tool_messages = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual(
+            [m["tool_call_id"] for m in tool_messages], ["call-1", "call-2"]
+        )
+        self.assertIn('"path": "a.txt"', tool_messages[0]["content"])
+        self.assertIn('"path": "b.txt"', tool_messages[1]["content"])
+
+    def test_read_and_list_results_return_in_one_turn(self):
+        provider = StubProvider(
+            [
+                multi_decision(
+                    ("fs.read", {"path": "a.txt"}, "call-read"),
+                    ("fs.list", {"path": "."}, "call-list"),
+                ),
+                finish_decision(),
+            ]
+        )
+        client = FakeClient(tools=SEQUENCE_TOOLS)
+        outcome, client, _lines = self.run_agent(provider, client=client)
+        self.assertEqual(outcome.status, loop_mod.DONE)
+        self.assertEqual([step.tool for step in outcome.steps], ["fs.read", "fs.list"])
+        messages = provider.calls[1][0]
+        tool_messages = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual(
+            [m["tool_call_id"] for m in tool_messages], ["call-read", "call-list"]
+        )
+        self.assertIn('"path": "a.txt"', tool_messages[0]["content"])
+        self.assertIn('"path": "."', tool_messages[1]["content"])
+
+    def test_unknown_in_first_call_stops_the_sequence_without_second_effect(self):
+        provider = StubProvider(
+            [
+                multi_decision(
+                    ("fs.append", {"path": "b.txt", "content": "beta"}, "call-1"),
+                    ("fs.write", {"path": "a.txt", "content": "alfa"}, "call-2"),
+                ),
+                finish_decision(),
+            ]
+        )
+        client = FakeClient(
+            root=self.ws, tools=SEQUENCE_TOOLS, unknown_tools=("fs.append",)
+        )
+        outcome, client, _lines = self.run_agent(provider, client=client)
+        self.assertEqual(outcome.status, loop_mod.UNKNOWN)
+        self.assertEqual([call[0] for call in client.calls], ["fs.append"])
+        self.assertFalse((self.ws / "a.txt").exists(), "drugi krok nie moze sie wykonac")
+        self.assertEqual([step.status for step in outcome.steps], ["unknown"])
+        rows = self.steps(outcome.session_id)
+        self.assertEqual([(row[1], row[2], row[3]) for row in rows], [(1, "fs.append", "proposed")])
+
+    def test_more_than_eight_calls_fails_before_any_effect(self):
+        decision = multi_decision(
+            *[
+                ("fs.write", {"path": "f{}.txt".format(i), "content": "x"}, "call-{}".format(i))
+                for i in range(9)
+            ]
+        )
+        outcome, client, lines = self.run_agent(StubProvider([decision]))
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+        self.assertEqual(client.calls, [])
+        self.assertEqual(outcome.steps, [])
+        self.assertEqual(self.steps(outcome.session_id), [])
+        self.assertIn("limit to 8", outcome.reason)
+
+    def test_crash_between_calls_keeps_done_then_unknown_for_proposed(self):
+        # Stan po SIGKILL między krokami: pierwszy wywołanie `done`, drugie
+        # `proposed` bez wyniku. Sekwencja nie powtarza appendu (at-most-once).
+        session_id = "s-midcrash"
+        store = store_mod.Store.for_workspace(self.ws)
+        store.init()
+        store.create_session(session_id, "dwa zapisy")
+        first = {"path": "a.txt", "content": "alfa"}
+        second = {"path": "b.txt", "content": "beta"}
+        store.proposed(
+            session_id, 1, "fs.write", json.dumps(first, ensure_ascii=False, sort_keys=True)
+        )
+        store.complete(
+            session_id,
+            1,
+            json.dumps({"ok": True, "code": None, "bytes": 1, "output": {"path": "a.txt"}}),
+        )
+        store.proposed(
+            session_id, 2, "fs.append", json.dumps(second, ensure_ascii=False, sort_keys=True)
+        )
+        provider = StubProvider(
+            [
+                multi_decision(
+                    ("fs.write", first, "call-1"),
+                    ("fs.append", second, "call-2"),
+                ),
+                finish_decision(),
+            ]
+        )
+        client = FakeClient(root=self.ws, tools=SEQUENCE_TOOLS)
+        outcome, client, _lines = self.run_agent(
+            provider, session_id=session_id, client=client
+        )
+        self.assertEqual(outcome.status, loop_mod.UNKNOWN)
+        self.assertEqual(client.calls, [], "zaden krok nie moze sie wykonac")
+        self.assertEqual([step.status for step in outcome.steps], ["done", "unknown"])
+        rows = self.steps(session_id)
+        self.assertEqual(
+            [(row[1], row[2], row[3]) for row in rows],
+            [(1, "fs.write", "done"), (2, "fs.append", "abandoned")],
+        )
+        self.assertFalse((self.ws / "b.txt").exists())
+
+    def test_denied_second_call_keeps_first_effect_and_stops(self):
+        profile = profiles_mod.Profile(
+            name="p-ograniczony", tools=("fs.write",), memory="lite", skills=()
+        )
+        provider = StubProvider(
+            [
+                multi_decision(
+                    ("fs.write", {"path": "a.txt", "content": "alfa"}, "call-1"),
+                    ("fs.read", {"path": "a.txt"}, "call-2"),
+                ),
+                finish_decision(),
+            ]
+        )
+        client = FakeClient(root=self.ws)
+        outcome, client, _lines = self.run_agent(
+            provider, profile=profile, client=client
+        )
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+        self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "alfa")
+        self.assertEqual([call[0] for call in client.calls], ["fs.write"])
+        self.assertEqual([step.status for step in outcome.steps], ["done", "denied"])
+        self.assertEqual([row[1] for row in self.steps(outcome.session_id)], [1])
+
+    def test_call_id_must_be_non_empty_and_unique(self):
+        for ids in (("dup", "dup"), ("dup", "")):
+            with self.subTest(ids=ids):
+                provider = StubProvider(
+                    [
+                        multi_decision(
+                            ("fs.write", {"path": "a.txt", "content": "alfa"}, ids[0]),
+                            ("fs.write", {"path": "b.txt", "content": "beta"}, ids[1]),
+                        )
+                    ]
+                )
+                client = FakeClient(root=self.ws)
+                outcome, client, _lines = self.run_agent(provider, client=client)
+                self.assertEqual(outcome.status, loop_mod.FAILED)
+                self.assertEqual(client.calls, [])
+                self.assertFalse((self.ws / "a.txt").exists())
+                self.assertFalse((self.ws / "b.txt").exists())
+                self.assertEqual(self.steps(outcome.session_id), [])
+                self.assertIn("unikalnego 'id'", outcome.reason)
+
+    def test_history_replays_both_calls_as_tool_messages(self):
+        provider = StubProvider(
+            [
+                multi_decision(
+                    ("fs.write", {"path": "a.txt", "content": "alfa"}, "call-1"),
+                    ("fs.write", {"path": "b.txt", "content": "beta"}, "call-2"),
+                ),
+                finish_decision(),
+            ]
+        )
+        outcome, _client, _lines = self.run_agent(
+            provider,
+            client=FakeClient(root=self.ws),
+            events=events_mod.EventStream(),
+        )
+        self.assertEqual(outcome.status, loop_mod.DONE)
+        history = sessions_mod.load_history(self.ws, outcome.session_id)
+        self.assertEqual(
+            [m["role"] for m in history], ["user", "assistant", "tool", "tool"]
+        )
+        assistant = history[1]
+        self.assertEqual(
+            [call["id"] for call in assistant["tool_calls"]], ["call-1", "call-2"]
+        )
+        self.assertEqual(
+            [message["tool_call_id"] for message in history[2:4]],
+            ["call-1", "call-2"],
+        )
+        self.assertIn('"path": "a.txt"', history[2]["content"])
+        self.assertIn('"path": "b.txt"', history[3]["content"])
+
+    def test_budget_exhausted_by_pack_allows_one_finish_turn(self):
+        provider = StubProvider(
+            [
+                multi_decision(
+                    ("fs.write", {"path": "a.txt", "content": "alfa"}, "call-1"),
+                    ("fs.write", {"path": "b.txt", "content": "beta"}, "call-2"),
+                ),
+                finish_decision("oba pliki gotowe"),
+            ]
+        )
+        client = FakeClient(root=self.ws)
+        outcome, client, _lines = self.run_agent(
+            provider, max_steps=2, client=client
+        )
+        self.assertEqual(outcome.status, loop_mod.DONE)
+        self.assertIn("oba pliki gotowe", outcome.reason)
+        self.assertEqual((self.ws / "a.txt").read_text(encoding="utf-8"), "alfa")
+        self.assertEqual((self.ws / "b.txt").read_text(encoding="utf-8"), "beta")
+        self.assertEqual(provider.calls[1][1], [], "tura finish bez prawa do narzedzi")
+        self.assertEqual(len(self.steps(outcome.session_id)), 2)
+
+    def test_budget_finish_turn_cannot_call_tools(self):
+        provider = StubProvider(
+            [
+                multi_decision(
+                    ("fs.write", {"path": "a.txt", "content": "alfa"}, "call-1"),
+                    ("fs.write", {"path": "b.txt", "content": "beta"}, "call-2"),
+                ),
+                multi_decision(
+                    ("fs.write", {"path": "c.txt", "content": "gamma"}, "call-3")
+                ),
+            ]
+        )
+        client = FakeClient(root=self.ws)
+        outcome, client, _lines = self.run_agent(
+            provider, max_steps=2, client=client
+        )
+        self.assertEqual(outcome.status, loop_mod.FAILED_BUDGET)
+        self.assertEqual(provider.calls[1][1], [])
+        self.assertFalse((self.ws / "c.txt").exists())
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual([row[1] for row in self.steps(outcome.session_id)], [1, 2])
 
     def test_resume_injects_history_before_the_new_task(self):
         # T8c: wznowiona sesja widzi poprzednie tury, zanim dostanie nowe

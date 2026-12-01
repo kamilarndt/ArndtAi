@@ -875,28 +875,36 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G55: vault drugiego mozgu w kontekscie pamieci hosta (T13b, #18)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests
-  EXPECT: 320 testow unit + 43 integration (0 failed); host 217 (skip 1
-          z zbudowana binarka perimetru, 32 bez; +11 w `test_memory.py`: brak/empty vault
+  EXPECT: 320 testow unit + 43 integration (0 failed); host 222 (skip 1
+          z zbudowana binarka perimetru, 32 bez; +16 w `test_memory.py`: brak/empty vault
           bez sekcji, `index.md` + notatki z naglowkiem `(N notatek, ~T tokenow)`,
           kolejnosc index → najnowsza notatka, pominiety plik nie-UTF8, `lite`
-          bez vaulta a `pro`/`ultra` z vaultem, uklad `vault::ingest` widoczny,
-          budzet tnie fakty przed vaultem i vault po `project`, `--show-context`
-          z `SECTION vault priority=2` i exit 0, brak vaulta bez bledu);
+          bez vaulta a `pro`/`ultra` z vaultem, uklad `vault::ingest` widoczny po
+          `profile`, budzet tnie fakty przed vaultem i vault po `project`,
+          `--show-context` z `SECTION vault priority=2` i exit 0, brak vaulta bez
+          bledu, symlinki do `/etc/hostname` i pliku poza workspace nie sa sledzone,
+          symlink `index.md` pominiety, notatka 8 MB czytana tylko do budzetu,
+          mtime z przyszlosci przyciety (kolejnosc po nazwie), limit 200 notatek);
           `make verify-full` zielone, zero nowych zaleznosci.
   CWD: .
   EVIDENCE: 2026-12-01 — `host/ardntai_py/memory.py`: `PRIORITY` ma
-  `vault: 2` (przed `facts: 3`), `LEVEL_SECTIONS` daje vault na `pro`/`ultra`,
-  `vault_section` czyta `.agent-memory/vault/index.md` przez istniejący
-  `read_text` (nie-UTF8/OSError → pominięcie) oraz pliki `.md` bezpośrednio
-  w katalogu, sortowane `st_mtime_ns` malejąco z nazwą jako tie-break;
-  nagłówek podaje liczbę notatek i `estimate_tokens` treści, a budżet liczy
-  całą sekcję. `--show-context` bez zmian w `cli.py` drukuje
-  `SECTION vault priority=2 tokens=…`. `host/README.md` i `docs/STATUS.md`
-  opisują poziomy, kolejność i cięcie. `make verify-full` zielone, zero zmian
-  w `app/src/*`, zero nowych zależności (host: stdlib).
-  sha256: memory.py=fa91458571487eb25c3dd6e380ced03c16be43079c557aaeffd6c508ec5331d1,
-  test_memory.py=7ebd9da251c24f6789d76d2f15aa328d6837bbe00c74d91c01b4a3fc0c36152a,
-  README.md=888cbeb60504ec68bc765ae0c530fec085a6ef0e86efbc52ba551ad2ee6dd65c.
-  NOTE: `vault` czyta tylko pliki bezpośrednio w katalogu vaulta — podkatalogi
-  i pliki inne niż `.md` są ignorowane. Vault bez `index.md`, ale z notatkami,
-  nadal tworzy sekcję; pusty vault to brak sekcji.
+  `vault: 2` (przed `facts: 3`), `LEVEL_SECTIONS` daje vault na `pro`/`ultra`.
+  `vault_notes` filtruje przez `os.lstat` (tylko zwykły plik `.md`), odrzuca
+  symlinki, `Path.resolve().parent` musi równać się realnemu vaultowi, a mtime
+  z przyszłości jest przycinany do `time.time_ns()`; lista jest cięta do
+  `MAX_NOTES = 200`. `_read_note` otwiera przez
+  `os.open(..., O_RDONLY | O_NOFOLLOW)` i czyta najwyżej
+  `min(MAX_NOTE_BYTES, pozostały_budżet*4 + 1)` bajtów, więc 8 MB notatka nie
+  jest ładowana w całości; nie-UTF8 (poza obcięciem granicy znaku) jest
+  pomijany. `vault_section` dostaje pozostały budżet po sekcjach o wyższym
+  priorytecie, a `MAX_NOTE_BYTES = 256 KB`. `--show-context` bez zmian w
+  `cli.py` drukuje `SECTION vault priority=2 tokens=…`. `host/README.md`
+  i `docs/STATUS.md` opisują poziomy, kolejność, cięcie oraz brak podążania za
+  symlinkami i limity. `make verify-full` zielone, zero zmian w `app/src/*`,
+  zero nowych zależności (host: stdlib).
+  sha256: memory.py=72df67dea4838cd0f04153b14a2d75a33da5dfcf773862cbd4971e82f7b1cfd2,
+  test_memory.py=a6cb1c7b4f139e0be6494c167c05894f7869d98ee434b73bd154a57683e20453,
+  README.md=d9685e96b8e6973fab6a70a727f70583ee079cde4362a1fcd1c29c33749117dd.
+  NOTE: `vault` czyta tylko pliki bezpośrednio w katalogu vaulta — podkatalogi,
+  symlinki i pliki inne niż `.md` są ignorowane. Vault bez `index.md`, ale
+  z notatkami, nadal tworzy sekcję; pusty vault to brak sekcji.

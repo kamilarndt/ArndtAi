@@ -9,7 +9,10 @@ Poziomy (zgodnie ze spec 2026-11-27):
 
 Vault to katalog `.agent-memory/vault/` zapisywany przez `memory.ingest`
 w rdzeniu: `index.md` plus notatki `.md` (bez podkatalogow). Sekcja `vault`
-najpierw pokazuje `index.md`, potem notatki od najnowszej.
+najpierw pokazuje `index.md`, potem notatki od najnowszej. Czytanie jest
+zawężone: symlinki i pliki poza realnym vaultem są pomijane (`lstat`,
+`resolve`, `O_NOFOLLOW`), liczba notatek to `MAX_NOTES`, plik to najwyżej
+`MAX_NOTE_BYTES`, a odczyt kończy się z budżetem.
 
 Sekcje maja priorytet: `profile` (nigdy nie ucinany) > `project` > `vault` >
 `facts` > `episodes` > `graph` > `fts`. Budzet jest szacowany jako
@@ -29,8 +32,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sqlite3
+import stat
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -68,6 +74,13 @@ LEVEL_SECTIONS = {
 #: Katalog drugiego mozgu zapisywany przez `memory.ingest` w rdzeniu.
 VAULT_DIR = ".agent-memory/vault"
 VAULT_INDEX = "index.md"
+
+#: Twarde limity sekcji vault: liczba notatek i bajty jednego pliku.
+MAX_NOTES = 200
+MAX_NOTE_BYTES = 256 * 1024
+
+#: Miejsce na naglowek sekcji (notatki, tokeny) i naglowki notatek.
+VAULT_HEADER_RESERVE = 160
 
 #: Budzet nie uciania zadnej sekcji z tej listy.
 NEVER_CUT = frozenset({"profile"})
@@ -175,55 +188,151 @@ def profile_text(workspace: Path | str) -> str | None:
     return read_text(Path(workspace) / SECTION_FILES["profile"])
 
 
-def _note_mtime(path: Path) -> int:
+def _note_mtime(path: Path, now_ns: int | None = None) -> int:
+    """mtime do sortowania; z przyszlosci jest przycinany do `now`."""
     try:
-        return path.stat().st_mtime_ns
+        mtime = os.lstat(path).st_mtime_ns
     except OSError:
         return 0
+    now = time.time_ns() if now_ns is None else now_ns
+    return min(mtime, now)
+
+
+def _is_plain_note(path: Path) -> bool:
+    """Czy to zwykly plik `.md` (nie symlink, nie katalog) w vaultcie."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return False
+    return stat.S_ISREG(mode) and path.suffix.lower() == ".md"
+
+
+def _real_vault(workspace: Path) -> Path | None:
+    try:
+        return (workspace / VAULT_DIR).resolve(strict=True)
+    except OSError:
+        return None
 
 
 def vault_notes(workspace: Path | str) -> list[Path]:
     """Notatki `.md` bezposrednio w vaultcie, od najnowszej.
 
-    `index.md` nie jest notatka (ma wlasne miejsce w sekcji). Podkatalogi sa
-    ignorowane, a plik, ktorego nie da sie odczytac, po prostu wypada.
+    `index.md` nie jest notatka (ma wlasne miejsce w sekcji). Symlinki i
+    podkatalogi sa pomijane, mtime z przyszlosci jest przycinany do `now`,
+    a liczba notatek jest ograniczona do `MAX_NOTES`.
     """
+    workspace = Path(workspace)
+    real = _real_vault(workspace)
+    if real is None:
+        return []
     try:
-        entries = list((Path(workspace) / VAULT_DIR).iterdir())
+        entries = list((workspace / VAULT_DIR).iterdir())
     except OSError:
         return []
     notes: list[Path] = []
     for path in entries:
+        if not _is_plain_note(path) or path.name == VAULT_INDEX:
+            continue
         try:
-            if not path.is_file():
-                continue
+            if path.resolve().parent != real:
+                continue  # containment: realny plik musi lezec w realnym vaultcie
         except OSError:
             continue
-        if path.suffix.lower() == ".md" and path.name != VAULT_INDEX:
-            notes.append(path)
-    return sorted(notes, key=lambda path: (-_note_mtime(path), path.name))
+        notes.append(path)
+    now = time.time_ns()
+    notes.sort(key=lambda path: (-_note_mtime(path, now), path.name))
+    return notes[:MAX_NOTES]
 
 
-def vault_section(workspace: Path | str) -> Section | None:
+def _read_note(path: Path, real_vault: Path, max_bytes: int) -> str | None:
+    """Czytaj notatke bez podazania za symlinkami i bez wyjscia z vaulta.
+
+    `lstat` odrzuca symlink, `resolve()` pilnuje realnego rodzica, a `O_NOFOLLOW`
+    zamyka wyscig miedzy sprawdzeniem a otwarciem. Czytamy najwyzej `max_bytes`
+    i dekodujemy UTF-8; nie-UTF8 plik jest pomijany.
+    """
+    clipped = path
+    try:
+        if stat.S_ISLNK(os.lstat(clipped).st_mode):
+            return None
+        if clipped.resolve().parent != real_vault:
+            return None
+    except OSError:
+        return None
+    try:
+        fd = os.open(clipped, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while total < max_bytes:
+            chunk = os.read(fd, max_bytes - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        if len(data) < max_bytes or exc.end < len(data) - 3:
+            return None  # naprawde nie-UTF8, nie obciecie na granicy znaku
+        text = data.decode("utf-8", errors="ignore")
+    return text.strip() or None
+
+
+def vault_section(
+    workspace: Path | str, *, budget: int = DEFAULT_BUDGET_TOKENS
+) -> Section | None:
     """Sekcja `vault`: `index.md`, potem notatki od najnowszej.
 
-    Brak vaulta, pusty vault i nie-UTF8 pliki daja `None` (albo pomijaja plik)
-    — drugi mozg nie moze wywrocic zadania. Naglowek podaje liczbe notatek
-    i szacunek tokenow samej tresci (bez naglowka).
+    Brak vaulta, pusty vault, symlinki i pliki nie-UTF8 sa pomijane — drugi
+    mozg nie moze wywrocic zadania. Czytamy tylko do wyczerpania `budget`
+    (bajty = `min(MAX_NOTE_BYTES, pozostale_znaki + 1)`), wiec duzy plik nie
+    zuzywa pamieci ponad budzet. Naglowek podaje liczbe notatek i szacunek
+    tokenow tresci.
     """
     workspace = Path(workspace)
-    index_text = read_text(workspace / VAULT_DIR / VAULT_INDEX)
+    real = _real_vault(workspace)
+    if real is None or budget <= 0:
+        return None
+    remaining = max(0, budget * 4 - VAULT_HEADER_RESERVE)
     parts: list[str] = []
+    index_text = _read_note(
+        workspace / VAULT_DIR / VAULT_INDEX, real, min(MAX_NOTE_BYTES, remaining + 1)
+    )
     if index_text:
-        parts.append(index_text)
+        chunk = index_text[:remaining]
+        parts.append(chunk)
+        remaining -= len(chunk)
+
     notes = 0
+    truncated = False
     for path in vault_notes(workspace):
-        text = read_text(path)
+        if remaining <= 0:
+            break
+        heading = "## {}".format(path.name)
+        text = _read_note(path, real, min(MAX_NOTE_BYTES, remaining + 1))
         if not text:
             continue
+        avail = remaining - len(heading) - 2
+        if avail <= 0:
+            break
+        chunk = text[:avail]
+        if len(text) > avail:
+            chunk += "…"
+            truncated = True
+        parts.append(heading)
+        parts.append(chunk)
+        remaining -= len(heading) + 2 + len(chunk)
         notes += 1
-        parts.append("## {}".format(path.name))
-        parts.append(text)
+        if truncated:
+            break
     if not parts:
         return None
     body = "\n\n".join(parts)
@@ -233,22 +342,28 @@ def vault_section(workspace: Path | str) -> Section | None:
     return make_section("vault", header + "\n\n" + body)
 
 
-def _sections_from_files(workspace: Path, level: str) -> list[Section]:
+def _sections_from_files(
+    workspace: Path, level: str, budget: int = DEFAULT_BUDGET_TOKENS
+) -> list[Section]:
     if level not in LEVELS:
         raise MemoryError(
             "zly poziom pamieci {!r} (dozwolone: {})".format(level, ", ".join(LEVELS))
         )
     workspace = Path(workspace)
     sections: list[Section] = []
+    used = 0
     for name in LEVEL_SECTIONS[level]:
         if name == "vault":
-            vault = vault_section(workspace)
+            vault = vault_section(workspace, budget=max(0, budget - used))
             if vault is not None:
                 sections.append(vault)
+                used += vault.tokens
             continue
         text = read_text(workspace / SECTION_FILES[name])
         if text:
-            sections.append(make_section(name, text))
+            section = make_section(name, text)
+            sections.append(section)
+            used += section.tokens
     return sections
 
 
@@ -335,9 +450,10 @@ def context_sections(
     """Sekcje kontekstu dla zadania, po budzecie i priorytecie.
 
     `profile.md` jest zawsze brany, gdy istnieje; brak plikow daje pusta liste
-    (bez bledu). FTS jest dokladany na poziomie `pro`/`ultra`.
+    (bez bledu). FTS jest dokladany na poziomie `pro`/`ultra`, a vault czyta
+    tylko do pozostalego budzetu.
     """
-    sections = _sections_from_files(Path(workspace), level)
+    sections = _sections_from_files(Path(workspace), level, budget)
     if level in ("pro", "ultra"):
         found = search_transcripts(workspace, query if query is not None else task)
         if found:

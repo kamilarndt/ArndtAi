@@ -22,9 +22,13 @@ zostaje podłączenie listy sesji hosta.
   `profile` (nigdy nie ucinany) > `project` > `vault` > `facts` > `episodes` >
   `graph` > `fts`; budżet tnie fakty przed vaultem. `--show-context` pokazuje
   `SECTION vault priority=2`, a brak vaulta to zero sekcji, nie błąd.
-- Dowód: 11 nowych testów hosta (`test_memory.py`: brak/notatki/kolejność/
-  nie-UTF8/poziomy/układ z `vault::ingest`/budżet/CLI), bramka G55;
-  `make verify-full` zielone, zero zmian w `app/src/*`.
+- Dowód: 16 nowych testów hosta (`test_memory.py`: brak/notatki/kolejność/
+  nie-UTF8/poziomy/układ z `vault::ingest`/budżet/CLI oraz symlinki, symlink
+  `index.md`, notatka 8 MB, mtime z przyszłości, limit 200 notatek), bramka
+  G55; `make verify-full` zielone, zero zmian w `app/src/*`.
+- Bezpieczeństwo: `lstat` + `Path.resolve()` (realny rodzic == realny vault)
+  + `os.open(O_NOFOLLOW)`; limit 200 notatek, 256 KB/plik i odczyt tylko do
+  wyczerpania budżetu.
 
 ## 2026-11-28 — po T0/T4/T1/T9b: pomiar i zielona bramka
 

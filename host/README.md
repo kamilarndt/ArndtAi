@@ -238,9 +238,16 @@ znanymi narzędziami, wartości `allow|deny`, lecz realną bramką pozostaje
 
 `vault` to drugi mózg zapisywany przez `memory.ingest` w rdzeniu: `index.md`
 plus notatki `.md` bezpośrednio w `.agent-memory/vault/` (bez podkatalogów).
-Sekcja pokazuje najpierw `index.md`, potem notatki od najnowszej (mtime),
-a nagłówek podaje liczbę notatek i szacunek tokenów. Brak vaulta to zero
-sekcji, nie błąd; pliki nie-UTF8 są pomijane.
+Sekcja pokazuje najpierw `index.md`, potem notatki od najnowszej (mtime
+z przyszłości jest przycinany do `now`), a nagłówek podaje liczbę notatek
+i szacunek tokenów. Brak vaulta to zero sekcji, nie błąd; pliki nie-UTF8 są
+pomijane.
+
+Czytanie jest zawężone: symlinki nie są śledzone (`lstat`, `Path.resolve()`
+z wymogiem realnego rodzica równego vaultowi, `os.open(O_NOFOLLOW)`), limit to
+200 notatek i 256 KB na plik, a odczyt kończy się wraz z budżetem
+(`min(256 KB, pozostały budżet × 4 + 1)` bajtów), więc duża notatka jest
+ucinana, zamiast ładowana w całości.
 
 Priorytet: `profile` (nigdy nie ucinany) > `project` > `vault` > `facts` >
 `episodes` > `graph` > `fts`. Budżet to `--memory-budget` (domyślnie 1200)

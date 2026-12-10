@@ -49,7 +49,8 @@ używany przez testy i bench; tylko z `mock`), `--json`, `--quiet`,
 `--profile <nazwa>`, `--profile-file <ścieżka>`, `--persona <nazwa|ścieżka>`,
 `--persona-file <ścieżka>`, `--persona-budget <tokeny>`, `--show-context`,
 `--memory-budget <tokeny>`, `--criterion <spec>` (można powtórzyć; T23),
-`--max-attempts <N>` (domyślnie 3; tylko z `--criterion`).
+`--max-attempts <N>` (domyślnie 3; tylko z `--criterion`),
+`--consolidate [--keep N] [--dry-run]` (T28; domyślnie `N=50`).
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
 FAILED_BUDGET, `2` błąd użycia, planu, profilu, persony, pamięci albo
@@ -735,6 +736,35 @@ Format JSON (`--since-checkin --json`), wersja `v`:
 | `total_events` | int |
 | `truncated` | bool |
 | `background` | `{ticks, workers, events, total}` — wszystko int |
+
+## Auto-konsolidacja pamięci: `--consolidate` (T28, #33)
+
+Transkrypty rosną w nieskończoność, więc ustalenia lądują w faktach,
+a zimne sesje w archiwum — deterministycznie (stdlib, zero sieci i modelu):
+
+```sh
+python3 host/run.py -w /tmp/ws --consolidate              # fakty + cap 50
+python3 host/run.py -w /tmp/ws --consolidate --keep 20     # cap 20
+python3 host/run.py -w /tmp/ws --consolidate --dry-run     # podgląd, zero zapisów
+```
+
+Reguły `rollup` (`host/ardntai_py/consolidate.py`):
+
+- `task_end` `DONE` + niepusty `reason` → fakt-ustalenie (pewność 0.9),
+- `tool_denied` → fakt-odmowa `narzędzie: powód` (0.8),
+- `tool_result` z `ok == false` → fakt-błąd `narzędzie (kod)` (0.7),
+- `provider_error` → fakt-błąd providera (0.7).
+
+Zapis idzie przez `memory.add_fact` (supersede po kluczu, źródło
+`session:<id>`); klucz zawiera `session_id` + hash treści (12 znaków
+sha256), więc drugi rollup tej samej sesji nie dubluje faktów.
+
+Cap: sesje starsze niż `--keep N` (po `last_at`) są przenoszone do
+`.agent/archive/<id>.jsonl` + wiersz w `.agent/archive/index.jsonl`;
+`state.db` jest nietknięte (SQLite zostaje źródłem sesji dla
+`--list-sessions`), a archiwum jest czytelne dla `--session` (fallback
+w `sessions.resolve_transcript`). Brak sesji to pusty raport, exit 0.
+`--consolidate` nie łączy się z zadaniem ani innymi trybami (exit 2).
 
 ## Pomiar
 

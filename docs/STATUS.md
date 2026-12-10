@@ -1,5 +1,20 @@
 # Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
+## 2026-12-10 — T28: auto-konsolidacja pamięci (host, #33)
+
+- `--consolidate [--keep N] [--dry-run]` (domyślnie `N=50`): `rollup`
+  czyta transkrypt sesji i wyciąga kandydatów na fakty — `task_end` DONE
+  + `reason` (0.9), `tool_denied` (0.8), `tool_result ok=false` i
+  `provider_error` (0.7) — zapis przez `memory.add_fact` (supersede po
+  kluczu, źródło `session:<id>`); klucz to `session_id` + hash treści,
+  więc drugi rollup nie dubluje.
+- Cap: sesje starsze niż `keep` (po `last_at`) do
+  `.agent/archive/<id>.jsonl` + wiersz w `index.jsonl`; `state.db`
+  nietknięte, archiwum czytelne dla `--session` (fallback).
+  Dry-run pokazuje fakty/archiwum, zero zapisów; pusto to exit 0.
+- Dowód: 14 testów (`test_consolidate.py`), host **397 (skip 1)**;
+  `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
+
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
 - `--events` (dry-run: `HIT`/`SKIP`/`SUPPRESS`, nic nie zapisuje, brak

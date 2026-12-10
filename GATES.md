@@ -1282,3 +1282,31 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_hillclimb.py=2a2002760cc8fffba5b906a9338fba29ad9a5d11990b06f126849bd701bfd993,
   README.md=7bb698397132a73e710e53f3b5a4d4d825dba08b1d6e9999f50ed94d1e7360fa,
   STATUS.md=99349dc068e4e2cd7c91b915a0c3d414147fe749efa19acc5061e0028fe8e443.
+
+- [x] G70: auto-konsolidacja pamieci — rollup transkryptow i cap archiwum (T28, #33)
+  CHECK: cd host && python3 -m unittest discover -s tests -p 'test_consolidate.py' && cd .. && make verify-full
+  EXPECT: 14 testow OK (rollup DONE/DENIED/FAILED/provider_error, supersede,
+           dry-run bez zapisow, cap z archiwum, odczyt zarchiwizowanej sesji,
+           idempotencja, brak sesji = pusto exit 0, SQLite nietkniete);
+           host 397 (skip 1 z zbudowana binarka perimetru);
+           `make verify-full` zielone, Rust bez zmian, zero nowych zaleznosci
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/consolidate.py`: `rollup` czyta
+  transkrypt przez `sessions.read_session_events` i wyciaga deterministycznych
+  kandydatow (`task_end` DONE + `reason` 0.9, `tool_denied` 0.8,
+  `tool_result ok=false` 0.7, `provider_error` 0.7) do `memory.add_fact`
+  (supersede, zrodlo `session:<id>`); klucz = `session_id` + 12 znakow sha256
+  tresci, wiec drugi rollup nie dubluje. `consolidate_all(keep=50)` robi
+  rollup wszystkich, potem przenosi nadwyzke do `.agent/archive/<id>.jsonl`
+  + wiersz w `index.jsonl`; `state.db` nietkniete. `sessions.py`:
+  `resolve_transcript` (transkrypty, potem archiwum) w `session_exists`/
+  `max_step`/`load_history`, wiec `--session` czyta archiwum. `cli.py`:
+  `--consolidate [--keep N] [--dry-run]` (dry-run zero zapisow, pusto exit 0,
+  konflikty trybow to exit 2). `host/README.md` i `docs/STATUS.md` opisuja
+  reguly, idempotencje i cap.
+  sha256: consolidate.py=30e33016908b994fd136b2850156de6369c9ef2bd268b845351808282b6d1279,
+  sessions.py=fc6011fddaba4a68381459499984d66ea0b041189af4f60fbaafc0f440419ada,
+  cli.py=aab4e79a557fb19fc9a1f05120629ef8a169f3dbd66df2212dc6f4bd32ecb2ee,
+  test_consolidate.py=e37382c1082510cd043a839f212e285d6f56b9252a7fcff05b468b6f77b5fdd8,
+  README.md=32c6833271c2d577ef8f05f0f142beecbf7428bf9258f04cd3d40ef39e9f5a44,
+  STATUS.md=edb3b8d551924dda366794b65fb5c6af060ebd95372a7448fa3a018ba2356d5a.

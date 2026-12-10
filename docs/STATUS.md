@@ -1,5 +1,28 @@
 # Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
+## 2026-12-10 — T30: markdown na zwendoriowanym pipeline (app, #35)
+
+- `app/src/markdown.rs` nie parsuje już ręcznie: strukturę dokumentu daje
+  `pulldown-cmark` 0.13 przez `xai-grok-markdown-core::offset_events` (ta sama
+  konfiguracja opcji co render Grok Build), kod koloruje `syntect` 5.3 przez
+  `xai-grok-markdown::Syntect` (gramatyki two-face, motyw
+  `tokyo-night.tmTheme`, zakresy mapowane na paletę `groknight`), a szerokości
+  liczy `unicode-width` 0.2 (CJK/emoji = 2 kolumny). Kontrakt wizualny bez
+  zmian (ramki, `•`, `│`, `RULE_TEXT`, link `tekst (url)`); sygnatury używane
+  przez TUI (`render`, `Line`, `Cache`) nietknięte.
+- Zmiany świadome: ramka kodu trzyma obie krawędzie także poniżej 40 kolumn
+  (koniec trybu bez prawej krawędzi), komórki tabeli ZAWIJAJĄ się zamiast
+  ucinać z `…` (defekt P1), Python (i reszta gramatyk two-face) jest
+  kolorowany, autolink `<https://…>` renderuje się raz.
+- Dowód: Rust **337 unit + 43 integration** (7 nowych testów diagnozy:
+  CJK/emoji, 3 poziomy list, szeroka tabela 40 kol., blok bez języka,
+  nieznany język, autolink, task-list; host bez zmian); `make verify-full`
+  zielone (fmt + clippy `-D warnings`); zero zależności spoza vendored
+  (`pulldown-cmark`/`syntect`/`unicode-width` w tych samych wersjach co
+  `third_party/markdown`). Zrzuty `shots/markdown*.png` odświeżone:
+  120 kolumn pikselowo jak dotąd (różni się tylko znacznik `HH:MM`),
+  40 kolumn + prawa krawędź ramki kodu (5 wierszy bloku).
+
 ## 2026-12-10 — T29: obserwowalność + macierz behawioralna (host, #34)
 
 - Inspektor read-only (`host/ardntai_py/observe.py`): `summarize_session`
@@ -451,7 +474,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **331 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **337 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 7: `fs.read`, `fs.list`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
@@ -460,7 +483,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
 | TUI — komendy | `/help`, `/model`, `/settings`, `/skills`, `/skill`, `/copy`, `/export`, `/clear`, `/quit`, `/resume`, `/checkin`, `/review`, `/accept`, `/reject` |
 | ustawienia | `.agent/config`: motyw, tryb zgód (`always-approve`/`ask`), pamięć, znaczniki, mysz, limit odpowiedzi; env > plik > domyślna |
 | skille | `skills/<nazwa>/SKILL.md`, trzy katalogi, lista w prompcie (max 20), treść przez `/skill` lub `skill.load` (8 KB) |
-| markdown | nagłówki, listy, kod z podświetlaniem (rust/json/bash/toml), tabela, cytat; surowe w wynikach narzędzi |
+| markdown | pulldown-cmark + syntect + unicode-width (vendored, T30): nagłówki, listy, kod (wszystkie gramatyki two-face, fallback plain), tabela ze zawijaniem, cytat; surowe w wynikach narzędzi |
 | testy na żywo | `scripts/live_test.py`, 8/8 (realny model OC-Go, pty + pyte) |
 | zrzut `--screenshot` | dwa testy w `app/tests/cli.rs` (PNG 960×608, rozmiar `83x38`, brak ścieżki → exit 2) — dodane przez CA w rundzie 19 |
 | kill -9 | `app/tests/cli.rs` — trzy testy na prawdziwym SIGKILL: krok `done` wraca z wyniku, `proposed` → `abandoned`, perimetr MCP też nie powtarza; G15 w `GATES.md` |
@@ -481,7 +504,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G59, G61–G66, G71–G72. Host: 475 testów.
+   G39, G41–G56, G59, G61–G66, G71–G73. Host: 475 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

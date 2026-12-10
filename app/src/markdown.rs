@@ -1,35 +1,57 @@
-//! Markdown w odpowiedziach asystenta (runda 18).
+//! Markdown w odpowiedziach asystenta (runda 18, T30: pipeline zwendoriowany).
 //!
 //! Wejście: surowy tekst modelu. Wyjście: gotowe wiersze (spany + tło), które
 //! `tui.rs` wstawia w scrollback bez własnej interpretacji treści.
 //!
-//! Zasady z `docs/re/tui-parity.md` i zlecenia rundy 18:
+//! T30 podmienia ręczny parser na zwendoriowany pipeline:
+//!
+//! - struktura dokumentu: `pulldown-cmark` 0.13 przez
+//!   `xai-grok-markdown-core::offset_events` (dokładnie ta sama konfiguracja
+//!   opcji co render Grok Build — GFM, tabele, skreślenia `~~`, matematyka,
+//!   listy zadań),
+//! - kolorowanie kodu: `syntect` 5.3 przez `xai-grok-markdown::Syntect`
+//!   (dwieście+ gramatyk z two-face, motyw `tokyo-night.tmTheme`);
+//!   zakresy syntect mapujemy na czterokolorową paletę `groknight`, więc
+//!   style `Line` nie zmieniają się dla TUI,
+//! - szerokości: `unicode-width` 0.2 (CJK i emoji liczą się jako 2 kolumny,
+//!   znaki łączące jako 0).
+//!
+//! Kontrakt wizualny z `docs/re/tui-parity.md` zostaje (mapujemy na ISTNIEJĄCY
+//! model `Line`/style, sygnatur używanych przez TUI nie ruszamy):
 //!
 //! - nagłówki `#`–`###` → pogrubiony tekst bez hashy,
 //! - `**x**` → bold, `*x*` / `_x_` → kursywa, `` `x` `` → inne tło (ta sama paleta),
 //! - listy `-` / `1.` → wcięcie + punktor `•` (numeracja w listach numerowanych),
 //! - blok ``` z językiem → ramka z etykietą w prawym górnym narożniku
-//!   i podświetlaniem dla `rust`, `json`, `bash`, `toml`,
+//!   (od T30: ramka trzyma obie krawędzie także poniżej 40 kolumn),
 //! - cytat `>` → pionowa kreska z lewej, przygaszony tekst,
-//! - tabela `| a | b |` → prosta siatka `│`, bez zawijania kolumn.
+//! - tabela `| a | b |` → prosta siatka `│`; od T30 treść komórek ZAWIJA się
+//!   do szerokości ekranu zamiast ucinać z `…` (defekt P1 z diagnozy).
 //!
-//! Świadomie pominięte (zostają dosłownym tekstem): obrazy, klikalne linki,
-//! HTML, LaTeX, mermaid, emoji zamieniane na ikony. Link zostaje tekstem
-//! podkreślonym plus adres w nawiasie, obraz — sam podpis plus adres.
+//! Świadomie pominięte (zostają dosłownym tekstem): obrazy inaczej niż podpis
+//! plus adres, HTML, LaTeX (dosłowne `$…$`), mermaid (zwykły blok kodu),
+//! pojedyncze `~` (nie skreślenie). Link zostaje tekstem podkreślonym plus
+//! adres w nawiasie, obraz — sam podpis plus adres.
 //!
 //! Renderer nie panikuje na niepełnym markdownie: brak zamknięcia `**`, `*`,
-//! `` ` `` albo ``` zostawia znaki tak, jak przyszły.
+//! `` ` `` albo ``` zostaje sparsowany do końca wejścia tak, jak przyszedł
+//! (pulldown-cmark nigdy nie zwraca błędu — każde wejście jest jakimś dokumentem).
 
 use crate::tui::{BG_LIGHT, FG, FG_DARK, GRAY, GRAY_DIM, GREEN, MAGENTA, ORANGE};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::OnceLock;
+use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use xai_grok_markdown::Syntect;
+use xai_grok_markdown_core::offset_events;
 
-/// Od tej szerokości ramki kodu tracą prawą krawędź (zlecenie: „< 40 kolumn”).
-pub const NARROW_WIDTH: usize = 40;
 /// Powyżej tylu linii blok kodu jest obcinany z `… (N wiecej)`.
 pub const CODE_MAX_LINES: usize = 200;
 /// Reguła `---` — ten sam znak co w `tui.rs` (`RULE`).
@@ -94,10 +116,29 @@ fn frame_style() -> Style {
     Style::default().fg(GRAY_DIM)
 }
 
-/// Szerokość w kolumnach. Liczymy znaki, nie bajty i nie szerokość CJK —
-/// tak samo robi reszta TUI (`wrap`, `truncate` w `tui.rs`).
+/// Szerokość w kolumnach terminala: CJK i emoji liczą się jako 2, znaki
+/// łączące jako 0 (`unicode-width` — naprawia zawijanie CJK/emoji).
 fn width_of(text: &str) -> usize {
-    text.chars().count()
+    UnicodeWidthStr::width(text)
+}
+
+fn char_width(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+/// Najdłuższy prefiks `text` o szerokości ekranowej co najwyżej `max`.
+fn take_width(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let w = char_width(ch);
+        if used + w > max {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
 }
 
 fn spaces(n: usize) -> String {
@@ -109,258 +150,766 @@ fn spaces(n: usize) -> String {
 /// Renderuje tekst asystenta do wierszy o zadanej szerokości.
 pub fn render(text: &str, width: usize) -> Vec<Line> {
     let width = width.max(8);
-    let mut out: Vec<Line> = Vec::new();
-    let mut pending_blank = false;
-    let source: Vec<&str> = text
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r'))
-        .collect();
-    let mut i = 0;
-    while i < source.len() {
-        let raw = source[i];
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            // Pusty wiersz tylko między treścią — na końcu i na początku nie.
-            pending_blank = !out.is_empty();
-            i += 1;
-            continue;
+    let events: Vec<(Event<'_>, Range<usize>)> = offset_events(text).collect();
+    // Początki linii źródłowych — puste linie między blokami wykrywamy po
+    // numerach linii (pulldown nie emituje eventów dla pustych linii).
+    let mut starts = vec![0usize];
+    for (i, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            starts.push(i + 1);
         }
-        if pending_blank {
-            out.push(Line::blank());
-            pending_blank = false;
-        }
-        if let Some((fence, info)) = fence_start(raw) {
-            i += 1;
-            let mut body_lines: Vec<String> = Vec::new();
-            while i < source.len() {
-                let line = source[i];
-                if is_fence_end(line, fence) {
-                    i += 1;
-                    break;
-                }
-                body_lines.push(line.to_string());
-                i += 1;
-            }
-            out.extend(code_rows(&body_lines, &info, width));
-            continue;
-        }
-        if is_table_row(raw) && i + 1 < source.len() && is_table_rule(source[i + 1]) {
-            let mut rows: Vec<String> = Vec::new();
-            while i < source.len() && is_table_row(source[i]) {
-                rows.push(source[i].to_string());
-                i += 1;
-            }
-            out.extend(table_rows(&rows, width));
-            continue;
-        }
-        if let Some((level, rest)) = heading(trimmed) {
-            let style = match level {
-                1 | 2 => bold(),
-                3 => Style::default().fg(FG).add_modifier(Modifier::BOLD),
-                _ => Style::default().fg(GRAY).add_modifier(Modifier::BOLD),
-            };
-            out.extend(wrap_segments(
-                inline_segments(rest, style, 0),
-                width,
-                Vec::new(),
-                Vec::new(),
-            ));
-            i += 1;
-            continue;
-        }
-        if is_rule(trimmed) {
-            out.push(Line::plain(vec![Span::styled(RULE_TEXT, frame_style())]));
-            i += 1;
-            continue;
-        }
-        if let Some(item) = list_item(raw) {
-            out.extend(list_rows(&item, width));
-            i += 1;
-            continue;
-        }
-        if let Some((depth, rest)) = quote_text(raw) {
-            out.extend(quote_rows(depth, rest, width));
-            i += 1;
-            continue;
-        }
-        // Zwykły akapit: każda linia źródła to osobny wiersz (twarde złamanie),
-        // zawijana na szerokości terminala.
-        out.extend(wrap_segments(
-            inline_segments(trimmed, body(), 0),
-            width,
-            Vec::new(),
-            Vec::new(),
-        ));
-        i += 1;
     }
-    while out
+    let line_of = |offset: usize| {
+        starts
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1)
+    };
+    let mut state = State::new(width);
+    let mut pos = 0usize;
+    render_blocks(&events, &mut pos, &mut state, &line_of);
+    while state
+        .out
         .last()
         .map(|line| line.spans.is_empty())
         .unwrap_or(false)
     {
-        out.pop();
+        state.out.pop();
     }
-    out
+    state.out
+}
+
+/// Stan renderu przechodzący przez rekurencję bloków.
+struct State {
+    width: usize,
+    out: Vec<Line>,
+    quote_depth: usize,
+    lists: Vec<ListCtx>,
+    items: Vec<ItemFrame>,
+    checkbox: Option<String>,
+    prev_line: Option<usize>,
+}
+
+struct ListCtx {
+    ordered: bool,
+    next: u64,
+}
+
+struct ItemFrame {
+    marker: String,
+    consumed: bool,
+}
+
+impl State {
+    fn new(width: usize) -> State {
+        State {
+            width,
+            out: Vec::new(),
+            quote_depth: 0,
+            lists: Vec::new(),
+            items: Vec::new(),
+            checkbox: None,
+            prev_line: None,
+        }
+    }
+
+    /// Dopisuje wiersze bloku; pusta linia źródłowa między treścią daje jeden
+    /// pusty wiersz (jak dawne `pending_blank`).
+    fn emit(&mut self, mut lines: Vec<Line>, start_line: usize, end_line: usize) {
+        if lines.is_empty() {
+            return;
+        }
+        let gap = match self.prev_line {
+            Some(prev) => start_line > prev + 1,
+            None => false,
+        };
+        if gap
+            && !self.out.is_empty()
+            && self
+                .out
+                .last()
+                .map(|line| !line.spans.is_empty())
+                .unwrap_or(false)
+        {
+            self.out.push(Line::blank());
+        }
+        self.out.append(&mut lines);
+        self.prev_line = Some(end_line);
+    }
+
+    fn consume_item(&mut self) {
+        for frame in self.items.iter_mut() {
+            frame.consumed = true;
+        }
+    }
+
+    /// Prefiksy wiersza akapitu: kreski cytatu + wcięcie listy (+ punktor dla
+    /// pierwszego bloku punktu). Zwraca (pierwszy wiersz, kolejne wiersze).
+    fn prefixes(&mut self) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+        let mut first: Vec<Span<'static>> = Vec::new();
+        let mut next: Vec<Span<'static>> = Vec::new();
+        for _ in 0..self.quote_depth.min(3) {
+            first.push(Span::styled("\u{2502} ", frame_style())); // │
+            next.push(Span::styled("\u{2502} ", frame_style()));
+        }
+        let depth = self.items.len().saturating_sub(1);
+        let indent = spaces(depth * 2);
+        let marker = self
+            .items
+            .iter()
+            .rfind(|frame| !frame.consumed)
+            .map(|frame| frame.marker.clone())
+            .unwrap_or_default();
+        if marker.is_empty() {
+            let pad = spaces(indent.len());
+            first.push(Span::styled(indent, dim()));
+            next.push(Span::styled(pad, dim()));
+        } else {
+            first.push(Span::styled(indent.clone(), dim()));
+            first.push(Span::styled(marker.clone(), dim()));
+            let cont = spaces(indent.len() + width_of(&marker));
+            next.push(Span::styled(cont, dim()));
+        }
+        self.consume_item();
+        (first, next)
+    }
 }
 
 // ── Bloki ───────────────────────────────────────────────────────────────────
 
-fn fence_start(line: &str) -> Option<(&'static str, String)> {
-    let trimmed = line.trim_start();
-    for fence in ["```", "~~~"] {
-        if let Some(info) = trimmed.strip_prefix(fence) {
-            // Info string: pierwsze słowo, np. ```rust
-            let lang = info.split_whitespace().next().unwrap_or("").to_string();
-            return Some((fence, lang));
-        }
-    }
-    None
-}
-
-fn is_fence_end(line: &str, fence: &str) -> bool {
-    line.trim_start().starts_with(fence)
-}
-
-/// `# Nagłówek` … `###### Nagłówek` → (poziom, tekst bez hashy).
-fn heading(line: &str) -> Option<(usize, &str)> {
-    let hashes = line.chars().take_while(|c| *c == '#').count();
-    if hashes == 0 || hashes > 6 {
-        return None;
-    }
-    let rest = line.get(hashes..)?;
-    rest.strip_prefix(' ').map(|text| (hashes, text.trim_end()))
-}
-
-fn is_rule(line: &str) -> bool {
-    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.len() >= 3
-        && (compact.chars().all(|c| c == '-')
-            || compact.chars().all(|c| c == '*')
-            || compact.chars().all(|c| c == '_'))
-}
-
-struct ListItem {
-    depth: usize,
-    marker: String,
-    text: String,
-}
-
-/// `- punkt`, `* punkt`, `+ punkt`, `1. punkt`, `1) punkt` z wcięciem.
-fn list_item(line: &str) -> Option<ListItem> {
-    let indent = line.chars().take_while(|c| *c == ' ').count();
-    let trimmed = line.trim_start();
-    let depth = (indent / 2).min(4);
-    for prefix in ["- ", "* ", "+ "] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return Some(ListItem {
-                depth,
-                marker: format!("{} ", BULLET),
-                text: rest.trim_end().to_string(),
-            });
-        }
-    }
-    // `12. tekst` — cyfry, kropka albo nawias, spacja.
-    let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits > 0 && digits <= 3 {
-        let rest = &trimmed[digits..];
-        for sep in [". ", ") "] {
-            if let Some(text) = rest.strip_prefix(sep) {
-                return Some(ListItem {
-                    depth,
-                    marker: format!("{}{} ", &trimmed[..digits], sep.trim_end()),
-                    text: text.trim_end().to_string(),
+#[allow(clippy::too_many_arguments)]
+fn render_blocks(
+    events: &[(Event<'_>, Range<usize>)],
+    pos: &mut usize,
+    state: &mut State,
+    line_of: &dyn Fn(usize) -> usize,
+) {
+    while *pos < events.len() {
+        let (event, range) = (events[*pos].0.clone(), events[*pos].1.clone());
+        let start_line = line_of(range.start);
+        match event {
+            Event::Start(tag) => {
+                *pos += 1;
+                render_block(tag, events, pos, state, line_of, start_line);
+            }
+            Event::End(_) => {
+                *pos += 1;
+                return;
+            }
+            Event::Rule => {
+                *pos += 1;
+                state.emit(
+                    vec![Line::plain(vec![Span::styled(RULE_TEXT, frame_style())])],
+                    start_line,
+                    start_line,
+                );
+            }
+            Event::Html(html) => {
+                let end_line = line_of(range.end);
+                *pos += 1;
+                state.emit(literal_lines(&html.into_string()), start_line, end_line);
+            }
+            Event::Text(_)
+            | Event::Code(_)
+            | Event::InlineHtml(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_)
+            | Event::FootnoteReference(_)
+            | Event::SoftBreak
+            | Event::HardBreak => {
+                // Luźna treść inline poza blokiem (w praktyce się nie zdarza):
+                // zbierz do granicy bloku jako akapit.
+                let (segs, end_line) = collect_inline(events, pos, state, body(), line_of);
+                let lines = wrap_groups(&segs, state, false);
+                state.emit(lines, start_line, end_line);
+            }
+            Event::TaskListMarker(checked) => {
+                *pos += 1;
+                state.checkbox = Some(if checked {
+                    "[x] ".to_string()
+                } else {
+                    "[ ] ".to_string()
                 });
             }
         }
     }
-    None
 }
 
-/// `> cytat`, `>> głębiej` → (głębokość, treść).
-fn quote_text(line: &str) -> Option<(usize, &str)> {
-    let trimmed = line.trim_start();
-    if !trimmed.starts_with('>') {
+fn render_block(
+    tag: Tag<'_>,
+    events: &[(Event<'_>, Range<usize>)],
+    pos: &mut usize,
+    state: &mut State,
+    line_of: &dyn Fn(usize) -> usize,
+    start_line: usize,
+) {
+    match tag {
+        Tag::Paragraph => {
+            // Cytat przygasza tekst (jak dotąd: `GRAY` zamiast `FG_DARK`).
+            let base = if state.quote_depth > 0 {
+                Style::default().fg(GRAY)
+            } else {
+                body()
+            };
+            let (segs, end_line) = collect_inline(events, pos, state, base, line_of);
+            let lines = wrap_groups(&segs, state, true);
+            state.emit(lines, start_line, end_line);
+        }
+        Tag::Heading { level, .. } => {
+            let style = match level {
+                HeadingLevel::H1 | HeadingLevel::H2 => bold(),
+                HeadingLevel::H3 => Style::default().fg(FG).add_modifier(Modifier::BOLD),
+                _ => Style::default().fg(GRAY).add_modifier(Modifier::BOLD),
+            };
+            let (segs, end_line) = collect_inline(events, pos, state, style, line_of);
+            let groups = split_groups(&segs);
+            let mut lines = Vec::new();
+            for group in groups {
+                lines.extend(wrap_segments(group, state.width, Vec::new(), Vec::new()));
+            }
+            state.emit(lines, start_line, end_line);
+            state.consume_item();
+        }
+        Tag::BlockQuote(_) => {
+            state.quote_depth += 1;
+            render_blocks(events, pos, state, line_of);
+            state.quote_depth = state.quote_depth.saturating_sub(1);
+        }
+        Tag::CodeBlock(kind) => {
+            let info = match &kind {
+                CodeBlockKind::Fenced(info) => {
+                    info.split_whitespace().next().unwrap_or("").to_string()
+                }
+                CodeBlockKind::Indented => String::new(),
+            };
+            let mut body_text = String::new();
+            let mut end_line = start_line;
+            while *pos < events.len() {
+                match &events[*pos].0 {
+                    Event::End(TagEnd::CodeBlock) => {
+                        end_line = line_of(events[*pos].1.start);
+                        *pos += 1;
+                        break;
+                    }
+                    Event::Text(text) => {
+                        body_text.push_str(text);
+                        *pos += 1;
+                    }
+                    Event::SoftBreak | Event::HardBreak => {
+                        body_text.push('\n');
+                        *pos += 1;
+                    }
+                    _ => {
+                        *pos += 1;
+                    }
+                }
+            }
+            let mut rows: Vec<String> =
+                body_text.split('\n').map(|line| line.to_string()).collect();
+            if rows.last().map(|line| line.is_empty()).unwrap_or(false) {
+                rows.pop();
+            }
+            let lines = code_rows(&rows, &info, state.width);
+            state.emit(lines, start_line, end_line);
+            state.consume_item();
+        }
+        Tag::List(first_number) => {
+            state.lists.push(ListCtx {
+                ordered: first_number.is_some(),
+                next: first_number.unwrap_or(1),
+            });
+            render_blocks(events, pos, state, line_of);
+            state.lists.pop();
+            state.consume_item();
+        }
+        Tag::Item => {
+            let marker = match state.lists.last() {
+                Some(list) if list.ordered => format!("{}. ", list.next),
+                _ => format!("{} ", BULLET),
+            };
+            if let Some(list) = state.lists.last_mut() {
+                if list.ordered {
+                    list.next += 1;
+                }
+            }
+            state.items.push(ItemFrame {
+                marker,
+                consumed: false,
+            });
+            render_blocks(events, pos, state, line_of);
+            state.items.pop();
+            state.checkbox = None;
+        }
+        Tag::Table(_) => {
+            let (header, body_rows, end_line) =
+                collect_table(events, pos, state, line_of, start_line);
+            let lines = layout_table(&header, &body_rows, state.width);
+            state.emit(lines, start_line, end_line);
+            state.consume_item();
+        }
+        Tag::TableHead
+        | Tag::TableRow
+        | Tag::TableCell
+        | Tag::FootnoteDefinition(_)
+        | Tag::HtmlBlock
+        | Tag::MetadataBlock(_) => {
+            // Powinny je zjeść własne ramki (tabela, blok kodu); luźne —
+            // renderuj wnętrze bez otoczki.
+            render_blocks(events, pos, state, line_of);
+        }
+        _ => {
+            // Nieznany kontener (np. DefinitionList): pomiń całość, żeby nie
+            // rozsynchronizować strumienia Start/End.
+            skip_block(events, pos);
+        }
+    }
+}
+
+/// Pomija blok od bieżącej pozycji do pasującego `End` (liczy zagnieżdżenie).
+fn skip_block(events: &[(Event<'_>, Range<usize>)], pos: &mut usize) {
+    let mut depth = 1usize;
+    while *pos < events.len() && depth > 0 {
+        match &events[*pos].0 {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        *pos += 1;
+    }
+}
+
+/// Dosłowny tekst (HTML blokowy): każda linia źródła osobnym wierszem.
+fn literal_lines(text: &str) -> Vec<Line> {
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        out.extend(wrap_segments(
+            vec![(line.to_string(), body())],
+            usize::MAX / 2,
+            Vec::new(),
+            Vec::new(),
+        ));
+    }
+    out
+}
+
+// ── Inline ──────────────────────────────────────────────────────────────────
+
+enum InlineSeg {
+    Text(String, Style),
+    Break,
+}
+
+struct LinkMark {
+    dest: String,
+    image: bool,
+    start: usize,
+}
+
+/// Zbiera treść inline do końca bieżącego bloku (akapit, nagłówek, komórka).
+fn collect_inline(
+    events: &[(Event<'_>, Range<usize>)],
+    pos: &mut usize,
+    state: &mut State,
+    base: Style,
+    line_of: &dyn Fn(usize) -> usize,
+) -> (Vec<InlineSeg>, usize) {
+    let mut segs: Vec<InlineSeg> = Vec::new();
+    let mut styles = vec![base];
+    let mut links: Vec<LinkMark> = Vec::new();
+    // Po granicy stylu nie sklejamy z poprzednim odcinkiem (etykieta linku
+    // musi zostać osobnym spanem, żeby dostać podkreślenie).
+    let mut barrier = true;
+    let mut end_line = 0usize;
+    if let Some(checkbox) = state.checkbox.take() {
+        segs.push(InlineSeg::Text(checkbox, base));
+    }
+    while *pos < events.len() {
+        let (event, range) = (events[*pos].0.clone(), events[*pos].1.clone());
+        end_line = line_of(range.start);
+        let top = styles.last().copied().unwrap_or(base);
+        match event {
+            Event::Text(text) => {
+                *pos += 1;
+                let content = text.into_string().replace('\n', " ");
+                if !content.is_empty() {
+                    if barrier {
+                        segs.push(InlineSeg::Text(content, top));
+                        barrier = false;
+                    } else {
+                        push_text(&mut segs, content, top);
+                    }
+                }
+            }
+            Event::Code(code) => {
+                *pos += 1;
+                let content = code.into_string().replace('\n', " ");
+                segs.push(InlineSeg::Text(content, code_style()));
+            }
+            Event::InlineHtml(html) => {
+                *pos += 1;
+                segs.push(InlineSeg::Text(html.into_string(), top));
+            }
+            Event::InlineMath(math) => {
+                *pos += 1;
+                segs.push(InlineSeg::Text(format!("${}$", math.into_string()), top));
+            }
+            Event::DisplayMath(math) => {
+                *pos += 1;
+                segs.push(InlineSeg::Text(format!("$${}$$", math.into_string()), top));
+            }
+            Event::FootnoteReference(name) => {
+                *pos += 1;
+                segs.push(InlineSeg::Text(format!("[^{}]", name.into_string()), top));
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                *pos += 1;
+                segs.push(InlineSeg::Break);
+            }
+            Event::TaskListMarker(checked) => {
+                *pos += 1;
+                segs.push(InlineSeg::Text(
+                    if checked {
+                        "[x] ".to_string()
+                    } else {
+                        "[ ] ".to_string()
+                    },
+                    top,
+                ));
+            }
+            Event::Start(tag) => {
+                if is_block_tag(&tag) {
+                    break;
+                }
+                barrier = true;
+                *pos += 1;
+                match tag {
+                    Tag::Strong => {
+                        styles.push(top.add_modifier(Modifier::BOLD).fg(FG));
+                    }
+                    Tag::Emphasis => {
+                        styles.push(italic());
+                    }
+                    Tag::Strikethrough => {
+                        // Kontrakt: skreślenie zostaje dosłownym `~~tekstem~~`.
+                        segs.push(InlineSeg::Text("~~".to_string(), top));
+                        styles.push(top);
+                    }
+                    Tag::Link { dest_url, .. } => links.push(LinkMark {
+                        dest: dest_url.into_string(),
+                        image: false,
+                        start: segs.len(),
+                    }),
+                    Tag::Image { dest_url, .. } => links.push(LinkMark {
+                        dest: dest_url.into_string(),
+                        image: true,
+                        start: segs.len(),
+                    }),
+                    _ => {
+                        styles.push(top);
+                    }
+                }
+            }
+            Event::End(end) => {
+                if matches!(
+                    end,
+                    TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell
+                ) {
+                    *pos += 1;
+                    break;
+                }
+                // Koniec kontenera blokowego: nie zjadamy — wraca do
+                // `render_blocks` (ścisłe listy nie mają `Paragraph`, więc
+                // `End(Item)` zastaje treść punktu).
+                if is_container_end(&end) {
+                    break;
+                }
+                *pos += 1;
+                match end {
+                    TagEnd::Link => {
+                        if let Some(mark) = links.pop() {
+                            barrier = true;
+                            if !mark.image {
+                                for seg in segs.iter_mut().skip(mark.start) {
+                                    if let InlineSeg::Text(_, style) = seg {
+                                        *style = style.add_modifier(Modifier::UNDERLINED);
+                                    }
+                                }
+                                let label: String = segs[mark.start..]
+                                    .iter()
+                                    .filter_map(|seg| match seg {
+                                        InlineSeg::Text(text, _) => Some(text.as_str()),
+                                        InlineSeg::Break => None,
+                                    })
+                                    .collect();
+                                // Autolink `<https://…>`: etykieta to adres,
+                                // nie dublujemy `(adres)`.
+                                if label != mark.dest {
+                                    segs.push(InlineSeg::Text(format!(" ({})", mark.dest), dim()));
+                                }
+                            }
+                        }
+                    }
+                    TagEnd::Image => {
+                        if let Some(mark) = links.pop() {
+                            barrier = true;
+                            segs.push(InlineSeg::Text(format!(" ({})", mark.dest), dim()));
+                        }
+                    }
+                    TagEnd::Strikethrough => {
+                        barrier = true;
+                        segs.push(InlineSeg::Text("~~".to_string(), top));
+                        if styles.len() > 1 {
+                            styles.pop();
+                        }
+                    }
+                    _ => {
+                        if styles.len() > 1 {
+                            styles.pop();
+                        }
+                    }
+                }
+            }
+            Event::Rule | Event::Html(_) => {
+                break;
+            }
+        }
+    }
+    (segs, end_line)
+}
+
+fn is_block_tag(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::Paragraph
+            | Tag::Heading { .. }
+            | Tag::BlockQuote(_)
+            | Tag::CodeBlock(_)
+            | Tag::HtmlBlock
+            | Tag::List(_)
+            | Tag::Item
+            | Tag::Table(_)
+            | Tag::TableHead
+            | Tag::TableRow
+            | Tag::TableCell
+            | Tag::FootnoteDefinition(_)
+            | Tag::MetadataBlock(_)
+    )
+}
+
+/// Koniec kontenera blokowego — `collect_inline` go nie zjada, wraca do
+/// `render_blocks`. (Ścisłe listy nie mają `Paragraph`, więc `End(Item)`
+/// zastaje treść punktu; bez tego kolektor łykałby następne punkty.)
+fn is_container_end(end: &TagEnd) -> bool {
+    matches!(
+        end,
+        TagEnd::Paragraph
+            | TagEnd::Heading(_)
+            | TagEnd::BlockQuote(_)
+            | TagEnd::CodeBlock
+            | TagEnd::HtmlBlock
+            | TagEnd::List(_)
+            | TagEnd::Item
+            | TagEnd::Table
+            | TagEnd::TableHead
+            | TagEnd::TableRow
+            | TagEnd::TableCell
+            | TagEnd::FootnoteDefinition
+            | TagEnd::MetadataBlock(_)
+    )
+}
+
+/// Dokleja tekst do poprzedniego odcinka o tym samym stylu. Pulldown dzieli
+/// tekst na osobne eventy (`"*"`, `"*"`, `"bez konca"`), a spacja między
+/// odcinkami nie należy do źródła — sklejamy bez separatora, żeby
+/// `**bez konca` nie zamieniło się w `* * bez konca`.
+fn push_text(segs: &mut Vec<InlineSeg>, content: String, style: Style) {
+    if let Some(InlineSeg::Text(last, last_style)) = segs.last_mut() {
+        if *last_style == style {
+            last.push_str(&content);
+            return;
+        }
+    }
+    segs.push(InlineSeg::Text(content, style));
+}
+
+/// Dzieli segmenty inline na grupy (twarde złamania ze źródła).
+fn split_groups(segs: &[InlineSeg]) -> Vec<Vec<(String, Style)>> {
+    let mut groups: Vec<Vec<(String, Style)>> = vec![Vec::new()];
+    for seg in segs {
+        match seg {
+            InlineSeg::Text(text, style) => {
+                if let Some(last) = groups.last_mut() {
+                    last.push((text.clone(), *style));
+                }
+            }
+            InlineSeg::Break => groups.push(Vec::new()),
+        }
+    }
+    groups
+}
+
+/// Akapit z prefiksami listy/cytatu; `with_marker` znaczy, że to blok, który
+/// może nieść punktor punktu (nagłówki i reszta też — flaga tylko dla
+/// czytelności wywołań).
+fn wrap_groups(segs: &[InlineSeg], state: &mut State, _with_marker: bool) -> Vec<Line> {
+    let (first, next) = state.prefixes();
+    let groups = split_groups(segs);
+    let mut lines = Vec::new();
+    for (index, group) in groups.into_iter().enumerate() {
+        if index == 0 {
+            lines.extend(wrap_segments(
+                group,
+                state.width,
+                first.clone(),
+                next.clone(),
+            ));
+        } else {
+            lines.extend(wrap_segments(
+                group,
+                state.width,
+                next.clone(),
+                next.clone(),
+            ));
+        }
+    }
+    lines
+}
+
+// ── Blok kodu (syntect) ─────────────────────────────────────────────────────
+
+fn syntect() -> &'static Syntect {
+    static SYNTECT: OnceLock<Syntect> = OnceLock::new();
+    SYNTECT.get_or_init(|| {
+        Syntect::new(include_bytes!(
+            "../../third_party/markdown/assets/tokyo-night.tmTheme"
+        ))
+    })
+}
+
+/// Aliasy znacznika info na tokeny two-face (`rs` → `rust`, `sh` → `bash`…).
+fn syntax_for_token<'a>(syn: &'a Syntect, info: &str) -> Option<&'a SyntaxReference> {
+    let token = info
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let token = match token.as_str() {
+        "rs" => "rust",
+        "sh" | "shell" | "zsh" | "console" => "bash",
+        "py" => "python",
+        "md" => "markdown",
+        "jsonc" => "json",
+        "yml" => "yaml",
+        _ => token.as_str(),
+    };
+    if token.is_empty() {
         return None;
     }
-    let mut rest = trimmed;
-    let mut depth = 0;
-    while let Some(after) = rest.strip_prefix('>') {
-        depth += 1;
-        rest = after.strip_prefix(' ').unwrap_or(after);
+    syn.find_syntax_by_token(token)
+}
+
+/// Zakres syntect → kolor palety `groknight`. Nieznane zakresy to zwykły tekst
+/// (nigdy żaden kolor „spoza", nigdy panic).
+fn scope_color(scopes: &str) -> Color {
+    let scopes = scopes.to_ascii_lowercase();
+    if scopes.contains("comment") {
+        return COMMENT;
     }
-    Some((depth.min(3), rest.trim_end()))
-}
-
-fn is_table_row(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.starts_with('|') && trimmed.chars().filter(|c| *c == '|').count() >= 2
-}
-
-/// `|---|:--:|` — wiersz rozdzielający nagłówek od treści.
-fn is_table_rule(line: &str) -> bool {
-    let trimmed = line.trim();
-    if !is_table_row(trimmed) {
-        return false;
+    if scopes.contains("string") {
+        return STRING;
     }
-    let inner = trimmed.trim_matches('|');
-    !inner.trim().is_empty()
-        && inner.split('|').all(|cell| {
-            let cell = cell.trim();
-            !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':')
-        })
-}
-
-fn table_cells(line: &str) -> Vec<String> {
-    let trimmed = line.trim();
-    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect()
-}
-
-// ── Bloki: lista, cytat ─────────────────────────────────────────────────────
-
-fn list_rows(item: &ListItem, width: usize) -> Vec<Line> {
-    let indent = spaces(item.depth * 2);
-    let marker = &item.marker;
-    let prefix = vec![
-        Span::styled(indent.clone(), dim()),
-        Span::styled(marker.clone(), dim()),
-    ];
-    let rest = vec![Span::styled(spaces(indent.len() + marker.len()), dim())];
-    let mut lines = wrap_segments(inline_segments(&item.text, body(), 0), width, prefix, rest);
-    if lines.is_empty() {
-        lines.push(Line::plain(vec![Span::styled(
-            format!("{}{}", indent, marker),
-            dim(),
-        )]));
+    if scopes.contains("constant.numeric") {
+        return NUMBER;
     }
-    lines
+    if scopes.contains("constant.language") {
+        return KEYWORD;
+    }
+    if scopes.contains("keyword") && !scopes.contains("operator") {
+        return KEYWORD;
+    }
+    for scope in [
+        "storage",
+        "support",
+        "entity.name.section",
+        "entity.name.table",
+        "markup.heading",
+    ] {
+        if scopes.contains(scope) {
+            return KEYWORD;
+        }
+    }
+    FG
 }
 
-fn quote_rows(depth: usize, text: &str, width: usize) -> Vec<Line> {
-    let mut bar = String::new();
-    for _ in 0..depth.max(1) {
-        bar.push('\u{2502}'); // │
-        bar.push(' ');
-    }
-    let style = Style::default().fg(GRAY);
-    let prefix = vec![Span::styled(bar.clone(), frame_style())];
-    let cont = vec![Span::styled(bar.clone(), frame_style())];
-    let segments = inline_segments(text, style, 0);
-    let mut lines = wrap_segments(segments, width, prefix, cont);
-    if lines.is_empty() {
-        lines.push(Line::plain(vec![Span::styled(bar, frame_style())]));
-    }
-    lines
+/// Podświetlanie całego bloku z jednym `ParseState` (konstrukcje wielolinowe —
+/// komentarze blokowe, stringi przez kilka linii — trzymają stan).
+fn highlight_block(lang: &str, lines: &[String]) -> Vec<Vec<Span<'static>>> {
+    let syn = syntect();
+    let Some(syntax) = syntax_for_token(syn, lang) else {
+        return lines
+            .iter()
+            .map(|line| vec![Span::styled(line.clone(), Style::default().fg(FG))])
+            .collect();
+    };
+    let mut parser_state = ParseState::new(syntax);
+    highlight_with_state(&syn.syntax_set, &mut parser_state, lines)
 }
 
-// ── Blok kodu ───────────────────────────────────────────────────────────────
+fn highlight_with_state(
+    syntax_set: &SyntaxSet,
+    parser_state: &mut ParseState,
+    lines: &[String],
+) -> Vec<Vec<Span<'static>>> {
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        out.push(highlight_line(syntax_set, parser_state, line));
+    }
+    out
+}
+
+fn highlight_line(
+    syntax_set: &SyntaxSet,
+    parser_state: &mut ParseState,
+    line: &str,
+) -> Vec<Span<'static>> {
+    let probed = format!("{line}\n");
+    let Ok(ops) = parser_state.parse_line(&probed, syntax_set) else {
+        return vec![Span::styled(line.to_string(), Style::default().fg(FG))];
+    };
+    let mut stack = ScopeStack::new();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut last = 0usize;
+    for (index, op) in ops {
+        let index = index.min(probed.len());
+        if index > last {
+            let piece = probed.get(last..index).unwrap_or("");
+            let piece = piece.strip_suffix('\n').unwrap_or(piece);
+            if !piece.is_empty() {
+                spans.push(Span::styled(
+                    piece.to_string(),
+                    Style::default().fg(scope_color(&stack.to_string())),
+                ));
+            }
+            last = index;
+        }
+        let _ = stack.apply(&op);
+    }
+    if last < probed.len() {
+        let piece = probed.get(last..).unwrap_or("");
+        let piece = piece.strip_suffix('\n').unwrap_or(piece);
+        if !piece.is_empty() {
+            spans.push(Span::styled(
+                piece.to_string(),
+                Style::default().fg(scope_color(&stack.to_string())),
+            ));
+        }
+    }
+    if spans.is_empty() {
+        spans.push(Span::styled(line.to_string(), Style::default().fg(FG)));
+    }
+    spans
+}
 
 fn code_rows(lines: &[String], lang: &str, width: usize) -> Vec<Line> {
-    let narrow = width < NARROW_WIDTH;
     let mut out: Vec<Line> = Vec::new();
     let label = if lang.trim().is_empty() {
         String::new()
@@ -370,466 +919,312 @@ fn code_rows(lines: &[String], lang: &str, width: usize) -> Vec<Line> {
     let label_w = width_of(&label);
     let total = lines.len();
     let shown = total.min(CODE_MAX_LINES);
-    let inner = if narrow {
-        width.saturating_sub(2).max(1)
-    } else {
-        width.saturating_sub(4).max(1)
-    };
+    let inner = width.saturating_sub(4).max(1);
 
     // Górna krawędź: `┌──────── rust ┐` (etykieta przy prawym narożniku).
-    if narrow {
-        // Bez prawej krawędzi: same myślniki z etykietą przy końcu wiersza.
-        let pad = width.saturating_sub(label_w);
-        let mut top = "\u{2500}".repeat(pad);
-        top.push_str(&label);
-        out.push(Line::plain(vec![Span::styled(top, frame_style())]));
-    } else {
-        let room = width.saturating_sub(2);
-        let label = if label_w < room {
-            label.clone()
-        } else {
-            String::new()
-        };
-        let mut top = String::from("\u{250C}");
-        top.push_str(&"\u{2500}".repeat(room.saturating_sub(width_of(&label))));
-        top.push_str(&label);
-        top.push('\u{2510}');
-        out.push(Line::plain(vec![Span::styled(top, frame_style())]));
-    }
+    // Od T30 obie krawędzie zawsze — także poniżej 40 kolumn.
+    let room = width.saturating_sub(2);
+    let label_use = if label_w < room { label } else { String::new() };
+    let mut top = String::from("\u{250C}");
+    top.push_str(&"\u{2500}".repeat(room.saturating_sub(width_of(&label_use))));
+    top.push_str(&label_use);
+    top.push('\u{2510}');
+    out.push(Line::plain(vec![Span::styled(top, frame_style())]));
 
-    for raw in lines.iter().take(shown) {
+    let highlighted = highlight_block(lang, &lines[..shown.min(lines.len())]);
+    for (raw, spans) in lines.iter().take(shown).zip(highlighted.iter()) {
         let (visible, hidden) = clip_code_line(raw, inner);
-        let mut spans: Vec<Span<'static>> = vec![Span::styled("\u{2502} ", frame_style())];
-        let mut highlighted = highlight(lang_of(lang), &visible);
-        if let Some(suffix) = hidden {
-            highlighted.push(Span::styled(suffix, frame_style()));
-        }
-        let used: usize = highlighted.iter().map(|s| width_of(&s.content)).sum();
-        spans.extend(highlighted);
-        if !narrow {
-            if used < inner {
-                spans.push(Span::styled(spaces(inner - used), body()));
+        let mut row: Vec<Span<'static>> = vec![Span::styled("\u{2502} ", frame_style())];
+        if visible == *raw {
+            row.extend(spans.iter().cloned());
+        } else {
+            // Przycięty wiersz: tniemy podświetlone spany DOKŁADNIE do
+            // szerokości treści (bez drugiego wielokropka — licznik ukrytych
+            // znaków w sufiksie musi się zgadzać co do znaku).
+            row.extend(cut_spans(spans, width_of(&visible)));
+            if let Some(suffix) = hidden {
+                row.push(Span::styled(suffix, frame_style()));
             }
-            // Prawa krawędź zawsze — także gdy treść wypełnia ramkę co do znaku.
-            spans.push(Span::styled(" \u{2502}", frame_style()));
         }
-        out.push(Line::plain(spans));
+        let used: usize = row.iter().skip(1).map(|span| width_of(&span.content)).sum();
+        if used < inner {
+            row.push(Span::styled(spaces(inner - used), body()));
+        }
+        // Prawa krawędź zawsze — także gdy treść wypełnia ramkę co do znaku.
+        row.push(Span::styled(" \u{2502}", frame_style()));
+        out.push(Line::plain(row));
     }
 
     if total > shown {
         let more = format!(" \u{2026} ({} wiecej)", total - shown);
-        if narrow {
-            out.push(Line::plain(vec![
-                Span::styled("\u{2502} ", frame_style()),
-                Span::styled(more.trim_start().to_string(), dim()),
-            ]));
-        } else {
-            let used = width_of(&more);
-            out.push(Line::plain(vec![
-                Span::styled("\u{2502} ", frame_style()),
-                Span::styled(more.clone(), dim()),
-                Span::styled(spaces(inner.saturating_sub(used)), body()),
-                Span::styled(" \u{2502}", frame_style()),
-            ]));
-        }
+        let used = width_of(&more);
+        out.push(Line::plain(vec![
+            Span::styled("\u{2502} ", frame_style()),
+            Span::styled(more.clone(), dim()),
+            Span::styled(spaces(inner.saturating_sub(used)), body()),
+            Span::styled(" \u{2502}", frame_style()),
+        ]));
     }
 
-    // Dolna krawędź: pełna szerokość w trybie szerokim, same myślniki w wąskim.
-    if narrow {
-        out.push(Line::plain(vec![Span::styled(
-            "\u{2500}".repeat(width),
-            frame_style(),
-        )]));
-    } else {
-        let mut bottom = String::from("\u{2514}");
-        bottom.push_str(&"\u{2500}".repeat(width.saturating_sub(2)));
-        bottom.push('\u{2518}');
-        out.push(Line::plain(vec![Span::styled(bottom, frame_style())]));
-    }
+    // Dolna krawędź: pełna szerokość.
+    let mut bottom = String::from("\u{2514}");
+    bottom.push_str(&"\u{2500}".repeat(width.saturating_sub(2)));
+    bottom.push('\u{2518}');
+    out.push(Line::plain(vec![Span::styled(bottom, frame_style())]));
     out
 }
 
-/// Linia kodu szersza niż `inner` jest ucinana z `…` i liczbą ukrytych znaków.
+/// Linia kodu szersza niż `inner` jest ucinana z `…` i liczbą ukrytych znaków
+/// (liczonych w znakach, nie kolumnach — jak dotąd).
 fn clip_code_line(text: &str, inner: usize) -> (String, Option<String>) {
-    let count = width_of(text);
-    if count <= inner {
+    if width_of(text) <= inner {
         return (text.to_string(), None);
     }
-    for keep in (0..=inner).rev() {
-        let hidden = count - keep;
+    let chars: Vec<char> = text.chars().collect();
+    let mut prefix = vec![0usize; chars.len() + 1];
+    for (index, ch) in chars.iter().enumerate() {
+        prefix[index + 1] = prefix[index] + char_width(*ch);
+    }
+    let total = chars.len();
+    for keep in (0..=total).rev() {
+        let hidden = total - keep;
         let suffix = format!(" \u{2026} +{} znakow", hidden);
-        if keep + width_of(&suffix) <= inner {
-            let head: String = text.chars().take(keep).collect();
+        if prefix[keep] + width_of(&suffix) <= inner {
+            let head: String = chars[..keep].iter().collect();
             return (head, Some(suffix));
         }
     }
     // Wąska ramka: krótsza forma, a gdy i ta nie wchodzi — sam wielokropek.
-    for keep in (0..=inner).rev() {
-        let hidden = count - keep;
+    for keep in (0..=total).rev() {
+        let hidden = total - keep;
         let suffix = format!(" \u{2026} +{}", hidden);
-        if keep + width_of(&suffix) <= inner {
-            let head: String = text.chars().take(keep).collect();
+        if prefix[keep] + width_of(&suffix) <= inner {
+            let head: String = chars[..keep].iter().collect();
             return (head, Some(suffix));
         }
     }
-    let head: String = text.chars().take(inner.saturating_sub(1)).collect();
-    (format!("{}\u{2026}", head), None)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lang {
-    Rust,
-    Json,
-    Bash,
-    Toml,
-    Plain,
-}
-
-fn lang_of(info: &str) -> Lang {
-    match info.trim().to_ascii_lowercase().as_str() {
-        "rust" | "rs" => Lang::Rust,
-        "json" | "jsonc" => Lang::Json,
-        "bash" | "sh" | "shell" | "zsh" | "console" => Lang::Bash,
-        "toml" => Lang::Toml,
-        _ => Lang::Plain,
-    }
-}
-
-fn keywords(lang: Lang) -> &'static [&'static str] {
-    match lang {
-        Lang::Rust => &[
-            "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-            "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
-            "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
-            "trait", "true", "type", "unsafe", "use", "where", "while", "union", "yield",
-        ],
-        Lang::Json => &["true", "false", "null"],
-        Lang::Bash => &[
-            "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case",
-            "esac", "in", "function", "local", "export", "return", "exit", "set", "unset",
-            "readonly", "declare", "shift", "trap", "source", "alias", "echo", "cd", "printf",
-            "true", "false",
-        ],
-        Lang::Toml => &["true", "false"],
-        Lang::Plain => &[],
-    }
-}
-
-/// Podświetlanie jednej linii: komentarze, stringi, liczby, słowa kluczowe.
-/// Inne języki (`Lang::Plain`) idą jednym kolorem — bez zgadywania.
-fn highlight(lang: Lang, line: &str) -> Vec<Span<'static>> {
-    if lang == Lang::Plain || line.is_empty() {
-        return vec![Span::styled(line.to_string(), Style::default().fg(FG))];
-    }
-    let bytes = line.as_bytes();
-    let mut marks: Vec<(usize, usize, Color)> = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let c = bytes[i];
-        match lang {
-            Lang::Json => {
-                if c == b'"' {
-                    let end = scan_string(bytes, i);
-                    marks.push((i, end, STRING));
-                    i = end;
-                    continue;
-                }
-                if c.is_ascii_digit()
-                    || (c == b'-' && bytes.get(i + 1).is_some_and(|d| d.is_ascii_digit()))
-                {
-                    let end = scan_number(bytes, i);
-                    marks.push((i, end, NUMBER));
-                    i = end;
-                    continue;
-                }
-                if is_ident_start(c) {
-                    let end = scan_ident(bytes, i);
-                    if keywords(lang).contains(&&line[i..end]) {
-                        marks.push((i, end, KEYWORD));
-                    }
-                    i = end;
-                    continue;
-                }
-            }
-            Lang::Toml => {
-                if c == b'#' {
-                    marks.push((i, bytes.len(), COMMENT));
-                    break;
-                }
-                if c == b'"' || c == b'\'' {
-                    let end = scan_quoted(bytes, i, c);
-                    marks.push((i, end, STRING));
-                    i = end;
-                    continue;
-                }
-                if c == b'[' {
-                    if let Some(close) = line[i..].find(']') {
-                        marks.push((i, i + close + 1, KEYWORD));
-                        i += close + 1;
-                        continue;
-                    }
-                }
-                if c.is_ascii_digit() {
-                    let end = scan_number(bytes, i);
-                    marks.push((i, end, NUMBER));
-                    i = end;
-                    continue;
-                }
-                if is_ident_start(c) {
-                    let end = scan_ident(bytes, i);
-                    if keywords(lang).contains(&&line[i..end]) {
-                        marks.push((i, end, KEYWORD));
-                    }
-                    i = end;
-                    continue;
-                }
-            }
-            Lang::Bash => {
-                if c == b'#' && (i == 0 || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') {
-                    marks.push((i, bytes.len(), COMMENT));
-                    break;
-                }
-                if c == b'"' || c == b'\'' {
-                    let end = scan_quoted(bytes, i, c);
-                    marks.push((i, end, STRING));
-                    i = end;
-                    continue;
-                }
-                if c.is_ascii_digit() {
-                    let end = scan_number(bytes, i);
-                    marks.push((i, end, NUMBER));
-                    i = end;
-                    continue;
-                }
-                if is_ident_start(c) {
-                    let end = scan_ident(bytes, i);
-                    if keywords(lang).contains(&&line[i..end]) {
-                        marks.push((i, end, KEYWORD));
-                    }
-                    i = end;
-                    continue;
-                }
-            }
-            Lang::Rust => {
-                if c == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                    marks.push((i, bytes.len(), COMMENT));
-                    break;
-                }
-                if c == b'"' {
-                    let end = scan_string(bytes, i);
-                    marks.push((i, end, STRING));
-                    i = end;
-                    continue;
-                }
-                if c == b'\'' {
-                    if let Some(end) = scan_char(bytes, i) {
-                        marks.push((i, end, STRING));
-                        i = end;
-                        continue;
-                    }
-                    i += 1;
-                    continue;
-                }
-                if c.is_ascii_digit() {
-                    let end = scan_number(bytes, i);
-                    marks.push((i, end, NUMBER));
-                    i = end;
-                    continue;
-                }
-                if is_ident_start(c) {
-                    let end = scan_ident(bytes, i);
-                    if keywords(lang).contains(&&line[i..end]) {
-                        marks.push((i, end, KEYWORD));
-                    }
-                    i = end;
-                    continue;
-                }
-            }
-            Lang::Plain => {}
-        }
-        i += 1;
-    }
-    spans_from(line, &marks)
-}
-
-fn is_ident_start(c: u8) -> bool {
-    c.is_ascii_alphabetic() || c == b'_'
-}
-
-fn is_ident_char(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_'
-}
-
-fn scan_ident(bytes: &[u8], start: usize) -> usize {
-    let mut i = start;
-    while i < bytes.len() && is_ident_char(bytes[i]) {
-        i += 1;
-    }
-    i.max(start + 1).min(bytes.len())
-}
-
-/// `"…"` z obsługą `\"`; brak zamknięcia → do końca linii.
-fn scan_string(bytes: &[u8], start: usize) -> usize {
-    scan_quoted(bytes, start, b'"')
-}
-
-fn scan_quoted(bytes: &[u8], start: usize, quote: u8) -> usize {
-    let mut i = start + 1;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if quote == b'"' && c == b'\\' {
-            i += 2;
-            continue;
-        }
-        if c == quote {
-            return i + 1;
-        }
-        i += 1;
-    }
-    bytes.len()
-}
-
-/// `'x'`, `'\n'` — tylko literał znaku; `'a` (lifetime) zostaje bez koloru.
-fn scan_char(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start + 1) == Some(&b'\\') {
-        let mut i = start + 3;
-        while i < bytes.len() && i <= start + 5 {
-            if bytes[i] == b'\'' {
-                return Some(i + 1);
-            }
-            i += 1;
-        }
-        return None;
-    }
-    if bytes.get(start + 2) == Some(&b'\'') && bytes.get(start + 1) != Some(&b'\'') {
-        return Some(start + 3);
-    }
-    None
-}
-
-fn scan_number(bytes: &[u8], start: usize) -> usize {
-    let mut i = start;
-    if bytes[i] == b'-' {
-        i += 1;
-    }
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' {
-            i += 1;
-        } else {
-            break;
-        }
-    }
-    i.max(start + 1).min(bytes.len())
-}
-
-fn spans_from(line: &str, marks: &[(usize, usize, Color)]) -> Vec<Span<'static>> {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut at = 0usize;
-    for (start, end, color) in marks {
-        let (start, end) = (*start, (*end).min(line.len()));
-        if start >= end || start < at {
-            continue;
-        }
-        if start > at {
-            spans.push(Span::styled(
-                line[at..start].to_string(),
-                Style::default().fg(FG),
-            ));
-        }
-        spans.push(Span::styled(
-            line[start..end].to_string(),
-            Style::default().fg(*color),
-        ));
-        at = end;
-    }
-    if at < line.len() {
-        spans.push(Span::styled(
-            line[at..].to_string(),
-            Style::default().fg(FG),
-        ));
-    }
-    if spans.is_empty() {
-        spans.push(Span::styled(String::new(), Style::default().fg(FG)));
-    }
-    spans
+    (
+        format!("{}\u{2026}", take_width(text, inner.saturating_sub(1))),
+        None,
+    )
 }
 
 // ── Tabela ──────────────────────────────────────────────────────────────────
 
-/// Prosta siatka `│`, kolumny bez zawijania: szerokość kolumny to najszersza
-/// komórka (przycięta, gdy cała tabela nie mieści się w terminalu).
-fn table_rows(lines: &[String], width: usize) -> Vec<Line> {
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for (index, raw) in lines.iter().enumerate() {
-        if index == 1 && is_table_rule(raw) {
-            continue;
+/// Zbiera tabelę pulldown: (nagłówek, wiersze treści, linia końca bloku).
+/// Trójka wektorów to wewnętrzny kształt tabeli — stąd `allow`, nie struct.
+#[allow(clippy::type_complexity)]
+fn collect_table(
+    events: &[(Event<'_>, Range<usize>)],
+    pos: &mut usize,
+    state: &mut State,
+    line_of: &dyn Fn(usize) -> usize,
+    start_line: usize,
+) -> (
+    Vec<Vec<(String, Style)>>,
+    Vec<Vec<Vec<(String, Style)>>>,
+    usize,
+) {
+    let mut header: Vec<Vec<(String, Style)>> = Vec::new();
+    let mut body_rows: Vec<Vec<Vec<(String, Style)>>> = Vec::new();
+    let mut current: Vec<Vec<(String, Style)>> = Vec::new();
+    let mut in_head = false;
+    let mut end_line = start_line;
+    let cell_base = |head: bool| {
+        if head {
+            Style::default().fg(FG).add_modifier(Modifier::BOLD)
+        } else {
+            body()
         }
-        rows.push(table_cells(raw));
+    };
+    while *pos < events.len() {
+        let (event, range) = (events[*pos].0.clone(), events[*pos].1.clone());
+        match event {
+            Event::Start(Tag::TableHead) => {
+                current.clear();
+                in_head = true;
+                *pos += 1;
+            }
+            // Komórki nagłówka wiszą bezpośrednio pod `TableHead` (bez
+            // `TableRow`); wiersze treści mają własne `TableRow`.
+            Event::Start(Tag::TableCell) => {
+                *pos += 1;
+                let (segs, _) = collect_inline(events, pos, state, cell_base(in_head), line_of);
+                current.push(flatten_cell(&segs));
+            }
+            Event::Start(Tag::TableRow) => {
+                *pos += 1;
+                current.clear();
+                while *pos < events.len() {
+                    let (cell_event, _) = (events[*pos].0.clone(), events[*pos].1.clone());
+                    match cell_event {
+                        Event::Start(Tag::TableCell) => {
+                            *pos += 1;
+                            let (segs, _) =
+                                collect_inline(events, pos, state, cell_base(in_head), line_of);
+                            current.push(flatten_cell(&segs));
+                        }
+                        Event::End(_) => {
+                            *pos += 1;
+                            break;
+                        }
+                        Event::Start(_) => {
+                            skip_block(events, pos);
+                        }
+                        _ => {
+                            *pos += 1;
+                        }
+                    }
+                }
+                body_rows.push(std::mem::take(&mut current));
+            }
+            Event::End(TagEnd::TableHead) => {
+                header = std::mem::take(&mut current);
+                in_head = false;
+                *pos += 1;
+            }
+            Event::End(TagEnd::Table) => {
+                end_line = line_of(range.start);
+                *pos += 1;
+                break;
+            }
+            Event::End(_) => {
+                *pos += 1;
+            }
+            Event::Start(_) => {
+                skip_block(events, pos);
+            }
+            _ => {
+                *pos += 1;
+            }
+        }
     }
-    if rows.is_empty() {
+    (header, body_rows, end_line)
+}
+
+/// Spłaszcza segmenty komórki: złamania stają się spacjami.
+fn flatten_cell(segs: &[InlineSeg]) -> Vec<(String, Style)> {
+    let mut out = Vec::new();
+    for seg in segs {
+        match seg {
+            InlineSeg::Text(text, style) => out.push((text.clone(), *style)),
+            InlineSeg::Break => out.push((String::from(" "), body())),
+        }
+    }
+    out
+}
+
+/// Siatka `│` z ZAWIJANIEM treści komórek (T30, defekt P1): kolumna dostaje
+/// budżet z naturalnych szerokości, komórka łamie się na tyle wierszy
+/// fizycznych, ile potrzebuje. Prawa krawędź zawsze w ekranie.
+fn layout_table(
+    header: &[Vec<(String, Style)>],
+    body_rows: &[Vec<Vec<(String, Style)>>],
+    width: usize,
+) -> Vec<Line> {
+    let cols = header
+        .len()
+        .max(body_rows.iter().map(|row| row.len()).max().unwrap_or(0))
+        .max(1);
+    let mut head = header.to_vec();
+    while head.len() < cols {
+        head.push(Vec::new());
+    }
+    let mut rows: Vec<Vec<Vec<(String, Style)>>> = Vec::new();
+    rows.push(head);
+    for row in body_rows {
+        let mut padded = row.clone();
+        while padded.len() < cols {
+            padded.push(Vec::new());
+        }
+        rows.push(padded);
+    }
+    if rows.iter().all(|row| {
+        row.iter()
+            .all(|cell| cell.iter().all(|(text, _)| text.trim().is_empty()))
+    }) {
         return Vec::new();
     }
-    let cols = rows.iter().map(|row| row.len()).max().unwrap_or(0).max(1);
-    for row in rows.iter_mut() {
-        while row.len() < cols {
-            row.push(String::new());
-        }
-    }
-    let mut widths: Vec<usize> = (0..cols)
+
+    let natural: Vec<usize> = (0..cols)
         .map(|col| {
             rows.iter()
-                .map(|row| width_of(&plain_text(&row[col])))
+                .map(|row| {
+                    let joined: String = row[col]
+                        .iter()
+                        .map(|(text, _)| text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("");
+                    width_of(&joined.split_whitespace().collect::<Vec<_>>().join(" "))
+                })
                 .max()
                 .unwrap_or(1)
                 .max(1)
         })
         .collect();
+    let mut budgets = natural.clone();
     // Cała tabela: `│` + po `" " + cell + " │"` na kolumnę.
-    let mut total: usize = 1 + widths.iter().map(|w| w + 3).sum::<usize>();
+    let mut total: usize = 1 + budgets.iter().map(|w| w + 3).sum::<usize>();
     while total > width {
-        let widest = widths
+        let widest = budgets
             .iter()
             .enumerate()
             .max_by_key(|(_, w)| **w)
             .map(|(i, _)| i)
             .unwrap_or(0);
-        if widths[widest] <= 1 {
+        if budgets[widest] <= 1 {
             break;
         }
-        widths[widest] -= 1;
+        budgets[widest] -= 1;
         total -= 1;
     }
 
+    // Każdą komórkę łamiemy niezależnie; wiersz ma tyle linii fizycznych, ile
+    // potrzebuje najwyższa komórka.
+    let wrapped: Vec<Vec<Vec<Vec<Span<'static>>>>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .map(|(col, cell)| {
+                    let lines =
+                        wrap_segments(cell.clone(), budgets[col].max(1), Vec::new(), Vec::new());
+                    lines.into_iter().map(|line| line.spans).collect()
+                })
+                .collect()
+        })
+        .collect();
+
     let mut out: Vec<Line> = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
-        let mut spans: Vec<Span<'static>> = vec![Span::styled("\u{2502}", frame_style())];
-        for (col, cell) in row.iter().enumerate() {
-            let base_style = if index == 0 {
-                Style::default().fg(FG).add_modifier(Modifier::BOLD)
-            } else {
-                body()
-            };
-            let budget = widths[col];
-            let mut cell_spans = clip_spans(&inline(cell, base_style), budget);
-            let used: usize = cell_spans.iter().map(|s| width_of(&s.content)).sum();
-            spans.push(Span::styled(" ", body()));
-            spans.append(&mut cell_spans);
-            if used < budget {
-                spans.push(Span::styled(spaces(budget - used), body()));
+    for (index, row) in wrapped.iter().enumerate() {
+        let height = row.iter().map(|cell| cell.len()).max().unwrap_or(1).max(1);
+        for line_index in 0..height {
+            let mut spans: Vec<Span<'static>> = vec![Span::styled("\u{2502}", frame_style())];
+            for (col, cell) in row.iter().enumerate() {
+                let budget = budgets[col].max(1);
+                let cell_line: &[Span<'static>] = cell
+                    .get(line_index)
+                    .map(|line| line.as_slice())
+                    .unwrap_or(&[]);
+                let used: usize = cell_line.iter().map(|span| width_of(&span.content)).sum();
+                spans.push(Span::styled(" ", body()));
+                spans.extend(cell_line.iter().cloned());
+                if used < budget {
+                    spans.push(Span::styled(spaces(budget - used), body()));
+                }
+                spans.push(Span::styled(" \u{2502}", frame_style()));
             }
-            spans.push(Span::styled(" \u{2502}", frame_style()));
+            // Przy skrajnie wąskim oknie nawet minima nie wchodzą — wtedy cały
+            // wiersz przycinamy, zamiast wyjść za ekran.
+            out.push(Line::plain(clip_spans(&spans, width)));
         }
-        // Przy bardzo wąskim oknie nawet minimalna siatka nie wchodzi —
-        // wtedy przycinamy cały wiersz, zamiast wyjść za ekran.
-        out.push(Line::plain(clip_spans(&spans, width)));
         if index == 0 {
             let mut rule = String::from("\u{251C}");
-            for (col, w) in widths.iter().enumerate() {
+            for (col, budget) in budgets.iter().enumerate() {
                 if col > 0 {
                     rule.push('\u{253C}');
                 }
-                rule.push_str(&"\u{2500}".repeat(w + 2));
+                rule.push_str(&"\u{2500}".repeat(budget + 2));
             }
             rule.push('\u{2524}');
             out.push(Line::plain(clip_spans(
@@ -841,12 +1236,29 @@ fn table_rows(lines: &[String], width: usize) -> Vec<Line> {
     out
 }
 
-/// Tekst komórki bez znaczników markdownu — po nim liczy się szerokość kolumny.
-fn plain_text(text: &str) -> String {
-    inline(text, body())
-        .iter()
-        .map(|span| span.content.to_string())
-        .collect()
+/// Tnie spany DOKŁADNIE do `max` kolumn (bez wielokropka) — do wierszy kodu,
+/// gdzie licznik ukrytych znaków idzie w osobnym sufiksie.
+fn cut_spans(spans: &[Span<'static>], max: usize) -> Vec<Span<'static>> {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        if used >= max {
+            break;
+        }
+        let text = span.content.to_string();
+        let count = width_of(&text);
+        if used + count <= max {
+            out.push(Span::styled(text, span.style));
+            used += count;
+            continue;
+        }
+        let keep = take_width(&text, max - used);
+        if !keep.is_empty() {
+            out.push(Span::styled(keep, span.style));
+        }
+        break;
+    }
+    out
 }
 
 fn clip_spans(spans: &[Span<'static>], max: usize) -> Vec<Span<'static>> {
@@ -867,147 +1279,15 @@ fn clip_spans(spans: &[Span<'static>], max: usize) -> Vec<Span<'static>> {
         if room == 0 {
             break;
         }
-        let keep: String = text.chars().take(room.saturating_sub(1)).collect();
-        let mut cut = keep;
-        cut.push('\u{2026}');
-        out.push(Span::styled(cut, span.style));
+        let mut keep = take_width(&text, room.saturating_sub(1));
+        keep.push('\u{2026}');
+        out.push(Span::styled(keep, span.style));
         used = max;
     }
     if out.is_empty() {
         out.push(Span::styled(String::new(), body()));
     }
     out
-}
-
-// ── Inline ──────────────────────────────────────────────────────────────────
-
-fn inline(text: &str, base: Style) -> Vec<Span<'static>> {
-    let segments = inline_segments(text, base, 0);
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    for (text, style) in segments {
-        if text.is_empty() {
-            continue;
-        }
-        if let Some(last) = spans.last_mut() {
-            if last.style == style {
-                let mut joined = last.content.to_string();
-                joined.push_str(&text);
-                *last = Span::styled(joined, style);
-                continue;
-            }
-        }
-        spans.push(Span::styled(text, style));
-    }
-    if spans.is_empty() {
-        spans.push(Span::styled(String::new(), base));
-    }
-    spans
-}
-
-/// Rozbija linię na odcinki (tekst, styl). Niepełne znaczniki zostają tekstem.
-fn inline_segments(text: &str, base: Style, depth: usize) -> Vec<(String, Style)> {
-    let mut out: Vec<(String, Style)> = Vec::new();
-    let mut plain = String::new();
-    let mut i = 0usize;
-    if depth > 4 {
-        return vec![(text.to_string(), base)];
-    }
-    while i < text.len() {
-        let rest = &text[i..];
-        // `` `kod` `` — sprawdzany pierwszy, żeby `**` w środku został tekstem.
-        if let Some(stripped) = rest.strip_prefix('`') {
-            if let Some(end) = stripped.find('`').map(|pos| pos + 1) {
-                if end > 1 {
-                    flush(&mut out, &mut plain, base);
-                    out.push((rest[1..end].to_string(), code_style()));
-                    i += end + 1;
-                    continue;
-                }
-            }
-        }
-        // `![alt](url)` — obraz: sam podpis i adres, bez obrazka.
-        if rest.starts_with("![") {
-            if let Some((label, url, consumed)) = link_parts(rest, 2) {
-                flush(&mut out, &mut plain, base);
-                out.push((label, base));
-                out.push((format!(" ({})", url), dim()));
-                i += consumed;
-                continue;
-            }
-        }
-        // `[tekst](url)` — tekst podkreślony + adres w nawiasie, bez klikania.
-        if rest.starts_with('[') {
-            if let Some((label, url, consumed)) = link_parts(rest, 1) {
-                flush(&mut out, &mut plain, base);
-                out.push((label, base.add_modifier(Modifier::UNDERLINED)));
-                out.push((format!(" ({})", url), dim()));
-                i += consumed;
-                continue;
-            }
-        }
-        if let Some(stripped) = rest.strip_prefix("**") {
-            if let Some(end) = stripped.find("**").map(|pos| pos + 2) {
-                if end > 2 {
-                    flush(&mut out, &mut plain, base);
-                    out.extend(inline_segments(
-                        &rest[2..end],
-                        base.add_modifier(Modifier::BOLD).fg(FG),
-                        depth + 1,
-                    ));
-                    i += end + 2;
-                    continue;
-                }
-            }
-        }
-        if rest.starts_with('*') && !rest.starts_with("**") {
-            if let Some(end) = rest[1..].find('*').map(|pos| pos + 1) {
-                if end > 1 && !rest[end + 1..].starts_with('*') {
-                    flush(&mut out, &mut plain, base);
-                    out.extend(inline_segments(&rest[1..end], italic(), depth + 1));
-                    i += end + 1;
-                    continue;
-                }
-            }
-        }
-        if let Some(stripped) = rest.strip_prefix('_') {
-            if let Some(end) = stripped.find('_').map(|pos| pos + 1) {
-                let inner = &rest[1..end];
-                let after = rest[end + 1..].chars().next();
-                let word_boundary = after.map(|c| !c.is_alphanumeric()).unwrap_or(true);
-                if end > 1 && !inner.starts_with(' ') && !inner.ends_with(' ') && word_boundary {
-                    flush(&mut out, &mut plain, base);
-                    out.extend(inline_segments(inner, italic(), depth + 1));
-                    i += end + 1;
-                    continue;
-                }
-            }
-        }
-        let ch = rest.chars().next().unwrap_or(' ');
-        plain.push(ch);
-        i += ch.len_utf8();
-    }
-    flush(&mut out, &mut plain, base);
-    out
-}
-
-fn flush(out: &mut Vec<(String, Style)>, plain: &mut String, style: Style) {
-    if !plain.is_empty() {
-        out.push((std::mem::take(plain), style));
-    }
-}
-
-/// `[tekst](adres)` → (tekst, adres, zużyte bajty). `open` to `1` dla linku
-/// i `2` dla obrazu (`![`).
-fn link_parts(text: &str, open: usize) -> Option<(String, String, usize)> {
-    let close = text[open..].find("](").map(|pos| pos + open)?;
-    let label = text[open..close].to_string();
-    let after = &text[close + 2..];
-    let end = after.find(')')?;
-    let url = after[..end].trim().to_string();
-    if label.is_empty() && url.is_empty() {
-        return None;
-    }
-    Some((label, url, close + 2 + end + 1))
 }
 
 // ── Zawijanie z zachowaniem stylów ──────────────────────────────────────────
@@ -1059,27 +1339,24 @@ fn wrap_segments(
             empty = true;
         }
         if word_w > avail && used == 0 {
-            let chars: Vec<char> = word.text.chars().collect();
-            let mut at = 0;
-            while at < chars.len() {
-                let room = avail.max(1);
-                let take = room.min(chars.len() - at);
-                let piece: String = chars[at..at + take].iter().collect();
-                at += take;
-                let piece_w = width_of(&piece);
-                let mut line = spans.clone();
-                line.push(Span::styled(piece, word.style));
-                if at < chars.len() {
-                    out.push(Line::plain(line));
-                    spans = next.clone();
+            // Za długie słowo: tniemy po szerokości ekranowej (CJK/emoji).
+            let mut piece = String::new();
+            let mut piece_w = 0usize;
+            for ch in word.text.chars() {
+                let cw = char_width(ch);
+                if piece_w + cw > avail && !piece.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut piece), word.style));
+                    out.push(Line::plain(std::mem::replace(&mut spans, next.clone())));
                     avail = width.saturating_sub(span_width(&next)).max(1);
-                    used = 0;
-                    empty = true;
-                } else {
-                    spans = line;
-                    used = piece_w;
-                    empty = false;
+                    piece_w = 0;
                 }
+                piece.push(ch);
+                piece_w += cw;
+            }
+            if !piece.is_empty() || empty {
+                spans.push(Span::styled(piece, word.style));
+                used = piece_w;
+                empty = false;
             }
             continue;
         }

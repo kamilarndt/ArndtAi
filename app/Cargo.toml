@@ -30,3 +30,10 @@ xai-grok-markdown-core = { path = "../third_party/markdown-core", default-featur
 xai-grok-markdown = { path = "../third_party/markdown", default-features = false }
 xai-ratatui-inline = { path = "../third_party/ratatui-inline", default-features = false }
 xai-ratatui-textarea = { path = "../third_party/ratatui-textarea", default-features = false }
+
+# T30 (#35): adapter markdown na zwendoriowanym pipeline — te same wersje, co
+# `third_party/markdown` (pulldown-cmark + syntect + unicode-width), zeby
+# parsowanie, highlight i szerokosci szly przez pipeline Grok Build.
+pulldown-cmark = "0.13"
+syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
+unicode-width = "0.2"

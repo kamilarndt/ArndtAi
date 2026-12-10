@@ -247,10 +247,22 @@ wypisuje instrukcję i kończy się kodem 0.
 
 ## Ograniczenia tej rundy
 
+- Markdown w scrollbacku renderuje `app/src/markdown.rs` na zwendoriowanym
+  pipeline (T30, #35): struktura dokumentu z `pulldown-cmark` 0.13
+  (`third_party/markdown-core`), kolorowanie kodu `syntect` 5.3
+  (`third_party/markdown`, motyw `tokyo-night.tmTheme`, zakresy mapowane na
+  czterokolorową paletę `groknight`: słowo kluczowe, string, liczba,
+  komentarz; nieznany język i blok bez języka to zwykły tekst, nigdy panic),
+  szerokości ekranowe z `unicode-width` 0.2 (CJK/emoji = 2 kolumny).
+  Ramka kodu trzyma obie krawędzie także poniżej 40 kolumn, a treść komórek
+  tabeli zawija się do szerokości ekranu zamiast ucinać z `…`.
+  Mermaid leci zwykłym blokiem kodu; LaTeX zostaje dosłownym `$…$`.
+
 - Brak procentu kontekstu w wierszu listy: transkrypt nie zapisuje użycia
   kontekstu, a zmyślona liczba byłaby gorsza niż brak.
 - Brak peeku/podglądu sesji, worktree pickera, modalów i kolejki promptów —
   to panele oryginału bez odpowiednika w ArndtAi.
-- Markdown i mermaid w scrollbacku nie są renderowane; kontrakt daje tekst.
+- Mermaid w scrollbacku leci zwykłym blokiem kodu (bez diagramu); kontrakt
+  daje tekst.
 - Jedna paleta (`groknight`), bez przełączania motywów.
 - Brak zaznaczania i wyszukiwania tekstu w scrollbacku.

@@ -1469,3 +1469,44 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   historia domknięta `INTERRUPTED` i spójna); canary end-to-end
   (`run_host --provider openai` do lokalnego mocka, potem
   `--observe --json`: brak canary, jest `[REDACTED]`; `require_binary`).
+- [x] G73: markdown na zwendoriowanym pipeline (T30, #35)
+  CHECK: cd app && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cd .. && make verify-full
+  EXPECT: 337 unit + 43 integration + 1 smoke `vendor_markdown_smoke` (0 failed;
+           tylko markdown.rs + testy + 1 linijka TUI + docs); host 475
+           (skip 1, bez zmian); `make verify-full` zielone; zero zależności
+           spoza vendored (te same wersje co `third_party/markdown`).
+  CWD: .
+  EVIDENCE: 2026-12-10 — `app/src/markdown.rs` przepisany na adapter:
+           struktura dokumentu z `pulldown-cmark` 0.13 przez
+           `xai-grok-markdown-core::offset_events` (opcje parsera Grok Build),
+           kod koloruje `syntect` 5.3 (`Syntect`, gramatyki two-face, motyw
+           `tokyo-night.tmTheme`, zakresy `comment/string/constant.numeric/
+           constant.language/keyword/storage/support/entity.name.table/
+           markup.heading` → paleta groknight; reszta FG), szerokości
+           `unicode-width` 0.2. Mapowanie na ISTNIEJĄCY model `Line`/style:
+           sygnatury `render`/`Line`/`Cache` nietknięte, TUI bez zmian logiki.
+           Świadome diffy kontraktu: (1) ramka kodu trzyma obie krawędzie
+           także < 40 kol. (koniec trybu bez prawej krawędzi; test
+           `narrow_code_frames_keep_both_edges` + asercja w teście ekranu
+           40 kol.); (2) komórki tabeli ZAWIJAJĄ się do szerokości ekranu
+           zamiast ucinać z `…` (defekt P1); (3) kolorowany też Python
+           (i każda gramatyka two-face; fallback: nieznany język / brak
+           języka = zwykły FG, nigdy panic); (4) autolink `<https://…>`
+           renderuje się raz (bez dopisku `(adres)`).
+           Testy: 337 unit (+6: CJK/emoji jako 2 kolumny, 3 poziomy list,
+           szeroka tabela 40 kol., blok bez języka, nieznany język, autolink
+           ×1, task-list; `every_prefix_of_a_streaming_answer` bez zmian
+           trzyma każdą szerokość); TUI: teksty ekranów bez zmian.
+           Zrzuty `app/shots/markdown*.png` odświeżone; diff pikselowy
+           (dekoder PNG + porównanie buforów): 120 kol. = 68 px (0,012%,
+           tylko znacznik `HH:MM` pasa zadania — treść i kolory identyczne);
+           40 kol. = 348 px (0,179%: ten sam `HH:MM` + 5 wierszy bloku kodu:
+           góra `┌…┐` zamiast `─…`, prawa `│` na 3 liniach kodu, dół `└…┘`
+           zamiast `─…`). Nowe depsy w `app/Cargo.toml` to te same wersje co
+           vendored (`pulldown-cmark 0.13`, `syntect 5.3`,
+           `unicode-width 0.2`; `Cargo.lock` bez nowych źródeł git).
+  sha256: markdown.rs=774275e5aa56852555c186c7077aef9598514253a66b2cebe4d5dac0404d2970, tests.rs=24ce7b281d72aae9e91dabd6be7f8d326124cf970a314fc9f4e92dee8a0e4183, shot.rs=2679285d274b3847d845c2b7b70b4d771bb694fb27a6b3c2172684d17b3333bc, tui.rs=45d91c12a6350af05cc8bf11c84998021304c89361b4e158ee6bb0b2e1fda9d5, app_Cargo.toml=cedcb2c485cd571af910650a7092f524fe14f0af57cff9639700227b081d55d5, app_Cargo.lock=383c94d7e8d8fa0027bd4b76c51df1534ba836fe39de6a477664fbc5f2387630, TUI.md=2402077886687f01b237abde2e880804b2ce5cb90f1c819c0f4785e6129e2d90, STATUS.md=c8d73f7884ced933a9a7dd2e5ba899b3ce2ed23111cca028702e885ce13e9160, shots_markdown.png=15059ea9181788f009f290de17cd870c7db32e1291ede781a17c3778729d6da6, shots_markdown-40.png=702fda6bb4b1f13adf933578b94fe74b25b3718f1c164384c7a868ba5997cbb2.
+  NOTE: hashe liczone przed dopisaniem G73 do `GATES.md` (sam wpis zmienia
+  hash bramki, jak w G56/G63/G71/G72). `shots/markdown*.png` niosą żywy
+  znacznik `HH:MM` pasa zadania, więc każda regeneracja zmienia kilka
+  pikseli niezależnie od kodu — diff powyżej liczy tylko treść+kolory.

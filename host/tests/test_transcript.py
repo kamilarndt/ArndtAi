@@ -119,7 +119,7 @@ class TranscriptKindOrderTest(unittest.TestCase):
         self.ws = workspace("ardntai-t12-")
         self.addCleanup(cleanup, self.ws)
 
-    def test_tool_step_records_all_eight_gates_and_store(self) -> None:
+    def test_tool_step_records_all_nine_gates_and_store(self) -> None:
         lines: list[str] = []
         outcome, entries = _run(
             self.ws,
@@ -141,6 +141,7 @@ class TranscriptKindOrderTest(unittest.TestCase):
                 "gate",
                 "gate",
                 "gate",
+                "gate",
                 "tool_call",
                 "gate",
                 "tool_result",
@@ -157,6 +158,7 @@ class TranscriptKindOrderTest(unittest.TestCase):
                 "STEP_PROPOSED",
                 "SCOPE_CHECK",
                 "POLICY_CHECK",
+                "JUDGE",
                 "EXECUTING",
                 "OBSERVE",
                 "STOP_CHECK",

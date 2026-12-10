@@ -74,7 +74,7 @@ trafić do pliku nawet wtedy, gdy model wstawi go do `thought`, `args` albo
 `task` i `summary` nie są dublowane w transkrypcie: mają tam własne
 `task_start`/`task_end`. Kolejność bramek jest kolejnością wykonania:
 `RECEIVED` → `PLANNING` → `STEP_PROPOSED` → `SCOPE_CHECK` → `POLICY_CHECK` →
-`EXECUTING` → `OBSERVE` → `STOP_CHECK`, a `STOP_CHECK` poprzedza `task_end`
+`JUDGE` (od T22) → `EXECUTING` → `OBSERVE` → `STOP_CHECK`, a `STOP_CHECK` poprzedza `task_end`
 (także na ścieżce 401: `error` → `STOP_CHECK` → `task_end`).
 Host dopisuje też wpisy bogatsze od strumienia (`provider_decision`,
 `provider_error`, `tool_denied`, `tool_retry`, `tool_result_cached`) — to
@@ -131,11 +131,23 @@ wiersz kroku zostaje po stronie serwera — to osobny ticket (docelowo
 `--stateless` i jeden writer).
 
 `stage` w `gate`: `RECEIVED`, `PLANNING`, `STEP_PROPOSED`, `SCOPE_CHECK`,
-`POLICY_CHECK`, `EXECUTING`, `OBSERVE`, `STOP_CHECK`. Kolejność w pliku jest
+`POLICY_CHECK`, `EXECUTING`, `OBSERVE`, `STOP_CHECK` — oraz `JUDGE` (T22,
+host: klasyfikacja przed efektem, między `POLICY_CHECK` a `EXECUTING`;
+`detail` niesie klasę, pewność i próg, np.
+`real fs.write conf=0.90 thr=0.80 …`). Kolejność w pliku jest
 kolejnością wykonania; TUI tych eventów nie rysuje (telemetria), web UI rysuje.
+Konsument toleruje nieznane `stage` tak jak nieznane `kind` (kontrakt
+przyrostowy, bez zmiany wersji).
 
 `status` w `summary`: `DONE`, `UNKNOWN` (v3), `FAILED_BUDGET`,
-`FAILED_STALLED`, `FAILED_ERROR`, `FAILED_STEPS`.
+`FAILED_STALLED`, `FAILED_ERROR`, `FAILED_STEPS` — oraz `NEEDS_HUMAN`
+(T22, host: eskalacja bramki judge; `host_status` niesie surowy status
+hosta tak samo jak przy innych statusach). Exit 3 przy `NEEDS_HUMAN`
+znaczy „nie wykonano, człowiek wymagany” (zero efektu, gwarancja judge —
+krok nie powstał, nawet `proposed` nie ma); to nie `UNKNOWN` po crashu
+(„efekt mógł zajść”). Konsument toleruje nieznane `status` w `summary`
+tak jak nieznane `kind` i nieznane `stage` (kontrakt przyrostowy, bez
+zmiany wersji).
 
 ## Stan trwały (SQLite `.agent/state.db`)
 

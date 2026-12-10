@@ -1,4 +1,4 @@
-# Stan projektu — 2026-12-01 (poprzednio 2026-11-28)
+# Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
 ## Jednym zdaniem
 
@@ -9,9 +9,32 @@ do parytetu. Domknięte są T0 (ciche błędy starego rdzenia), T4 (Landlock),
 T1 (walidacja schematów MCP), T3 (effect_class/unknown), T5 (pamięć),
 T6 (companion), T7 (profile), T9 (dokumenty + bramka), T9b (fmt/clippy),
 T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
-(TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog) i T14
-(sekwencyjne `tool_calls` w jednej decyzji); w #10 zostaje podłączenie listy
-sesji hosta.
+(TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog), T14
+(sekwencyjne `tool_calls` w jednej decyzji) i T22 (judge-gate przed akcją);
+w #10 zostaje podłączenie listy sesji hosta.
+
+## 2026-12-10 — T22: judge-gate przed akcją (host, #27)
+
+- Bramka `JUDGE` w pętli hosta (`host/ardntai_py/judge.py`), między
+  `POLICY_CHECK` a `EXECUTING`: reguły offline klasyfikują krok jako
+  `real` / `spam` / `niebezpieczne`, zanim powstanie `proposed`.
+- `real` wykonuje; `spam` pomija krok bez błędu sesji (`skipped`/`SPAM`,
+  zero wywołania); `niebezpieczne` odmawia jak `DENIED` (`denied`,
+  `reason=JUDGE`, exit 4). Pewność poniżej progu eskaluje do człowieka
+  (`NEEDS_HUMAN`, exit 3, krok nie wykonany, wpis `tool_needs_human`).
+- Denylist po normalizacji (`unquote` ×3, NFC, `PurePosixPath`, `.agent`
+  case-insensitive) + kanonizacja `resolve()` względem workspace: symlink
+  poza workspace albo w `.agent` to `niebezpieczne`. Odczyty vetowane jak
+  zapisy (`.agent` leży w workspace, containment by go przepuścił); limit
+  w bajtach UTF-8; precedens: najpierw próg, potem klasa; `secret`
+  redagowany także na ścieżce planowej.
+- Próg `judge.threshold` (domyślnie ostrożnie 0.80): `--judge-threshold` >
+  `ARNDTAI_JUDGE_THRESHOLD` > `<ws>/judge.json` > domyślny; zła wartość to
+  błąd fail-closed (exit 2). Ślad: gate `JUDGE` w strumieniu i transkrypcie
+  (klasa, pewność, próg), spójnie z events v3.
+- Dowód: 24 testy hosta (`host/tests/test_judge.py`), bramka G64;
+  host **294 testy**; `make verify-full` zielone, zero nowych zależności
+  i zero zmian w `app/src/*`.
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 

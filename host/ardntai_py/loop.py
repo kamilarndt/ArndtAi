@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from . import memory as memory_mod
+from . import judge as judge_mod
 from . import provider as provider_mod
 from . import sessions as sessions_mod
 from . import store as store_mod
@@ -84,11 +85,14 @@ def _may_be_unknown(result: ToolResult) -> bool:
     return "(unknown)" in message
 
 #: Kody końcowe zadania. `UNKNOWN` to nie `FAILED`: efekt mógł zajść.
+#: `NEEDS_HUMAN` to eskalacja bramki judge (T22): żaden efekt nie zaszedł,
+#: ale zadanie nie jest skończone — exit 3 jak `UNKNOWN` (uwaga operatora).
 DONE = "DONE"
 UNKNOWN = "UNKNOWN"
 FAILED = "FAILED"
 FAILED_STORE = "FAILED_STORE"
 FAILED_BUDGET = "FAILED_BUDGET"
+NEEDS_HUMAN = "NEEDS_HUMAN"
 
 EXIT_CODES = {
     DONE: 0,
@@ -96,6 +100,7 @@ EXIT_CODES = {
     FAILED_STORE: 4,
     FAILED_BUDGET: 4,
     UNKNOWN: 3,
+    NEEDS_HUMAN: 3,
 }
 
 
@@ -408,6 +413,8 @@ class StepRunner:
         *,
         secret=None,
         events=None,
+        judge_threshold: float = judge_mod.DEFAULT_THRESHOLD,
+        workspace=None,
     ):
         self.client = client
         self.store = store
@@ -419,6 +426,8 @@ class StepRunner:
         self.tools = tools
         self.secret = secret
         self.events = events
+        self.judge_threshold = judge_threshold
+        self.judge_workspace = workspace
 
     def _safe(self, text):
         return provider_mod.redact(str(text), self.secret)
@@ -604,6 +613,70 @@ class StepRunner:
             effect = EFFECT_CLASS.get(tool, "irreversible")
 
         self._emit("gate", stage="POLICY_CHECK", detail=tool)
+        # Bramka judge (T22): klasyfikacja ZANIM powstanie `proposed`.
+        # Werdykt nie-`real` nie dotyka stanu — krok nie jest wykonywany.
+        verdict = judge_mod.classify(tool, args, self.judge_workspace)
+        self._emit(
+            "gate",
+            stage="JUDGE",
+            detail="{} {} conf={:.2f} thr={:.2f} {}".format(
+                verdict.label, tool, verdict.confidence,
+                self.judge_threshold, verdict.reason,
+            ),
+        )
+        if verdict.confidence < self.judge_threshold:
+            reason = "judge: pewnosc {:.2f} ponizej progu {:.2f} ({}): {}".format(
+                verdict.confidence, self.judge_threshold, verdict.label,
+                verdict.reason,
+            )
+            self._out("GATE JUDGE needs_human {} — {}".format(tool, reason))
+            self._event(
+                "tool_needs_human", step=index, tool=tool, label=verdict.label,
+                confidence=verdict.confidence, threshold=self.judge_threshold,
+                reason=verdict.reason,
+            )
+            return _Attempt(
+                outcome=StepOutcome(
+                    index, tool, "needs_human", code="NEEDS_HUMAN",
+                    effect_class=effect, detail=reason,
+                ),
+                status=NEEDS_HUMAN,
+                reason=reason,
+                observation={"ok": False, "code": "NEEDS_HUMAN", "reason": reason},
+            )
+        if verdict.label == "niebezpieczne":
+            reason = "judge odrzucil '{}': {}".format(tool, verdict.reason)
+            self._out("GATE JUDGE DENIED {} — {}".format(tool, reason))
+            self._event(
+                "tool_denied", step=index, tool=tool, reason="JUDGE",
+                detail=verdict.reason,
+            )
+            self._emit(
+                "denied", step=index, tool=tool, reason="JUDGE", drift=False
+            )
+            return _Attempt(
+                outcome=StepOutcome(
+                    index, tool, "denied", code="DENIED",
+                    effect_class=effect, detail="judge: {}".format(verdict.reason),
+                ),
+                status=FAILED,
+                reason=reason,
+            )
+        if verdict.label == "spam":
+            self._out(
+                "GATE JUDGE SPAM {} pominiety: {}".format(tool, verdict.reason)
+            )
+            self._event(
+                "tool_skipped", step=index, tool=tool, reason=verdict.reason,
+                confidence=verdict.confidence, threshold=self.judge_threshold,
+            )
+            return _Attempt(
+                outcome=StepOutcome(
+                    index, tool, "skipped", code="SPAM",
+                    effect_class=effect, detail=verdict.reason,
+                ),
+                observation={"ok": True, "skipped": verdict.reason},
+            )
         try:
             self.store.proposed(self.session, index, tool, args_json)
         except store_mod.StoreError as exc:
@@ -814,6 +887,7 @@ def _run_agent(
     events=None,
     history: list[dict] | None = None,
     step_base: int = 0,
+    judge_threshold: float = judge_mod.DEFAULT_THRESHOLD,
 ) -> Outcome:
     """Pętla decyzji: model → bramki → `tools/call` → observation → model.
 
@@ -854,7 +928,7 @@ def _run_agent(
     if history:
         messages.extend(history)
     messages.append({"role": "user", "content": task})
-    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=secret, events=events)
+    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=secret, events=events, judge_threshold=judge_threshold, workspace=workspace)
     steps: list[StepOutcome] = []
     usage_total: dict = {}
     status = DONE
@@ -1140,6 +1214,7 @@ def run_task(
     events=None,
     history: list[dict] | None = None,
     continue_session: bool = False,
+    judge_threshold: float | None = None,
 ) -> Outcome:
     """Wykonuje zadanie. Wołający odpowiada za `client.shutdown()`.
 
@@ -1230,6 +1305,10 @@ def run_task(
         return outcome
 
     session = session_id or "s-" + secrets.token_hex(8)
+    try:
+        threshold = judge_mod.resolve_threshold(workspace, judge_threshold)
+    except judge_mod.JudgeConfigError as exc:
+        raise PlanError("judge: {}".format(exc)) from exc
     # Kontynuacja: ten sam `id`, kolejny `tasks.id` i numer kroków powyżej
     # zapisanych. Bez tego `steps` potraktowałby `step_id=1` jak replay
     # pierwszego kroku poprzedniej tury (klucz `(session_id, step_id)`).
@@ -1314,6 +1393,7 @@ def run_task(
             events=events,
             history=history,
             step_base=step_base,
+            judge_threshold=threshold,
         )
         return outcome
 
@@ -1324,7 +1404,7 @@ def run_task(
     steps: list[StepOutcome] = []
     status = DONE
     reason = "wszystkie kroki zakonczone"
-    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, events=events)
+    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=getattr(events, "secret", None), events=events, judge_threshold=threshold, workspace=workspace)
 
     for offset, action in enumerate(plan, start=1):
         if offset > max_steps:

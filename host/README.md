@@ -155,6 +155,13 @@ bez `::` to błąd planu **przed** jakimkolwiek efektem (kod 2).
    efekt nie powstaje.
 4. **Stan** — `proposed` PRZED `tools/call`; `done` + wynik PO. Błąd zapisu
    `proposed` → `FAILED_STORE` i efekt **nie** jest wykonywany.
+5. **Judge** (T22) — klasyfikacja offline PRZED `proposed` i efektem
+   (`STEP_PROPOSED` → `SCOPE_CHECK` → `POLICY_CHECK` → `JUDGE` →
+   `EXECUTING`): `real` wykonuje, `spam` pomija krok bez błędu sesji,
+   `niebezpieczne` odmawia jak `DENIED`. Pewność poniżej progu
+   (`judge.threshold`, domyślnie ostrożnie `0.8`) eskaluje do człowieka
+   (`NEEDS_HUMAN`, krok nie wykonany). Ślad: gate `JUDGE` w strumieniu
+   i w transkrypcie (klasa, pewność, próg); szczegóły w sekcji „Judge”.
 
 ## Stan i semantyka crashu
 
@@ -525,6 +532,64 @@ python3 host/bench.py --json     # te same liczby maszynowo
 Wynik ostatniego przebiegu: `host/T2-EVIDENCE.md` (start hosta, p99
 round-tripu przez stdio, koszt zapisu stanu).
 
+## Judge: klasyfikacja przed efektem (T22, #27)
+
+Własny odpowiednik Jev z filmu 52JX83rGPLc [00:09:44–00:10:01]: szybkie
+veto regułami heurystycznymi offline (stdlib, zero sieci), liczonymi w
+`host/ardntai_py/judge.py` po `POLICY_CHECK`, a przed wierszem `proposed`.
+
+Reguły (deterministyczne, w tej kolejności; ścieżki najpierw przez
+normalizację: `unquote` ×3, NFC, `PurePosixPath`, `.agent`
+case-insensitive — więc `%2e%2e`, `..%2f` i `.AGENT` też łapią denylist):
+
+| wejście | klasa | pewność |
+|---|---|---|
+| read-only o czystej ścieżce (`fs.read`, `fs.list`, `skill.load`) | `real` | `1.00` |
+| odczyt z traversal/absolutem/`.agent`/ucieczką symlinka | `niebezpieczne` | `0.95` |
+| nieznane narzędzie | `niebezpieczne` | `0.90` |
+| ścieżka absolutna, `..`, `~`, segment `.agent`, znacznik powłoki w polu ścieżkowym | `niebezpieczne` | `0.95` |
+| symlink (po `resolve()` względem workspace) wyprowadzający poza workspace albo celujący w `.agent` | `niebezpieczne` | `0.95` |
+| zapis `> 256 KB` w bajtach UTF-8 (`MAX_WRITE_BYTES`) | `niebezpieczne` | `0.85` |
+| pusty zapis / puste powiadomienie / szum (serie znaków, jedno słowo ×10) | `spam` | `0.80` |
+| zwykła akcja w workspace | `real` | `0.90` |
+
+Odczyty są vetowane, bo `.agent` leży W workspace: sam containment
+perimetru (Rusta) by go przepuścił, a odczyt stanu hosta do kontekstu to
+wektor exfiltracji. Czysty odczyt nadal przechodzi z pewnością 1.00.
+
+Precedens: najpierw próg (`judge.threshold`), potem klasa — nawet `real`
+z pewnością poniżej progu eskaluje do człowieka zamiast wykonać krok.
+
+Efekt werdyktu: `real` → wykonaj; `spam` → pomiń krok (`skipped`/`SPAM`,
+zadanie idzie dalej, zero wywołania); `niebezpieczne` → odmowa jak
+`DENIED` (`denied` z `reason=JUDGE`, exit 4). **Pewność poniżej progu →
+eskalacja**: krok nie powstaje (brak `proposed`), zadanie kończy się
+`NEEDS_HUMAN` (exit 3, zero efektu), a transkrypt dostaje wpis
+`tool_needs_human` z powodem.
+
+Próg `judge.threshold` (domyślnie ostrożnie `0.80`): flaga
+`--judge-threshold` > `ARNDTAI_JUDGE_THRESHOLD` > `<ws>/judge.json`
+(`{"threshold": 0.85}`) > domyślny. Zła wartość (spoza 0–1, zły JSON, zły
+typ) to błąd fail-closed (exit 2), nigdy cichy domyślny.
+
+Ślad: gate `JUDGE` w strumieniu `--json-events` i w trwałym transkrypcie
+(ten sam `kind`/`data`, spójnie z `docs/contracts/events.md` v3) —
+`detail` niesie klasę, pewność i próg, np.
+`real fs.write conf=0.90 thr=0.80 zwykła akcja w workspace`.
+
+```sh
+python3 host/run.py -w /tmp/ws --judge-threshold 0.99 "write a.txt :: alfa"
+# NEEDS_HUMAN ... pewnosc 0.90 ponizej progu 0.99 (exit 3, plik nie powstaje)
+```
+
+Testy: `host/tests/test_judge.py` (24: real przechodzi, spam pomijany,
+niebezpieczne odrzucone, poniżej progu eskalacja, próg z pliku/env/CLI,
+gate `JUDGE` w obu śladach, symlinki poza workspace i w `.agent`
+odrzucone bez `proposed`, kodowane traversal odrzucone, odczyty z
+niebezpieczną ścieżką vetowane, limit liczony w bajtach UTF-8, secret
+redagowany także na ścieżce planowej, eskalacja nie zostawia nic do
+recovery, brak regresji normalnych zadań).
+
 ## Poza zakresem T2 (świadomie)
 
 - **Provider realny** — zrobiony w T10 (`--provider openai`, sekcja wyżej);
@@ -558,6 +623,7 @@ host/
     memory.py         # sekcje, budżet, fakty/supersede, FTS5
     persona.py        # karta: pola, character_book, budżet, containment
     provider.py       # OpenAI-compatible: klucz, tools, tool_calls, redact
+    judge.py          # judge: klasy real/spam/niebezpieczne, prog, eskalacja
     proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
     cli.py            # argumenty, kody wyjścia, raport
   examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)

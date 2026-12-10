@@ -3,7 +3,9 @@
 Kody wyjścia:
 
 - 0 — `DONE` (wszystkie kroki wykonane i zapisane),
-- 3 — `UNKNOWN` (efekt mógł zajść; host nie powtarza),
+- 3 — `UNKNOWN` (efekt mógł zajść; host nie powtarza) albo `NEEDS_HUMAN`
+  (bramka judge: pewność poniżej progu, krok nie wykonany, exit 3 jak
+  `UNKNOWN` — uwaga operatora, zero efektu),
 - 4 — `FAILED`, `FAILED_STORE` albo `FAILED_BUDGET` (efekt nie zaszedł lub krok był błędem),
 - 2 — błąd użycia, planu, profilu, pamięci albo providera (brak klucza,
   401/403; żaden efekt nie powstał).
@@ -145,6 +147,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=persona_mod.DEFAULT_BUDGET_TOKENS,
         help="budzet persony w tokenach (domyslnie {})".format(
             persona_mod.DEFAULT_BUDGET_TOKENS
+        ),
+    )
+    parser.add_argument(
+        "--judge-threshold",
+        type=float,
+        default=None,
+        help="prog pewnosci bramki judge 0-1 (domyslnie {} albo judge.json / {})".format(
+            loop_mod.judge_mod.DEFAULT_THRESHOLD, loop_mod.judge_mod.ENV_VAR
         ),
     )
     parser.add_argument(
@@ -573,6 +583,7 @@ def main(argv: list[str] | None = None) -> int:
                     session_id=current_session,
                     history=current_history,
                     continue_session=continue_session,
+                    judge_threshold=args.judge_threshold,
                 )
             except loop_mod.PlanError as exc:
                 print("FAILED plan: {}".format(exc), file=sys.stderr)

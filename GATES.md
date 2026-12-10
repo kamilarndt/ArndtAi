@@ -1023,3 +1023,59 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_provider.py=da8858b05fdd8e8c50a5154b31d03fae57fafce0424b324b5e0736e34e831e11,
   test_sessions.py=3a8c97b82ed74a8b800b414889941825c74e5272b1f508b6698d216764126be9,
   README.md=f33c0a16ebb4a52d15acc24471f7eb6638b7bbcc5f7c50590d55929ee9ded808.
+- [x] G64: judge-gate przed akcja (T22, #27)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: 320 unit + 43 integration (0 failed); host 294 (24 w
+          `test_judge.py`: czyste read-only real, odczyty z traversal/
+          absolutem/`.agent`/kodowaniem vetowane, zwykly zapis real,
+          traversal/absolut/`.agent`/`~`/shell-token i duzy zapis to
+          `niebezpieczne`, limit w bajtach UTF-8, kodowane `%2e%2e`/`..%2f`/
+          `.AGENT`/podwojne kodowanie odrzucone, symlink poza workspace i w
+          `.agent` odrzucone bez `proposed`, puste efekty to `spam`, real
+          przechodzi z gate `JUDGE` w strumieniu i transkrypcie, spam
+          pomijany bez bledu sesji (`skipped`/`SPAM`, drugi krok dalej
+          `done`), niebezpieczne odrzucone jak `DENIED` (`reason=JUDGE`,
+          exit 4, zero wywolania), ponizej progu eskalacja `NEEDS_HUMAN`
+          (exit 3, brak `proposed`, wpis `tool_needs_human`, nic do
+          recovery), secret redagowany takze na sciezce planowej, prog z
+          `judge.json`/env/CLI, zly prog fail-closed, prog 0.0 nadal
+          odmawia, brak regresji normalnych zadan; `test_transcript.py`:
+          9 bramek z `JUDGE` po `POLICY_CHECK`); `make verify-full`
+          zielone, zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/judge.py`: offline `classify`
+          (`real` 1.00 read-only o czystej sciezce / 0.90 zwykla akcja;
+          `niebezpieczne` 0.95 denylist i kanonizacja symlinkow / 0.85 duzy
+          zapis w B / 0.90 nieznane narzedzie; `spam` 0.80) przed `proposed`
+          (bramka `JUDGE` po `POLICY_CHECK`, przed `EXECUTING`). Sciezki
+          najpierw przez normalizacje (`unquote` x3, NFC, `PurePosixPath`,
+          `.agent` case-insensitive); kanonizacja `resolve()` wzgledem
+          workspace — symlink poza workspace albo w `.agent` to
+          `niebezpieczne`. Odczyty vetowane jak zapisy (`.agent` lezy W
+          workspace, containment perimetru by go przepuscil). Precedens:
+          najpierw prog, potem klasa. Pewnosc < `judge.threshold`
+          (domyslnie ostroznie 0.80; CLI > env `ARNDTAI_JUDGE_THRESHOLD` >
+          `<ws>/judge.json` > domyslny; zla wartosc = `PlanError`/exit 2)
+          eskaluje do `NEEDS_HUMAN`. `spam` zwraca `observation {ok,
+          skipped}` i idzie dalej (takze w paczce providera),
+          `niebezpieczne` emituje `denied` z `reason=JUDGE`.
+          `summary.status=NEEDS_HUMAN` + `host_status` (kontrakt
+          v3-przyrostowy: nowy `stage` i `status`, nie nowy `kind`; stary
+          konsument toleruje nieznane statusy); exit 3 znaczy „nie
+          wykonano, czlowiek wymagany” (gwarancja zero-efektu — nawet
+          `proposed` nie ma), w przeciwienstwie do `UNKNOWN` po crashu
+          („efekt mogl zajsc”); kod exitow bez zmian. `secret` przekazywany
+          jawnie do `StepRunner` takze na sciezce planowej (redakcja
+          `args` w strumieniu i transkrypcie). `host/README.md` (sekcja
+          Judge + progi + precedens), `docs/STATUS.md`,
+          `docs/contracts/events.md` (stage `JUDGE`, status `NEEDS_HUMAN`).
+          Live: `write`+`read` DONE z dwoma gate `JUDGE`; `write ../evil.txt`
+          FAILED DENIED; `--judge-threshold 0.99` NEEDS_HUMAN exit 3, zero
+          pliku. `make verify-full` zielone, zero zmian w `app/src/*`.
+  sha256: judge.py=5301ad78d5125ca2a1278453439669e69d9cf46cf40998ee390dea2f2bf88280,
+  loop.py=16d1a769f543e009000ee083d6afb8bf7f88d14392960b4acc431dd0a1c2317e,
+  cli.py=0d4b0af616214c556af88b64c5c12f15af32437372c0527e31cac90a2de7e178,
+  events.py=bc07a8b4e3aa45fbe7a65f46a0194f70143e33cc3093ce72810d80ce97381f32,
+  test_judge.py=2eb98970360c87a02e44fd5c40b8647c3e6e101f56ff7ea8cd0760b03ec8e021,
+  test_transcript.py=ef7df91a3e77f4d53006d99d83ad4d84ece6edcd25a0df56702c9184fa820abd,
+  README.md=9d706a1dcbbed575013527be7881ea019b62f72fdddb3c3a3b8b84dc98575066.

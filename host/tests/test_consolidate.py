@@ -8,7 +8,10 @@ perimetru): `--consolidate` nie spawnuje MCP, wiec testy nie potrzebuja
 from __future__ import annotations
 
 import json
+import os
+import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from util import WorkspaceCase, run_host
@@ -132,7 +135,12 @@ class RollupTest(WorkspaceCase):
         _write(self.ws, "s-raport", _done("napisz raport", 100, "raport gotowy"))
         result = consolidate_mod.rollup(self.ws, "s-raport", dry_run=True)
         self.assertEqual(len(result["facts"]), 1, "dry-run widzi kandydata")
+        self.assertEqual(result["added"], 1, "dry-run liczy ile by dopisal")
         self.assertFalse((self.ws / "memory").exists(), "dry-run nie tworzy memory/")
+        self.assertFalse(
+            (self.ws / ".agent" / "consolidate.lock").exists(),
+            "dry-run nie tworzy nawet locka",
+        )
 
     def test_done_without_reason_gives_no_fact(self) -> None:
         _write(self.ws, "s-pusty", _events("zadanie", 500, [
@@ -181,11 +189,20 @@ class CapArchiveTest(WorkspaceCase):
 
     def test_dry_run_archives_nothing(self) -> None:
         self._three()
+        db = self.ws / ".agent" / "state.db"
+        db.write_bytes(b"\x00FAKE-SQLITE\x00")
+        before = db.read_bytes()
         summary = consolidate_mod.consolidate_all(self.ws, keep=1, dry_run=True)
         self.assertEqual(sorted(summary["archived"]), ["s-mid", "s-old"])
+        self.assertEqual(summary["facts"], 3, "dry-run liczy kandydatow")
         self.assertFalse((self.ws / ".agent" / "archive").exists(), "dry-run bez archiwum")
+        self.assertFalse(
+            (self.ws / ".agent" / "archive" / "index.jsonl").exists(),
+            "dry-run bez indexu",
+        )
         self.assertTrue((self.ws / ".agent" / "transcripts" / "s-old.jsonl").is_file())
         self.assertFalse((self.ws / "memory").exists(), "dry-run bez faktow")
+        self.assertEqual(db.read_bytes(), before, "dry-run nie tyka state.db")
 
     def test_cli_consolidate_is_zero_and_lists_archive(self) -> None:
         self._three()
@@ -201,6 +218,95 @@ class CapArchiveTest(WorkspaceCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("sesje=0", result.stdout)
         self.assertFalse((self.ws / ".agent" / "archive").exists())
+
+
+class LockAndRedactionTest(WorkspaceCase):
+    SECRET = "sk-test-TAJNE-999"
+
+    def _leaky(self, session: str, at: int) -> None:
+        _write(self.ws, session, _events("pobierz dane", at, [
+            {
+                "at": at + 3,
+                "kind": "tool_result",
+                "data": {
+                    "step": 2,
+                    "tool": "fs.read",
+                    "ok": False,
+                    "code": "IO_ERROR",
+                    "bytes": 0,
+                    "output": {
+                        "error": "odmowa",
+                        "api_key": self.SECRET,
+                        "auth": "Bearer Bearer-TOKEN-xyz",
+                    },
+                },
+            },
+            {"at": at + 4, "kind": "task_end", "data": {"status": "FAILED", "reason": "blad"}},
+        ]))
+
+    def test_secret_in_tool_output_never_reaches_facts(self) -> None:
+        self._leaky("s-wyciek", 100)
+        with mock.patch.dict(os.environ, {"ARNDTAI_API_KEY": self.SECRET}):
+            result = consolidate_mod.rollup(self.ws, "s-wyciek")
+        self.assertEqual(result["added"], 1)
+        body = (self.ws / "memory" / "facts.md").read_text(encoding="utf-8")
+        self.assertNotIn(self.SECRET, body, "klucz nie moze trafic do facts.md")
+        self.assertNotIn("Bearer-TOKEN-xyz", body, "Bearer nie moze trafic do facts.md")
+        self.assertIn("[REDACTED]", body)
+
+    def test_locked_rollup_skips_without_writing(self) -> None:
+        _write(self.ws, "s-raport", _done("napisz raport", 100, "raport gotowy"))
+        descriptor = consolidate_mod._try_lock(self.ws)
+        self.assertIsNotNone(descriptor)
+        try:
+            result = consolidate_mod.rollup(self.ws, "s-raport")
+            self.assertTrue(result["skipped"])
+            self.assertFalse(
+                (self.ws / "memory" / "facts.md").exists(),
+                "SKIP to zero zapisow",
+            )
+            summary = consolidate_mod.consolidate_all(self.ws, keep=50)
+            self.assertTrue(summary["skipped"])
+            self.assertEqual(summary["archived"], [])
+        finally:
+            consolidate_mod._unlock(descriptor)
+        result = consolidate_mod.rollup(self.ws, "s-raport")
+        self.assertFalse(result["skipped"])
+        self.assertEqual(result["added"], 1)
+
+    def test_concurrent_rollups_leave_no_mixed_lines(self) -> None:
+        _write(self.ws, "s-a", _done("zadanie A", 100, "ustalenie A"))
+        _write(self.ws, "s-b", _done("zadanie B", 200, "ustalenie B"))
+        barrier = threading.Barrier(2)
+        results: list[dict] = []
+
+        def worker(session: str) -> None:
+            barrier.wait(timeout=10)
+            results.append(consolidate_mod.rollup(self.ws, session))
+
+        threads = [threading.Thread(target=worker, args=(s,)) for s in ("s-a", "s-b")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all("added" in result for result in results))
+        lines = (self.ws / "memory" / "facts.md").read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines, "zwyciezca locka zapisal fakty")
+        for line in lines:
+            self.assertTrue(
+                line.startswith("- **"),
+                "brak pomieszanych linii: {!r}".format(line),
+            )
+        facts = memory_mod.load_facts(self.ws)
+        self.assertEqual(len(facts), len(lines), "kazda linia to pelny fakt")
+        self.assertEqual(len({fact.key for fact in facts}), len(facts), "brak dubli")
+        for fact in facts:
+            self.assertTrue(
+                fact.key.startswith("sesja:s-a:done:")
+                or fact.key.startswith("sesja:s-b:done:"),
+                "obcy klucz: {!r}".format(fact.key),
+            )
 
 
 if __name__ == "__main__":

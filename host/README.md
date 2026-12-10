@@ -748,6 +748,16 @@ python3 host/run.py -w /tmp/ws --consolidate --keep 20     # cap 20
 python3 host/run.py -w /tmp/ws --consolidate --dry-run     # podgląd, zero zapisów
 ```
 
+Redakcja: każdy tekst kandydata przechodzi PRZED zapisem przez ten sam
+filtr co strumień i transkrypt (`provider.redact`: klucz API i nagłówki
+`Bearer …` → `[REDACTED]`), więc sekret z `output` nigdy nie ląduje
+w `memory/facts.md`. Hash klucza liczony jest po redakcji.
+
+Współbieżność: zapis `facts.md` i indexu jest pod `fcntl.flock`
+(`.agent/consolidate.lock`); drugi proces dostaje `SKIP consolidate:
+locked`, exit 0, zero zapisów. Dry-run nie bierze locka (czysty odczyt),
+ale liczby `fakty`/`archiwum` pokazują kandydatów — tyle by dopisał.
+
 Reguły `rollup` (`host/ardntai_py/consolidate.py`):
 
 - `task_end` `DONE` + niepusty `reason` → fakt-ustalenie (pewność 0.9),
@@ -756,8 +766,10 @@ Reguły `rollup` (`host/ardntai_py/consolidate.py`):
 - `provider_error` → fakt-błąd providera (0.7).
 
 Zapis idzie przez `memory.add_fact` (supersede po kluczu, źródło
-`session:<id>`); klucz zawiera `session_id` + hash treści (12 znaków
-sha256), więc drugi rollup tej samej sesji nie dubluje faktów.
+`session:<id>`); klucz zawiera `session_id` + hash ZREDAGOWANEJ treści
+(12 znaków sha256), więc drugi rollup tej samej sesji nie dubluje faktów.
+Pewności to **heurystyka v1, szum dopuszczalny**: stałe 0.9 (ustalenie),
+0.8 (odmowa), 0.7 (błąd) — sortują ważność, nie mierzą prawdy.
 
 Cap: sesje starsze niż `--keep N` (po `last_at`) są przenoszone do
 `.agent/archive/<id>.jsonl` + wiersz w `.agent/archive/index.jsonl`;

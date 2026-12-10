@@ -6,13 +6,15 @@
   czyta transkrypt sesji i wyciąga kandydatów na fakty — `task_end` DONE
   + `reason` (0.9), `tool_denied` (0.8), `tool_result ok=false` i
   `provider_error` (0.7) — zapis przez `memory.add_fact` (supersede po
-  kluczu, źródło `session:<id>`); klucz to `session_id` + hash treści,
-  więc drugi rollup nie dubluje.
+  kluczu, źródło `session:<id>`); klucz to `session_id` + hash treści
+  PO redakcji (`provider.redact`, sekret nigdy w `facts.md`),
+  więc drugi rollup nie dubluje. Pewności to heurystyka v1 (0.9/0.8/0.7).
 - Cap: sesje starsze niż `keep` (po `last_at`) do
   `.agent/archive/<id>.jsonl` + wiersz w `index.jsonl`; `state.db`
   nietknięte, archiwum czytelne dla `--session` (fallback).
-  Dry-run pokazuje fakty/archiwum, zero zapisów; pusto to exit 0.
-- Dowód: 14 testów (`test_consolidate.py`), host **397 (skip 1)**;
+  Dry-run pokazuje fakty/archiwum, zero zapisów (liczby to kandydaci);
+  pusto to exit 0; zajęty lock (`flock`) to `SKIP`, exit 0.
+- Dowód: 17 testów (`test_consolidate.py`), host **400 (skip 1)**;
   `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
 
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)

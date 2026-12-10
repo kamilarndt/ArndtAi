@@ -1285,28 +1285,34 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G70: auto-konsolidacja pamieci — rollup transkryptow i cap archiwum (T28, #33)
   CHECK: cd host && python3 -m unittest discover -s tests -p 'test_consolidate.py' && cd .. && make verify-full
-  EXPECT: 14 testow OK (rollup DONE/DENIED/FAILED/provider_error, supersede,
-           dry-run bez zapisow, cap z archiwum, odczyt zarchiwizowanej sesji,
-           idempotencja, brak sesji = pusto exit 0, SQLite nietkniete);
-           host 397 (skip 1 z zbudowana binarka perimetru);
+  EXPECT: 17 testow OK (rollup DONE/DENIED/FAILED/provider_error, redakcja
+           sekretu przed facts.md, supersede, lock SKIP, wspolbiezne rollupy
+           bez mieszanych linii, dry-run bez zapisow z licznikiem kandydatow
+           i nietknietym state.db/indexem, cap z archiwum, odczyt
+           zarchiwizowanej sesji, idempotencja, brak sesji = pusto exit 0,
+           SQLite nietkniete); host 400 (skip 1 z zbudowana binarka perimetru);
            `make verify-full` zielone, Rust bez zmian, zero nowych zaleznosci
   CWD: .
   EVIDENCE: 2026-12-10 — `host/ardntai_py/consolidate.py`: `rollup` czyta
   transkrypt przez `sessions.read_session_events` i wyciaga deterministycznych
   kandydatow (`task_end` DONE + `reason` 0.9, `tool_denied` 0.8,
-  `tool_result ok=false` 0.7, `provider_error` 0.7) do `memory.add_fact`
-  (supersede, zrodlo `session:<id>`); klucz = `session_id` + 12 znakow sha256
-  tresci, wiec drugi rollup nie dubluje. `consolidate_all(keep=50)` robi
-  rollup wszystkich, potem przenosi nadwyzke do `.agent/archive/<id>.jsonl`
-  + wiersz w `index.jsonl`; `state.db` nietkniete. `sessions.py`:
-  `resolve_transcript` (transkrypty, potem archiwum) w `session_exists`/
-  `max_step`/`load_history`, wiec `--session` czyta archiwum. `cli.py`:
-  `--consolidate [--keep N] [--dry-run]` (dry-run zero zapisow, pusto exit 0,
-  konflikty trybow to exit 2). `host/README.md` i `docs/STATUS.md` opisuja
-  reguly, idempotencje i cap.
-  sha256: consolidate.py=30e33016908b994fd136b2850156de6369c9ef2bd268b845351808282b6d1279,
+  `tool_result ok=false` 0.7, `provider_error` 0.7); kazdy tekst przechodzi
+  PRZED zapisem przez `provider.redact` (ten sam filtr co strumien/transkrypt;
+  klucz API i `Bearer …` → `[REDACTED]`), hash klucza po redakcji, zapis przez
+  `memory.add_fact` (supersede, zrodlo `session:<id>`). `consolidate_all(keep=50)`
+  robi rollup wszystkich, potem przenosi nadwyzke do `.agent/archive/<id>.jsonl`
+  + wiersz w `index.jsonl`; `state.db` nietkniete. Zapis pod `fcntl.flock`
+  (`.agent/consolidate.lock`); zajety lock to `SKIP`, exit 0, zero zapisow;
+  dry-run nie bierze locka (czysty odczyt), ale `added` liczy kandydatow.
+  `sessions.py`: `resolve_transcript` (transkrypty, potem archiwum) w
+  `session_exists`/`max_step`/`load_history`, wiec `--session` czyta archiwum.
+  `cli.py`: `--consolidate [--keep N] [--dry-run]` (pusto exit 0, konflikty
+  trybow to exit 2). Pewnosci to heurystyka v1 (szum dopuszczalny).
+  `host/README.md` i `docs/STATUS.md` opisuja reguly, redakcje, lock,
+  idempotencje i cap.
+  sha256: consolidate.py=574881f80e61e20415bcdb9ae28fac859a84a48aa7fc78ba99d6b170e7e08fed,
   sessions.py=fc6011fddaba4a68381459499984d66ea0b041189af4f60fbaafc0f440419ada,
-  cli.py=aab4e79a557fb19fc9a1f05120629ef8a169f3dbd66df2212dc6f4bd32ecb2ee,
-  test_consolidate.py=e37382c1082510cd043a839f212e285d6f56b9252a7fcff05b468b6f77b5fdd8,
-  README.md=32c6833271c2d577ef8f05f0f142beecbf7428bf9258f04cd3d40ef39e9f5a44,
-  STATUS.md=edb3b8d551924dda366794b65fb5c6af060ebd95372a7448fa3a018ba2356d5a.
+  cli.py=34c045b1d36c6e3f7d66981dade885951efba330c7e20caf163128079b4c3db8,
+  test_consolidate.py=5906bcb1c28a645b3f85ecad36d84adb4b446a6fcefe4291db2daf639135507e,
+  README.md=bcde4d5806177ea002dfa1ac33e6d43d563ba4fb7df8d20daea79777c02a0bc9,
+  STATUS.md=69efe49bf4123a8e4c710121ff9bc1a398d126d5b064e19dedfcc63ddb3d51b2.

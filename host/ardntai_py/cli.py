@@ -267,7 +267,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="z --consolidate: pokaz co by dopisal/zarchiwizowal, zero zapisow",
+        help="z --consolidate: pokaz co by dopisal/zarchiwizowal (liczby"
+        " `fakty`/`archiwum` to kandydaci), zero zapisow",
     )
     parser.add_argument(
         "--once",
@@ -535,6 +536,11 @@ def _run_consolidate(args, workspace: Path) -> int:
     except ValueError as exc:
         print("FAILED consolidate: {}".format(exc), file=sys.stderr)
         return 2
+    if summary.get("skipped"):
+        print(
+            "SKIP consolidate: locked (.agent/consolidate.lock, zero zapisow)"
+        )
+        return 0
     if args.json:
         print(json.dumps(summary, ensure_ascii=False))
     else:

@@ -1,0 +1,16 @@
+[package]
+license = "Apache-2.0"
+name = "xai-grok-markdown-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Headless markdown analysis sharing Grok Build's exact pulldown-cmark config."
+
+# Vendored: wlasny root workspace, zeby path-dependency nie szukala
+# workspace'u mirroru. Wersje jawne = odpowiedniki `workspace = true`
+# z roota mirroru (grok-build/Cargo.toml).
+[workspace]
+
+[dependencies]
+pulldown-cmark = "0.13"
+strum = { version = "0.27", features = ["derive"] }

@@ -1311,3 +1311,42 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_hillclimb.py=2a2002760cc8fffba5b906a9338fba29ad9a5d11990b06f126849bd701bfd993,
   README.md=7bb698397132a73e710e53f3b5a4d4d825dba08b1d6e9999f50ed94d1e7360fa,
   STATUS.md=99349dc068e4e2cd7c91b915a0c3d414147fe749efa19acc5061e0028fe8e443.
+
+- [x] G71: vendoring 4 crate'ow markdown/TUI z grok-build (Apache-2.0)
+  CHECK: cd app && cargo build && cargo test && cd .. && make verify
+  (pelne `make verify-full` w EVIDENCE — clippy czerwone na pre-existing lintach)
+  EXPECT: 331 unit + 43 integration + 1 smoke `vendor_markdown_smoke` (0 failed;
+          app/src nietkniete poza Cargo.toml i nowym testem); host 395 (skip 1);
+          `make verify` zielone; `cargo build --offline` bez sieci, zero zrodel
+          git w Cargo.lock (tylko crates.io + path). `make verify-full`: fmt
+          czyste, clippy CZERWONE na 2 pre-existing lintach spoza ticketa
+          (nowe linty toolchainu 1.99.1, repo bez pinu) — do naprawy osobno.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `third_party/` (61 plikow, ~1,7 MB):
+  `markdown-core/`, `markdown/`, `ratatui-inline/`, `ratatui-textarea/`
+  z `/home/karndt/projects/_refs/grok-build/crates/codegen/`
+  (SOURCE_REV `559751fdcec02d413e4c57c8832ab275e4f44980`, stan 2026-11-14).
+  `src/` identyczne z mirroru (`diff -r` czysty); przepisane tylko 4 Cargo.toml
+  (jawne wersje z roota mirroru, wlasny `[workspace]`, usuniete `[[bin]]` /
+  `[[bench]]` i `[lints] workspace`); pominiete `target/.git/fuzz/benches/bin`.
+  Poza zakresem swiadomie: `pager-render` (runtime tokio), `shared` (hub),
+  `config` (crypto) — S800 VENDOR-CZĘŚĆ. Podpiecie w `app/Cargo.toml`:
+  4 path-dependencies (`default-features = false`, `markdown` bez `playground`);
+  `rust-version` 1.80 -> 1.94 (= pin mirroru; minimum edition 2024 to 1.85,
+  nizszych wersji nie zweryfikowano). Atrybucja: `third_party/README.md`,
+  `LICENSE.grok-build`, `NOTICE.ratatui-inline/textrea`,
+  `THIRD-PARTY-NOTICES.vendored` (91/95 wpisow wycietych automatycznie;
+  brak tylko 4 klockow first-party xAI). Smoke `vendor_markdown_smoke.rs`:
+  naglowek + kod + tabela + link przez `render_markdown_ratatui_full`.
+  Build: 12,5 s przed -> 15,9 s pierwszy po (warm no-op 0,07 s);
+  `cargo test` 8,2 s; `make verify` 35 s.
+  sha256: third_party_markdown_Cargo.toml=a9f87fdb17ff76c9555e8f99b7c28a3899c1eeb5f419ca0a0b99cbd6d1151dda,
+  third_party_markdown-core_Cargo.toml=4c7dd94c75b03d9956018013ba68d2a41d7bad3ccd4ac9fbdc8b6e8f18734ed7,
+  third_party_ratatui-inline_Cargo.toml=26a5b85c391d6e34cbccb2999d6e9e7956a8486957f0a9ce099be166d4078dd5,
+  third_party_ratatui-textarea_Cargo.toml=ca74a95ffc9f800413575202141b423eed1abfa7e724754e24965f0856b236e7,
+  vendor_markdown_smoke.rs=820862617a76ecef086e0f2ba6060acf033f89936d234c85262dbb846cf1c9d2,
+  app_Cargo.toml=33e3732e491802bb16ed6b7e448d0c0e5b9f42689be188cb3e7f752d1e96f70d,
+  app_Cargo.lock=068ce339278ad897937c495dfa6f239b0d03525bfb58ea75ae33a05023d3b93f,
+  docs_STATUS.md=b2dafa8907b6398669e577146e5b0875bc2377b395b6211cc1f0493b22cb7134.
+  NOTE: hashe liczone przed dopisaniem G71 do `GATES.md` (sam wpis zmienia
+  hash bramki, jak w G56/G63).

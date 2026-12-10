@@ -2,7 +2,7 @@
 name = "ardntai"
 version = "1.0.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.94"
 
 [dependencies]
 serde_json = "1"
@@ -19,3 +19,14 @@ libc = "0.2"
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 crossterm = "0.28"
 font8x8 = "0.3"
+
+# Vendoring grok-build (third_party/, G71): klocki markdown/TUI jako
+# path-dependencies; nazwy pakietow oryginalne (xai-grok-*), zeby diff
+# z upstream byl czytelny. `markdown` BEZ feature `playground`
+# (binarki pomocnicze + crossterm event-stream niepotrzebne w app).
+# rust-version 1.94 = pin mirroru (rust-toolchain.toml 1.94.0); ponizej
+# 1.85 nie zbuduje sie edition 2024, a nizszych wersji nie weryfikowano.
+xai-grok-markdown-core = { path = "../third_party/markdown-core", default-features = false }
+xai-grok-markdown = { path = "../third_party/markdown", default-features = false }
+xai-ratatui-inline = { path = "../third_party/ratatui-inline", default-features = false }
+xai-ratatui-textarea = { path = "../third_party/ratatui-textarea", default-features = false }

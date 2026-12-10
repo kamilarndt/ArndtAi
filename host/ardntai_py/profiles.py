@@ -36,6 +36,7 @@ from pathlib import Path
 KNOWN_TOOLS = (
     "fs.read",
     "fs.list",
+    "web.fetch",
     "fs.write",
     "fs.append",
     "notify.send",

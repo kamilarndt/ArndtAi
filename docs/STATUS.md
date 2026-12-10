@@ -201,6 +201,29 @@
   brak shella, cap, deterministyczny kill `sleep 30`, brak binarki =
   `IO_ERROR`) + 8 testów hosta (`test_shell.py`); Rust 355+43,
   host **586 (skip 1)**; `make verify-full` zielone. Bramka G67.
+## 2026-12-10 — T27: web.fetch przez trust core (host + perimetr, #32)
+
+- `web.fetch` (kontrakt **0.6**, dobija do 0.5 z T25): perimetr (Rust,
+  `app/src/webfetch.rs`, stdlib `TcpStream`, zero nowych depów) pobiera
+  `http://` URL i zwraca `{status, url, content, bytes, truncated}`.
+  Klasa `read`, `is_mutating=false`.
+- Allowlista `<ws>/.agent/web.json` (`{"allow":[...]}`): brak pliku = DENIED
+  wszystkiego; zły JSON/kształt = `SCHEMA_ERROR` (host sprawdza przed startem,
+  exit 2 — `host/ardntai_py/web.py`). Dopasowanie: dokładny host albo
+  `*.sufiks`; subdomena bez wpisu `*.` nie przechodzi; goła `*` odrzucana.
+- SSRF po DNS/przed connect (`10/8`, `172.16/12`, `192.168/16`, `127/8`,
+  `::1`, `169.254.169.254`, `fd00::/8` + pokrewne): literalne IP na
+  allowliście = świadoma zgoda operatora, metadata zawsze DENIED.
+  Redirecty: max 0 (3xx = DENIED). Cap `max_bytes` (256 KB/1 MB, `truncated`),
+  timeout `timeout_ms` (15 s/30 s). Tylko `http://`; `https`/userinfo DENIED.
+- Host: `EFFECT_CLASS` + `KNOWN_TOOLS` (loop/judge/profiles), judge mówi
+  `real` dla nieznanej domeny (DENIED należy do perimetru — podział jawny
+  w kodzie i teście). Kontrakt 0.6 wymaga T25/0.5 jako bazy — po rebase na
+  main (T25 zmergowane) obie gałęzie w jednym drzewie, bez konfliktu semantyki.
+- Dowód: 13 testów SEC w Ruście (fake TCP na `127.0.0.1`, zero prawdziwej
+  sieci) + 8 hosta (`test_web.py`) + 1 judge (podział); host **595**,
+  Rust 368 + 43 (355 z T25 + 13 web.fetch); `cargo fmt`, `clippy -D warnings`, `make verify-full`
+  zielone. Bramka G69.
 
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
@@ -614,6 +637,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
    G39, G41–G56, G57, G59–G66, G67–G68, G70–G74. Host: 586 testów.
+   G39, G41–G56, G57, G59–G66, G67–G70. Host: 595 testów (T25: shell.exec, T27: web.fetch, kontrakt 0.6).
    G39, G41–G56, G59, G61–G66, G71–G73. Host: 475 testów.
    G39, G41–G56, G62–G66. Host: 401 testów.
    G39, G41–G56, G62–G66, G68. Host: 413 testów.

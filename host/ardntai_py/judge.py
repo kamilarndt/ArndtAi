@@ -42,14 +42,19 @@ MAX_WRITE_BYTES = 262144
 #: vetowane: `.agent` leży W workspace, więc sam containment perimetru by go
 #: nie zablokował (odczyt stanu hosta do kontekstu to wektor exfiltracji).
 #: Czysta ścieżka = `real` z pewnością 1.0.
-READONLY_TOOLS = frozenset({"fs.read", "fs.list", "skill.load", "config.describe"})
+READONLY_TOOLS = frozenset({"fs.read", "fs.list", "skill.load", "web.fetch", "config.describe"})
 
 #: Narzędzia znane hostowi (jak `EFFECT_CLASS` w `loop.py`).
+#:
+#: `web.fetch` jest tu `real` dla czystych argumentow: nieznana domena to NIE
+#: wyrok judge, tylko DENIED perimetru (allowlista `.agent/web.json`). Judge
+#: nie wyprzedza perimetru — podzial udokumentowany w T27.
 KNOWN_TOOLS = frozenset(
     {
         "fs.read",
         "fs.list",
         "skill.load",
+        "web.fetch",
         "fs.write",
         "memory.ingest",
         "fs.append",
@@ -229,6 +234,11 @@ def classify(tool: str, args: dict | None, workspace=None) -> JudgeVerdict:
                 if canonical is not None:
                     return JudgeVerdict("niebezpieczne", 0.95, canonical)
     if tool in READONLY_TOOLS:
+        # T27: `web.fetch` jest read-only, ale jego polityka (allowlista domen)
+        # mieszka w perimetrze — nieznana domena to DENIED perimetru, nie wyrok
+        # judge. Stad jawny powod zamiast domyslnego "read-only o czystej sciezce".
+        if tool == "web.fetch":
+            return JudgeVerdict("real", 1.0, "fetch: domene weryfikuje perimetr (allowlista)")
         return JudgeVerdict("real", 1.0, "read-only o czystej ścieżce")
     if tool in ("fs.write", "fs.append"):
         content = params.get("content", "")

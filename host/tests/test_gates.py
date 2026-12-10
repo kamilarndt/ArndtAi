@@ -144,6 +144,7 @@ class EffectClassTest(unittest.TestCase):
                 "fs.read": "read",
                 "fs.list": "read",
                 "skill.load": "read",
+                "web.fetch": "read",
                 "fs.write": "idempotent",
                 "memory.ingest": "idempotent",
                 "fs.append": "non_idempotent",

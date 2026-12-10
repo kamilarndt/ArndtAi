@@ -1421,7 +1421,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   docs_STATUS.md=b2dafa8907b6398669e577146e5b0875bc2377b395b6211cc1f0493b22cb7134.
   NOTE: hashe liczone przed dopisaniem G71 do `GATES.md` (sam wpis zmienia
   hash bramki, jak w G56/G63).
-- [x] G67: obserwowalność zachowań + macierz 46 testów (T29, #34)
+- [x] G72: obserwowalność zachowań + macierz 46 testów (T29, #34)
   CHECK: cd host && python3 -m unittest discover -s tests && cd .. && make verify-full
   EXPECT: 331 unit + 43 integration (0 failed; Rust bez zmian); host 455
           (skip 1 z zbudowaną binarką perimetru, 52 bez; +60 względem 395: 46 w
@@ -1457,7 +1457,7 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
           `docs/STATUS.md` (sekcja T29, licznik 395 → 452), `host/README.md`
           (sekcja `--observe` + wpisy w Testach).
   sha256: observe.py=3b80ab172d283fcdadc304fab7c797bcd6760ddda4d3f694805573d7c71e9efc, cli.py=05a31f6b94e5fbe7f3bc3e5f3f4d737245a4b3c70f18eb7dd3566dcc4db04cc5, test_behavior_matrix.py=e71ccad52dcb694562f0f2bc0332fdda59871a8c06ce901f83670df5c68e744c, test_observe.py=ba0cf44d5a244ca73c838c2b7d6f3e043e195f5c4cc45b80c982ac238397d8ac, OBSERVABILITY.md=502b4f92b05021bb065daf4047deacff3e36756d789673d02c612c3cc40276a3, STATUS.md=9e95a6b7afe9b9ed682aa4ff92b8936d31fd9266f2409b4a20ffc3914b1cafe8, README.md=d0935a6d3e13a7bf272c9a57fee76b99592766c641c10adef3f6bb7142ae353b.
-  NOTE: hashe liczone przed dopisaniem G67 do `GATES.md` (sam wpis zmienia
+  NOTE: hashe liczone przed dopisaniem G72 do `GATES.md` (sam wpis zmienia
   hash bramki, jak w G56/G63; odświeżone po review (wersja `v`, 3 testy).
   Test redakcji (`thought` strumienia) ujawnił,
   że in-process `EventStream` bez `secret` nie redaguje wpisu `thought`

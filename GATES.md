@@ -1026,36 +1026,51 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G65: ograniczony hill-climb do progu (T23, #28)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: Rust bez zmian (320 unit + 43 integration, 0 failed); host 294
-          (skip 1 z zbudowana binarka perimetru; +24 wzgledem 270 po T14):
+  EXPECT: Rust bez zmian (320 unit + 43 integration, 0 failed); host 300
+          (skip 1 z zbudowana binarka perimetru; +30 wzgledem 270 po T14):
           pass za 1. proba, pass za 3., fail po N (proby == max_attempts),
           `file_matches` pass/fail, `all` (srednia, pass = wszystkie) /
           `any` (max, pass = ktorekolwiek), zly regex i zly spec to
           `CriterionError`, wiele `--criterion` = koniunkcja, brak kryterium
           = jedna proba bez `hillclimb_attempt`, twardy blad planu nie zjada
-          prob, `--max-steps` liczy kroki lacznie przez proby, journal rosnie
-          (step_id 1..N), kazda proba z ocena w transkrypcie
-          (`hillclimb_attempt` z `attempt`/`score`), nieudane proby nie kasuja
-          plikow; CLI: pass = exit 0 DONE, fail po N = exit 4 FAILED, zly
+          prob i nie jest maskowany przez pass (zero `hillclimb_attempt`
+          przy bledzie), `--max-steps` liczy kroki lacznie przez proby,
+          journal rosnie (step_id 1..N), kazda proba z ocena w transkrypcie
+          (`hillclimb_attempt` z `attempt`/`score`, pojedynczo — strumien
+          przez bindowanie T12), nieudane proby nie kasuja plikow;
+          containment: absolutne i `..` poza workspace to `CriterionError` /
+          exit 2 przed czytaniem i przed `.agent`; cap oceny 1 MB (wiekszy
+          plik = score 0), regex max 200 znakow, `(a+)+` i `(a{2,4})*`
+          odrzucane wprost (ReDoS); split `all()/any()` liczy nawiasy,
+          `\;` to srednik tresci, niezbalansowane nawiasy to blad;
+          CLI: pass = exit 0 DONE, fail po N = exit 4 FAILED, zly
           spec / `--max-attempts 0` / `--tick --criterion` = exit 2 przed
-          efektem; `make verify-full` zielone, zero nowych zaleznosci.
+          efektem, `--max-attempts 1` = dokladnie jedna proba w transkrypcie;
+          `make verify-full` zielone, zero nowych zaleznosci.
   CWD: .
   EVIDENCE: 2026-12-10 — `host/ardntai_py/hillclimb.py`: `run(criterion,
   attempt_fn, max_attempts)` z `on_attempt`, `EvalResult(score 0..1, passed)`,
-  `file_contains`/`file_matches` (1.0/0.0, brak pliku = 0.0), `all_of`
-  (srednia) / `any_of` (max), `parse_criterion` (`file_contains:sciezka:tekst`,
-  `file_matches:sciezka:regex`, `all()/any()` ze srednikiem) i
-  `parse_criteria` (wiele flag = `all`, brak = None = jedna proba).
-  `loop.run_task(..., criterion, max_attempts)`: proba deterministyczna =
-  caly plan z journalem (`_run_plan_once` od `step_base + len(steps) + 1`,
-  budzet globalny), proba modelowa = pelna tura `_run_agent` z rosnacym
-  `step_base` i odtworzona historia; `_record_attempt` pisze
-  `hillclimb_attempt` do transkryptu i strumienia oraz `HILLCLIMB proba=/N`
-  na postep. `cli`: `--criterion` (append) + `--max-attempts` (domyslnie 3,
+  `file_contains`/`file_matches` (1.0/0.0, brak pliku = 0.0, > 1 MB = 0.0
+  bez czytania), `all_of` (srednia) / `any_of` (max), `parse_criterion`
+  (`file_contains:sciezka:tekst`, `file_matches:sciezka:regex`,
+  `all()/any()` ze srednikiem; `\;` to srednik tresci na lisciach).
+  `_resolve_within` (resolve + relative_to, absolutne/ucieczki =
+  `CriterionError` przed odczytem) przy konstrukcji i re-check w `evaluate`
+  (ucieczka symlinka = score 0). `MAX_PATTERN_LEN = 200`,
+  `_RISKY_NESTED` odrzuca zagniezdzone kwantyfikatory. `loop.run_task(...,
+  criterion, max_attempts)`: proba deterministyczna = caly plan z journalem
+  (`_run_plan_once` od `step_base + len(steps) + 1`, budzet globalny),
+  twardy blad planu przerywa PRZED ocena; proba modelowa = pelna tura
+  `_run_agent` z rosnacym `step_base` i odtworzona historia;
+  `_record_attempt` pisze `hillclimb_attempt` tylko strumieniem (transkrypt
+  przez bindowanie, bez dubli) + `HILLCLIMB proba=/N` na postep.
+  `cli`: `--criterion` (append) + `--max-attempts` (domyslnie 3,
   < 1 to exit 2), parsowanie przed efektem, przekazanie do `run_task`.
-  `host/README.md`, `docs/STATUS.md` opisuja skladnie i semantyke.
-  sha256: hillclimb.py=261c351c08bd00258609732912876897760dfff83d45baf0eb5afebd11e4e7cd,
-  loop.py=6117da2a88333883ae2fb78bdcaf552c289d4da2697a89705ec92e4cc45ffa69,
+  `host/README.md` (koszt liniowy N, przyklad N=1, retry przy timeoutach,
+  capy, `\;`) i `docs/STATUS.md` opisuja skladnie i semantyke.
+  sha256: hillclimb.py=bd0d474f9fe05cb4b760fe1ca7511d57dad3a0f99fe3fd7efa370b05a361594d,
+  loop.py=91520ec6f3ad673654d2522a03a6dd206365e46ab627d15cfe2dcf074b7343d4,
   cli.py=eaf5591d9e80fb22c0b112a600221f2d9ebd982350441290b976c040bc04176f,
-  test_hillclimb.py=e8f9403ae7fe62426a1d3021bfb74082a4bd0739409f5f128b01b03b9175470f,
-  README.md=44d8cb3bb3b845b22af69e1c313cf3314167c6a2a80705a3557c556e71364b2a.
+  test_hillclimb.py=2a2002760cc8fffba5b906a9338fba29ad9a5d11990b06f126849bd701bfd993,
+  README.md=7bb698397132a73e710e53f3b5a4d4d825dba08b1d6e9999f50ed94d1e7360fa,
+  STATUS.md=99349dc068e4e2cd7c91b915a0c3d414147fe749efa19acc5061e0028fe8e443.

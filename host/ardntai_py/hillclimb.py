@@ -16,6 +16,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+#: Ocena czyta co najwyzej tyle (pliki wieksze dostaja score 0 bez czytania).
+MAX_EVAL_BYTES = 1024 * 1024
+
+#: Najdluzszy dopuszczalny regex w `file_matches` (rowniez anty-ReDoS).
+MAX_PATTERN_LEN = 200
+
+#: Heurystyka anty-ReDoS: grupa z kwantyfikatorem w srodku i kwantyfikatorem
+#: na zewnatrz (`(a+)+`, `(a{2,5})*`, ...) — klasyczny wykladniczy backtracking.
+_RISKY_NESTED = re.compile(r"\([^()]*[+*?{][^()]*\)\s*[+*?{]")
+
 
 class CriterionError(Exception):
     """Zly opis kryterium — blad uzycia (exit 2), zero efektu."""
@@ -43,18 +53,70 @@ class Criterion:
         raise NotImplementedError
 
 
+def _resolve_within(base: Path, path: str) -> Path:
+    """Sciezka kryterium zawarta w workspace albo `CriterionError`.
+
+    Odrzuca sciezki absolutne i uciekajace (`..` poza workspace) PRZED
+    czytaniem — parsowanie jest bez efektow, wiec CLI konczy sie exit 2 bez
+    odczytu i bez `.agent`. Rozwiazuje tez symlinki (`resolve()`), wiec
+    ucieczka symlinkiem tez nie przechodzi.
+    """
+    if not path or not path.strip():
+        raise CriterionError("kryterium wymaga niepustej sciezki")
+    candidate = Path(path.strip())
+    if candidate.is_absolute():
+        raise CriterionError(
+            "{!r}: sciezka absolutna poza workspace".format(path)
+        )
+    root = Path(base).resolve()
+    full = (root / candidate).resolve()
+    try:
+        full.relative_to(root)
+    except ValueError:
+        raise CriterionError(
+            "{!r}: sciezka ucieka poza workspace".format(path)
+        ) from None
+    return full
+
+
+def _read_capped(target: Path, path: str) -> tuple[str | None, str]:
+    """Tresc pliku albo `(None, powod)`: brak, za duzy (> 1 MB), nie-UTF8."""
+    try:
+        if target.stat().st_size > MAX_EVAL_BYTES:
+            return None, "{}: plik > 1 MB — poza ocena".format(path)
+        content = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, "{}: brak pliku ({})".format(path, exc)
+    return content, ""
+
+
 class _FileContains(Criterion):
     def __init__(self, base: Path, path: str, text: str) -> None:
-        self.base = base
-        self.path = path
+        self.path = path.strip()
+        self.root = Path(base).resolve()
+        self.target = _resolve_within(base, path)
         self.text = text
-        self.name = "file_contains:{}".format(path)
+        self.name = "file_contains:{}".format(self.path)
+
+    def _escape_check(self) -> str | None:
+        """Ponowna kontrola po ewentualnej podmianie symlinka miedzy
+        konstrukcja a ocena: ucieczka = score 0, zero odczytu."""
+        try:
+            if self.target.resolve().relative_to(self.root):
+                return None
+        except ValueError:
+            return "{}: poza workspace".format(self.path)
+        except OSError:
+            pass
+        return None
 
     def evaluate(self) -> EvalResult:
-        try:
-            content = (self.base / self.path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            return EvalResult(0.0, False, "{}: brak pliku ({})".format(self.path, exc))
+        problem = self._escape_check()
+        if problem is not None:
+            return EvalResult(0.0, False, problem)
+        content, problem = _read_capped(self.target, self.path)
+        if content is None:
+            return EvalResult(0.0, False, problem)
         if self.text in content:
             return EvalResult(1.0, True, "{} zawiera {!r}".format(self.path, self.text))
         return EvalResult(0.0, False, "{} nie zawiera {!r}".format(self.path, self.text))
@@ -62,20 +124,35 @@ class _FileContains(Criterion):
 
 class _FileMatches(Criterion):
     def __init__(self, base: Path, path: str, pattern: str) -> None:
+        if len(pattern) > MAX_PATTERN_LEN:
+            raise CriterionError(
+                "regex ma {} znakow (limit {})".format(len(pattern), MAX_PATTERN_LEN)
+            )
+        if _RISKY_NESTED.search(pattern):
+            raise CriterionError(
+                "regex {!r}: zagniezdzony kwantyfikator (ryzyko ReDoS)".format(pattern)
+            )
         try:
             self.rx = re.compile(pattern)
         except re.error as exc:
             raise CriterionError("zly regex {!r}: {}".format(pattern, exc)) from exc
-        self.base = base
-        self.path = path
+        self.path = path.strip()
+        self.root = Path(base).resolve()
+        self.target = _resolve_within(base, path)
         self.pattern = pattern
-        self.name = "file_matches:{}".format(path)
+        self.name = "file_matches:{}".format(self.path)
 
     def evaluate(self) -> EvalResult:
         try:
-            content = (self.base / self.path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            return EvalResult(0.0, False, "{}: brak pliku ({})".format(self.path, exc))
+            if self.target.resolve().relative_to(self.root):
+                pass
+        except ValueError:
+            return EvalResult(0.0, False, "{}: poza workspace".format(self.path))
+        except OSError:
+            pass
+        content, problem = _read_capped(self.target, self.path)
+        if content is None:
+            return EvalResult(0.0, False, problem)
         if self.rx.search(content):
             return EvalResult(
                 1.0, True, "{} pasuje do /{}/".format(self.path, self.pattern)
@@ -123,15 +200,11 @@ class _Any(Criterion):
 
 def file_contains(base: Path, path: str, text: str) -> Criterion:
     """Plik `path` (wzgledem `base`) zawiera `text`."""
-    if not path:
-        raise CriterionError("file_contains wymaga niepustej sciezki")
     return _FileContains(Path(base), path, text)
 
 
 def file_matches(base: Path, path: str, pattern: str) -> Criterion:
     """Plik `path` (wzgledem `base`) pasuje do regexu `pattern` (search)."""
-    if not path:
-        raise CriterionError("file_matches wymaga niepustej sciezki")
     return _FileMatches(Path(base), path, pattern)
 
 
@@ -145,9 +218,48 @@ def any_of(*criteria: Criterion) -> Criterion:
     return _Any(list(criteria))
 
 
+def _split_top_level(inner: str, spec: str) -> list[str]:
+    """Dzieli wnetrze `all()/any()` po `;` na glebokosci 0.
+
+    Nawiasy sa liczone (zagniezdzone `all()/any()` i grupy regexowe dzialaja),
+    a `\\;` to escapowany srednik tresci (np. w tekscie albo regexie) — po
+    podziale wraca do `;`. Niezbalansowane nawiasy to `CriterionError`.
+    """
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    escaped = False
+    for char in inner:
+        if escaped:
+            buf.append(char)
+            escaped = False
+            continue
+        if char == "\\":
+            buf.append(char)
+            escaped = True
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                raise CriterionError("{!r}: niezbalansowane nawiasy".format(spec))
+        if char == ";" and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(char)
+    if depth != 0:
+        raise CriterionError("{!r}: niezbalansowane nawiasy".format(spec))
+    parts.append("".join(buf))
+    return [part.strip() for part in parts if part.strip()]
+
+
 def parse_criterion(spec: str, base: Path) -> Criterion:
     """`file_contains:<sciezka>:<tekst>` | `file_matches:<sciezka>:<regex>` |
-    `all(<spec>;...)` | `any(<spec>;...)`. Srednik rozdziela zagniezdzone specy."""
+    `all(<spec>;...)` | `any(<spec>;...)`. Srednik na glebokosci 0 rozdziela
+    zagniezdzone specy; `\\;` to srednik tresci. Sciezki sa zawierane w
+    workspace (absolutne i uciekajace to `CriterionError` przed czytaniem)."""
     text = (spec or "").strip()
     if not text:
         raise CriterionError("puste kryterium")
@@ -159,10 +271,14 @@ def parse_criterion(spec: str, base: Path) -> Criterion:
                     "{!r}: {}(...) musi konczyc sie ')'".format(spec, combinator[:-1])
                 )
             inner = text[len(combinator) : -1]
-            parts = [p.strip() for p in inner.split(";") if p.strip()]
+            parts = _split_top_level(inner, spec)
             if not parts:
                 raise CriterionError("{!r}: puste wnetrze".format(spec))
             return factory(*[parse_criterion(part, base) for part in parts])
+    # Lisc: `\;` to escapowany srednik tresci (splitter go nie ruszyl, zeby
+    # nie psuc zagniezdzen; odkrywamy dopiero tutaj). Dla regexu `;` i tak
+    # znaczy srednik, dla tekstu — doslowna tresc.
+    text = text.replace("\\;", ";")
     kind, sep, rest = text.partition(":")
     if not sep:
         raise CriterionError(

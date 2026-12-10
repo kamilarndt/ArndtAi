@@ -28,10 +28,16 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
   (at-most-once per próba, kroki numerują dalej); nieudane próby nie kasują
   plików. Każda próba zapisuje `hillclimb_attempt` (`attempt`/`score`) w
   transkrypcie i strumieniu. `--max-steps` liczy kroki łącznie przez próby.
-- Dowód: 24 nowe testy w `host/tests/test_hillclimb.py` (jednostki `run` /
+- Dowód: 30 nowych testów w `host/tests/test_hillclimb.py` (jednostki `run` /
   kryteria / parser + integracja pętli i CLI, bez sieci i modelu —
-  `attempt_fn` to stub); host **294 testy (skip 1 z binarką)**;
+  `attempt_fn` to stub); host **300 testów (skip 1 z binarką)**;
   `make verify-full` zielone, zero nowych zależności i zero zmian w `app/`.
+- Poprawki po review: containment ścieżek (absolutne i `..` poza workspace
+  to `CriterionError`/exit 2 przed czytaniem i przed `.agent`); cap oceny
+  1 MB i limit regexu 200 znaków + odrzut zagnieżdżonych kwantyfikatorów
+  (ReDoS); split `all()/any()` liczy nawiasy, `\;` to średnik treści;
+  twardy błąd planu sprawdzany przed oceną (pass nie maskuje błędu);
+  `hillclimb_attempt` tylko strumieniem (transkrypt przez bindowanie).
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 

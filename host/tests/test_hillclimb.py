@@ -13,6 +13,7 @@ from pathlib import Path
 from util import WorkspaceCase, host_env, require_binary, run_host
 
 from ardntai_py import hillclimb as hill_mod
+from ardntai_py import events as events_mod
 from ardntai_py import loop as loop_mod
 from ardntai_py.mcp import ToolResult
 
@@ -69,14 +70,19 @@ class FakeClient:
 
 
 def run_plan(case: WorkspaceCase, task: str, criterion=None, max_attempts: int = 3,
-             client=None):
+             client=None, events=None):
     client = client or FakeClient(case.ws)
+    # Strumien bez stdout: eventy (m.in. `hillclimb_attempt`) trafiaja do
+    # transkryptu przez bindowanie (T12), jak na sciezce CLI.
+    if events is None:
+        events = events_mod.EventStream(None)
     return loop_mod.run_task(
         task,
         case.ws,
         client=client,
         plan=loop_mod.compile_plan(task),
         out=lambda line: None,
+        events=events,
         criterion=criterion,
         max_attempts=max_attempts,
     )
@@ -274,6 +280,73 @@ class ParseTest(unittest.TestCase):
                 with self.assertRaises(hill_mod.CriterionError, msg=spec):
                     hill_mod.parse_criterion(spec, base)
 
+    def test_containment_rejects_absolute_and_escape(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for bad in ("/etc/shadow", "/tmp/x", "../ucieczka.txt", "a/../../x"):
+                with self.assertRaises(hill_mod.CriterionError, msg=bad):
+                    hill_mod.parse_criterion(
+                        "file_contains:{}:x".format(bad), base
+                    )
+                with self.assertRaises(hill_mod.CriterionError, msg=bad):
+                    hill_mod.parse_criterion(
+                        r"file_matches:{}:^x$".format(bad), base
+                    )
+            # Legalne: w workspace i `..` zawarte w srodku.
+            (base / "sub").mkdir()
+            (base / "sub" / "a.txt").write_text("x", encoding="utf-8")
+            ok = hill_mod.parse_criterion("file_contains:sub/../sub/a.txt:x", base)
+            self.assertTrue(ok.evaluate().passed)
+
+    def test_eval_cap_and_redos_guards(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            big = base / "big.bin"
+            big.write_bytes(b"z" * (2 * 1024 * 1024))
+            result = hill_mod.file_contains(base, "big.bin", "z").evaluate()
+            self.assertFalse(result.passed)
+            self.assertIn("1 MB", result.detail)
+            result = hill_mod.file_matches(base, "big.bin", "z").evaluate()
+            self.assertFalse(result.passed)
+            with self.assertRaises(hill_mod.CriterionError):
+                hill_mod.file_matches(base, "a.txt", "x" * 201)
+            # Klasyczny wykladniczy backtracking: odrzut w konstrukcji,
+            # wiec test nie ma szans sie zawiesic.
+            with self.assertRaises(hill_mod.CriterionError):
+                hill_mod.file_matches(base, "a.txt", "(a+)+$")
+            with self.assertRaises(hill_mod.CriterionError):
+                hill_mod.file_matches(base, "a.txt", "(a{2,4})*b")
+            # Zwykle grupy z kwantyfikatorem na zewnatrz dzialaja.
+            (base / "a.txt").write_text("ababx", encoding="utf-8")
+            self.assertTrue(
+                hill_mod.file_matches(base, "a.txt", r"(ab)+x").evaluate().passed
+            )
+
+    def test_split_handles_escaped_semicolon_and_nesting(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "a.txt").write_text("a;b", encoding="utf-8")
+            combo = hill_mod.parse_criterion(
+                r"all(file_matches:a.txt:a\;b;file_contains:a.txt:a\;b)", base
+            )
+            self.assertTrue(combo.evaluate().passed)
+            nested = hill_mod.parse_criterion(
+                "all(any(file_contains:a.txt:nie-ma;file_contains:a.txt:a\\;b);"
+                "file_matches:a.txt:b$)",
+                base,
+            )
+            self.assertTrue(nested.evaluate().passed)
+            with self.assertRaises(hill_mod.CriterionError):
+                hill_mod.parse_criterion(
+                    "all(file_matches:a.txt:(a;file_contains:a.txt:x)", base
+                )
+
     def test_parse_criteria_combines_with_all(self) -> None:
         import tempfile
 
@@ -356,12 +429,40 @@ class LoopHillClimbTest(WorkspaceCase):
             client=client,
             plan=[loop_mod.Action("nie.ma", {})],
             out=lambda line: None,
+            events=events_mod.EventStream(None),
             criterion=criterion,
             max_attempts=3,
         )
         self.assertEqual(outcome.status, "FAILED")
         self.assertIn("przerwana", outcome.reason)
         self.assertEqual(len(client.calls), 0)
+        events = transcript_events(self, outcome.session_id)
+        self.assertFalse(
+            [e for e in events if e.get("kind") == "hillclimb_attempt"]
+        )
+
+    def test_pass_does_not_mask_plan_error(self) -> None:
+        # Plik juz spelnia kryterium, ale plan pada na bramce: wynik to
+        # FAILED, a ocena w ogole sie nie odbywa (zero `hillclimb_attempt`).
+        (self.ws / "a.txt").write_text("alfa", encoding="utf-8")
+        client = FakeClient(self.ws)
+        criterion = hill_mod.file_contains(self.ws, "a.txt", "alfa")
+        outcome = loop_mod.run_task(
+            "write a.txt :: alfa",
+            self.ws,
+            client=client,
+            plan=[loop_mod.Action("nie.ma", {})],
+            out=lambda line: None,
+            events=events_mod.EventStream(None),
+            criterion=criterion,
+            max_attempts=3,
+        )
+        self.assertEqual(outcome.status, "FAILED")
+        self.assertIn("nie ocenione", outcome.reason)
+        events = transcript_events(self, outcome.session_id)
+        self.assertFalse(
+            [e for e in events if e.get("kind") == "hillclimb_attempt"]
+        )
 
     def test_budget_counts_steps_across_attempts(self) -> None:
         client = FakeClient(self.ws, writer=lambda args, n: "ciagle zle")
@@ -408,6 +509,41 @@ class CliHillClimbTest(WorkspaceCase):
         )
         self.assertEqual(proc.returncode, 4, proc.stderr)
         self.assertFalse((self.ws / "a.txt").read_text(encoding="utf-8").find("alfa") >= 0)
+
+    def test_cli_containment_is_usage_error_without_state(self) -> None:
+        require_binary(self)
+        for spec in ("file_contains:/etc/shadow:x", "file_contains:../ucieczka:x"):
+            proc = run_host(
+                ["-w", str(self.ws), "--criterion", spec, "write a.txt :: x"],
+                env=host_env(),
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn("workspace", proc.stderr)
+        # Parsowanie pada przed spawnem perimetru: zero stanu, zero odczytu.
+        self.assertFalse((self.ws / ".agent").exists())
+
+    def test_cli_max_attempts_one_fails_after_single_try(self) -> None:
+        require_binary(self)
+        proc = run_host(
+            [
+                "-w", str(self.ws),
+                "--criterion", "file_contains:a.txt:alfa",
+                "--max-attempts", "1",
+                "write a.txt :: zla",
+            ],
+            env=host_env(),
+        )
+        self.assertEqual(proc.returncode, 4, proc.stderr)
+        lines = (
+            self.ws / ".agent" / "transcripts"
+        ).glob("*.jsonl")
+        scored = [
+            json.loads(line)
+            for path in lines
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if json.loads(line).get("kind") == "hillclimb_attempt"
+        ]
+        self.assertEqual(len(scored), 1)
 
     def test_cli_bad_criterion_is_usage_error(self) -> None:
         require_binary(self)

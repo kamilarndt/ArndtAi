@@ -495,6 +495,29 @@ przerywa pętlę od razu, bez zjadania prób. Z modelem (`--provider openai`)
 próba to pełna tura `_run_agent` (historia odtwarzana po każdej próbie);
 każda tura ma własny `task_end`, a werdykt dopina końcowy.
 
+Koszt: **N prób = N tur modelu** (deterministycznie: N × kroki planu) —
+koszt liniowy w `N`. Najtańszy wariant to jedna próba z progiem:
+
+```sh
+python3 host/run.py -w /tmp/ws \
+  --criterion file_contains:a.txt:alfa --max-attempts 1 \
+  "write a.txt :: alfa"
+```
+
+Uwaga o powtórkach: błąd przejściowy providera (timeout, 5xx) kończy turę
+`FAILED`, a hill-climb traktuje to jak nieudaną próbę i startuje kolejną
+— czyli retry jest, ale ograniczony do `N` i na poziomie całej tury, nie
+kroku. Między próbami journal rośnie (nowe `step_id`), więc zadanie
+z narzędziami nie-idempotentnymi (`fs.append`, `notify.send`) może
+powtórzyć efekt — kryteria pisz pod zapisy idempotentne (`fs.write`).
+
+Bezpieczeństwo oceny: ścieżki są zawierane w workspace (absolutne
+i uciekające `..` to `FAILED criterion`, exit 2, bez odczytu i bez `.agent`);
+ocena czyta max 1 MB (większy plik = score 0), regex max 200 znaków,
+a wzorce z zagnieżdżonym kwantyfikatorem (`(a+)+`) są odrzucane wprost
+(ryzyko ReDoS). Średnik w treści specyfikacji wewnętrznej zapisz jako
+`\;` (splitter liczy nawiasy i honoruje escape).
+
 ## Proaktywność: `--tick` / `--tick --run` (T13a, #17)
 
 Host sprawdza reguły **bez modelu i bez sieci**. Aktywne reguły leżą

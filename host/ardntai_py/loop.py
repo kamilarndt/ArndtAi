@@ -1296,16 +1296,12 @@ def run_task(
         )
 
     def _record_attempt(number: int) -> hillclimb_mod.EvalResult:
-        """Ocena po probie: transkrypt + strumien + linia postepu (T23)."""
+        """Ocena po probie: jeden event `hillclimb_attempt` (T23).
+
+        Tylko strumien (`_emit`): transkrypt dostaje ten sam event przez
+        bindowanie (T12) — bezposredni `log.event` dublowalby wpis.
+        """
         evaluation = criterion.evaluate()
-        log.event(
-            "hillclimb_attempt",
-            attempt=number,
-            score=evaluation.score,
-            passed=evaluation.passed,
-            detail=evaluation.detail,
-            criterion=criterion.name,
-        )
         _emit(
             "hillclimb_attempt",
             attempt=number,
@@ -1504,6 +1500,17 @@ def run_task(
                 step_base + len(steps) + 1
             )
             steps.extend(made)
+            if attempt_status != DONE:
+                # Twardy blad planu (bramka/stan/budzet) przerywa PRZED ocena:
+                # pass nie maskuje bledu, a powtorka i tak dalaby to samo.
+                status = attempt_status
+                reason = (
+                    "hill-climb: proba {}/{} przerwana ({});".format(
+                        attempt_no, max_attempts, attempt_reason
+                    )
+                    + " kryterium {} nie ocenione".format(criterion.name)
+                )
+                break
             evaluation = _record_attempt(attempt_no)
             if evaluation.passed:
                 status = DONE
@@ -1511,17 +1518,6 @@ def run_task(
                     "hill-climb: kryterium {} spelnione w probie {}/{}".format(
                         criterion.name, attempt_no, max_attempts
                     )
-                )
-                break
-            if attempt_status != DONE:
-                # Twardy blad planu (bramka/stan) powtorzylby sie identycznie;
-                # dokumentujemy i konczymy bez zjadania pozostalych prob.
-                status = attempt_status
-                reason = (
-                    "hill-climb: proba {}/{} przerwana ({});".format(
-                        attempt_no, max_attempts, attempt_reason
-                    )
-                    + " kryterium {} nie spelnione".format(criterion.name)
                 )
                 break
         else:

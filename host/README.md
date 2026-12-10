@@ -709,8 +709,18 @@ python3 host/run.py -w /tmp/ws --serve               # petla foreground, poll co
   (`schedule_runs`, jak T20) — przekroczenie tłumi batch (`SUPPRESS`,
   zero spawnów). Worker (`ARNDTAI_WORKER=1`) nie serwuje.
 - **Fail-closed**: zły spec (`--every 0`/tekst, `--at 25:00`, oba albo
-  żadne, duplikat, nieznana nazwa, pusty task) to exit 2 i zero zapisu.
+  żadne, duplikat, nieznana nazwa, pusty task) to exit 2 i zero zapisu;
+  `--schedule-off` nieznanej nazwy też nie tworzy `.agent`.
   `--schedule-list` na świeżym workspace nie tworzy `.agent`.
+- **Granice (review T15)**: lock `.agent/schedules.lock` (`O_CREAT|O_EXCL`
+  + pid, jak `proactive.lock`) znaczy jeden serve naraz — cały batch
+  (check limitu 10/h + `mark_fired` + odpalenia) biegnie pod lockiem,
+  a drugi równoległy serve widzi `locked`, exit 0, zero spawnów.
+  Kill-switch (`.agent/STOP`) i off-all działają **między batchami**
+  (na wejściu pętli), nie w środku `run_task` — odpalony wpis kończy się
+  normalnie. Zmiana czasu systemowego/DST przy `at` może pominąć dzień
+  (zegar do przodu) albo zdublować odpalenie (zegar do tyłu) — `last_run`
+  liczy się od epoch, nie od daty nominalnej.
 - Ograniczenia v1: profil tylko `--profile` z `--schedule-add`
   (walidowany przy dodaniu i przy odpaleniu); `--serve` nie łączy się
   z trybami zadania/tick/events/review.

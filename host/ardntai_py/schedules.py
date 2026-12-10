@@ -270,30 +270,30 @@ def remove_schedule(workspace: Path, name: str) -> None:
 
 
 def set_enabled(workspace: Path, name: str, enabled: bool) -> int:
-    """Zwraca liczbę zmienionych wpisów; `all` znaczy wszystkie."""
-    conn = _connect_write(workspace)
-    try:
-        if name == "all":
-            rows = [
-                row[0]
-                for row in conn.execute("SELECT name FROM schedules").fetchall()
-            ]
-            if not rows:
-                raise ScheduleError("brak harmonogramow (nie ma czego wylaczyc)")
-            try:
-                cursor = conn.execute(
-                    "UPDATE schedules SET enabled=?", (1 if enabled else 0,)
-                )
-            except sqlite3.Error as exc:
-                raise ScheduleError("sqlite update: {}".format(exc)) from exc
-            return cursor.rowcount
+    """Zwraca liczbę zmienionych wpisów; `all` znaczy wszystkie.
+
+    Walidacja (read-only, bez tworzenia `.agent`) jest PRZED zapisem —
+    nieznana nazwa na świeżym workspace to błąd bez żadnego pliku.
+    """
+    if name == "all":
+        if not list_schedules(workspace):
+            raise ScheduleError("brak harmonogramow (nie ma czego wylaczyc)")
+    else:
         cleaned = check_name(name)
         if get_schedule(workspace, cleaned) is None:
             raise ScheduleError("nieznany harmonogram {!r}".format(name))
+        name = cleaned
+    conn = _connect_write(workspace)
+    try:
         try:
+            if name == "all":
+                cursor = conn.execute(
+                    "UPDATE schedules SET enabled=?", (1 if enabled else 0,)
+                )
+                return cursor.rowcount
             conn.execute(
                 "UPDATE schedules SET enabled=? WHERE name=?",
-                (1 if enabled else 0, cleaned),
+                (1 if enabled else 0, name),
             )
         except sqlite3.Error as exc:
             raise ScheduleError("sqlite update: {}".format(exc)) from exc
@@ -414,6 +414,64 @@ def _record_run(conn: sqlite3.Connection, now: int) -> None:
         conn.execute("INSERT INTO schedule_runs(at) VALUES(?)", (now,))
     except sqlite3.Error as exc:
         raise ScheduleError("sqlite runs: {}".format(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Lock batcha (jeden serve naraz — jak `proactive.lock` / `events.lock`)
+# ---------------------------------------------------------------------------
+
+LOCK_FILE = AGENT / "schedules.lock"
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _lock_pid(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def acquire_lock(workspace: Path) -> bool:
+    """`O_CREAT|O_EXCL` + pid. Martwy lock po crashu usuwany raz."""
+    path = Path(workspace) / LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            descriptor = os.open(
+                path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+            )
+        except FileExistsError:
+            if _pid_alive(_lock_pid(path)):
+                return False
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            continue
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+        return True
+    return False
+
+
+def release_lock(workspace: Path) -> None:
+    try:
+        (Path(workspace) / LOCK_FILE).unlink()
+    except OSError:
+        pass
 
 
 def mark_fired(workspace: Path, name: str, now: int) -> None:
@@ -538,6 +596,11 @@ def serve_once(
     `run_fn(entry, now)` jest wstrzykiwane w testach; `None` znaczy
     prawdziwe odpalenie przez `_fire_entry` (potrzebuje `client` albo
     odpala tylko wpisy `--tick`).
+
+    Cały batch biegnie pod `.agent/schedules.lock` (check limitu +
+    `mark_fired` + odpalenia): drugi równoległy serve widzi `locked`
+    i kończy iterację z zerem spawnów. Lock nie przerywa odpalenia
+    w środku — pętla sprawdza STOP między batchami, nie w `run_task`.
     """
     from . import loop as loop_mod
 
@@ -545,6 +608,36 @@ def serve_once(
     due, _skipped = due_schedules(workspace, now)
     if not due:
         return ([], [])
+    if not acquire_lock(workspace):
+        emit("scheduler: locked (.agent/schedules.lock, zero spawnow)")
+        return ([], [])
+    try:
+        return _serve_due(
+            workspace,
+            now,
+            due,
+            run_fn=run_fn,
+            client=client,
+            provider=provider,
+            max_steps=max_steps or loop_mod.MAX_STEPS_DEFAULT,
+            emit=emit,
+        )
+    finally:
+        release_lock(workspace)
+
+
+def _serve_due(
+    workspace: Path,
+    now: int,
+    due: list[Schedule],
+    *,
+    run_fn: Callable[[Schedule, int], int] | None,
+    client,
+    provider: str,
+    max_steps: int,
+    emit: Callable[[str], None],
+) -> tuple[list[str], list[str]]:
+    """Batch pod lockiem: limit 10/h, potem odpalenia po kolei."""
     if runs_in_last_hour(workspace, now) >= MAX_RUNS_PER_HOUR:
         for entry in due:
             emit(
@@ -644,7 +737,8 @@ def serve_forever(
                         emit("FAILED schedule: {}".format(exc))
                         exit_code = 4
                         break
-            fired, _suppressed = serve_once(                workspace,
+            fired, _suppressed = serve_once(
+                workspace,
                 now,
                 run_fn=run_fn,
                 client=client,

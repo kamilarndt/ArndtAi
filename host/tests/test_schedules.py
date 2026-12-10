@@ -272,5 +272,104 @@ class ServeCase(WorkspaceCase):
         self.assertEqual(proc.returncode, 2)
 
 
+class ScheduleReviewFixesCase(WorkspaceCase):
+    def test_off_unknown_on_fresh_ws_creates_no_agent(self):
+        for flag in ("--schedule-off", "--schedule-on"):
+            proc = cli(flag, "duch", ws=self.ws)
+            self.assertEqual(proc.returncode, 2, proc)
+            self.assertIn("FAILED schedule", proc.stderr)
+        proc = cli("--schedule-off", "all", ws=self.ws)
+        self.assertEqual(proc.returncode, 2, proc)
+        # Walidacja jest przed zapisem: świeży workspace bez `.agent`.
+        self.assertFalse((self.ws / ".agent").exists())
+
+    def test_second_serve_skips_while_lock_held(self):
+        sched_mod.add_schedule(self.ws, "x", "every", "1", "read a.txt")
+        self.assertTrue(sched_mod.acquire_lock(self.ws))
+        try:
+            calls: list = []
+            lines: list = []
+            fired, suppressed = sched_mod.serve_once(
+                self.ws,
+                10_000,
+                run_fn=lambda entry, at: calls.append(entry.name) or 0,
+                out=lines.append,
+            )
+            self.assertEqual((fired, suppressed), ([], []))
+            self.assertEqual(calls, [])
+            self.assertTrue(any("locked" in line for line in lines))
+        finally:
+            sched_mod.release_lock(self.ws)
+        # Po zwolnieniu locka ten sam batch odpala normalnie.
+        calls2: list = []
+        fired, _ = sched_mod.serve_once(
+            self.ws,
+            10_000,
+            run_fn=lambda entry, at: calls2.append(entry.name) or 0,
+            out=lambda line: None,
+        )
+        self.assertEqual(fired, ["x"])
+        self.assertEqual(calls2, ["x"])
+
+    def test_lock_released_after_batch(self):
+        sched_mod.add_schedule(self.ws, "x", "every", "1", "read a.txt")
+        sched_mod.serve_once(
+            self.ws, 10_000, run_fn=lambda entry, at: 0, out=lambda line: None
+        )
+        # Batch sprząta lock: da się go wziąć z powrotem.
+        self.assertTrue(sched_mod.acquire_lock(self.ws))
+        sched_mod.release_lock(self.ws)
+
+    def test_batch_tail_suppressed_at_cap(self):
+        sched_mod.add_schedule(self.ws, "a", "every", "1", "read a.txt")
+        sched_mod.add_schedule(self.ws, "b", "every", "1", "read a.txt")
+        now = 10_000
+        for index in range(sched_mod.MAX_RUNS_PER_HOUR - 1):
+            sched_mod.mark_fired(self.ws, "a", now - 60 * (index + 1))
+        import sqlite3
+
+        with sqlite3.connect(str(self.ws / ".agent" / "state.db")) as conn:
+            conn.execute("UPDATE schedules SET last_run=0")
+        calls: list = []
+        lines: list = []
+        fired, suppressed = sched_mod.serve_once(
+            self.ws,
+            now,
+            run_fn=lambda entry, at: calls.append(entry.name) or 0,
+            out=lines.append,
+        )
+        # 9 zużytych + 1 w batchu = 10/h: ogon batcha tnie SUPPRESS.
+        self.assertEqual(len(fired), 1)
+        self.assertEqual(len(suppressed), 1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sched_mod.runs_in_last_hour(self.ws, now), 10)
+
+    def test_stop_between_batches_not_mid_run(self):
+        # STOP w `sleep_fn`: pierwszy batch odpalony, drugi już nie startuje.
+        sched_mod.add_schedule(self.ws, "x", "every", "1", "read a.txt")
+        calls: list = []
+        state = {"n": 0}
+
+        def now_fn() -> int:
+            state["n"] += 1
+            return 10_000 + state["n"] * 60
+
+        def sleep_fn(_: float) -> None:
+            (self.ws / ".agent" / "STOP").write_text("stop\n", encoding="utf-8")
+
+        lines: list = []
+        code = sched_mod.serve_forever(
+            self.ws,
+            now_fn=now_fn,
+            sleep_fn=sleep_fn,
+            max_iterations=10,
+            run_fn=lambda entry, at: calls.append(entry.name) or 0,
+            out=lines.append,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["x"])
+        self.assertTrue(any("STOP" in line for line in lines))
+
+
 if __name__ == "__main__":
     unittest.main()

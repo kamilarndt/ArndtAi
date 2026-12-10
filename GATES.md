@@ -1026,13 +1026,16 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G57: wbudowany scheduler — tick bez zewnętrznego crona (T15, #20)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: 328 unit + 43 integration (0 failed; `app/` nietknięte); host 405
-           (skip 1 z zbudowaną binarką perimetru; +22 w `test_schedules.py`:
+  EXPECT: 328 unit + 43 integration (0 failed; `app/` nietknięte); host 410
+           (skip 1 z zbudowaną binarką perimetru; +27 w `test_schedules.py`:
            add every/at, list/JSON, rm, on/off, off-all, zły spec
            (`--every 0`/tekst, `--at 25:00`, oba/żadne flaga+exit 2),
            duplikat, list bez `.agent`, due/not-due `every`/`at`
            ze wstrzykniętym zegarem, jedna sesja na okno, limit 10/h,
-           STOP, `--tick` woła tick, `--serve` odrzuca task);
+           STOP, `--tick` woła tick, `--serve` odrzuca task;
+           +5 po review: off/on nieznanej na świeżym ws bez `.agent`,
+           drugi serve pod lockiem nie odpala, lock sprzątany po batchu,
+           ogon batcha tnie SUPPRESS przy 10/h, STOP między batchami);
            `make verify-full` zielone, zero nowych zależności, bez sieci.
   CWD: .
   EVIDENCE: 2026-12-10 — `host/ardntai_py/schedules.py` (nowy): tabela
@@ -1061,11 +1064,20 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
            `--schedule-rm`, `--schedule-on/off` (`all` = wszystkie),
            `--serve`; nie łączą się z trybami zadania/tick/events/review.
            `host/README.md` (semantyka, strażnicy, limity) i `docs/STATUS.md`.
-  sha256: schedules.py=64a4b4b6f78d, cli.py=028cb486b403, store.py=464d5a82087e,
-           test_schedules.py=9818b16c5e8c, README.md=755bf72e4425,
+  sha256: schedules.py=a80ac80ff647, cli.py=028cb486b403, store.py=464d5a82087e,
+           test_schedules.py=45d3f4e96557, README.md=dca832c2976e,
            STATUS.md=ffe70ca77547.
   NOTE: hashe liczone przed dopisaniem G57 do `GATES.md` (sam wpis zmienia
         hash bramki, jak w G56/G63).
+  FIX (review T15): TOCTOU limitu — cały batch pod nowym lockiem
+        `.agent/schedules.lock` (`O_CREAT|O_EXCL` + pid, martwy usuwany raz,
+        jak `proactive.lock`): check 10/h + `mark_fired` + odpalenia atomowo
+        wobec drugiego serve (ten widzi `locked`, exit 0, zero spawnów);
+        `set_enabled` waliduje nazwę na odczycie read-only PRZED zapisem
+        (off/on nieznanej na świeżym ws = exit 2, zero `.agent`).
+        Granice w `host/README.md` (lock = jeden serve naraz; STOP/off-all
+        między batchami, nie w środku `run_task`; zmiana czasu/DST przy
+        `at` może pominąć/zdublować dzień).
 
 - [x] G63: ask → apply → verify → save po `accept` (T21, #26)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full

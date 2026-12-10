@@ -1,4 +1,4 @@
-# Stan projektu — 2026-12-01 (poprzednio 2026-11-28)
+# Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
 ## Jednym zdaniem
 
@@ -11,7 +11,27 @@ T6 (companion), T7 (profile), T9 (dokumenty + bramka), T9b (fmt/clippy),
 T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 (TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog) i T14
 (sekwencyjne `tool_calls` w jednej decyzji); w #10 zostaje podłączenie listy
-sesji hosta.
+sesji hosta. T23 (#28) dodaje ograniczony hill-climb do progu (kryterium
+jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
+
+## 2026-12-10 — T23: ograniczony hill-climb do progu (host, #28)
+
+- Nowy moduł `host/ardntai_py/hillclimb.py` (stdlib): pętla
+  `run(criterion, attempt_fn, max_attempts)` — próba, ocena (score 0..1 +
+  pass), stop na pass albo wyczerpaniu N. Kryteria wbudowane:
+  `file_contains(path, text)`, `file_matches(path, regex)`, `all(...)`
+  (score = średnia) / `any(...)` (score = max); wiele flag `--criterion`
+  łączy się koniunkcją.
+- Podpięcie w CLI: `--criterion SPEC` (powtarzalna) + `--max-attempts N`
+  (domyślnie 3); zły spec/regex/N < 1 to exit 2 przed efektem. Bez kryterium
+  jedna próba jak dawniej. Próba = normalna tura z pełnym journalem
+  (at-most-once per próba, kroki numerują dalej); nieudane próby nie kasują
+  plików. Każda próba zapisuje `hillclimb_attempt` (`attempt`/`score`) w
+  transkrypcie i strumieniu. `--max-steps` liczy kroki łącznie przez próby.
+- Dowód: 24 nowe testy w `host/tests/test_hillclimb.py` (jednostki `run` /
+  kryteria / parser + integracja pętli i CLI, bez sieci i modelu —
+  `attempt_fn` to stub); host **294 testy (skip 1 z binarką)**;
+  `make verify-full` zielone, zero nowych zależności i zero zmian w `app/`.
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 

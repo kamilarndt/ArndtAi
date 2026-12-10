@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+from . import hillclimb as hillclimb_mod
 from . import memory as memory_mod
 from . import provider as provider_mod
 from . import sessions as sessions_mod
@@ -1140,6 +1141,8 @@ def run_task(
     events=None,
     history: list[dict] | None = None,
     continue_session: bool = False,
+    criterion: hillclimb_mod.Criterion | None = None,
+    max_attempts: int = 3,
 ) -> Outcome:
     """Wykonuje zadanie. Wołający odpowiada za `client.shutdown()`.
 
@@ -1292,28 +1295,170 @@ def run_task(
             contract_version=client.contract_version,
         )
 
+    def _record_attempt(number: int) -> hillclimb_mod.EvalResult:
+        """Ocena po probie: transkrypt + strumien + linia postepu (T23)."""
+        evaluation = criterion.evaluate()
+        log.event(
+            "hillclimb_attempt",
+            attempt=number,
+            score=evaluation.score,
+            passed=evaluation.passed,
+            detail=evaluation.detail,
+            criterion=criterion.name,
+        )
+        _emit(
+            "hillclimb_attempt",
+            attempt=number,
+            score=evaluation.score,
+            passed=evaluation.passed,
+            detail=evaluation.detail,
+            criterion=criterion.name,
+        )
+        out(
+            "HILLCLIMB proba={}/{} score={} passed={} — {}".format(
+                number,
+                max_attempts,
+                evaluation.score,
+                "tak" if evaluation.passed else "nie",
+                evaluation.detail,
+            )
+        )
+        return evaluation
+
     if provider is not None:
-        outcome = _run_agent(
-            task,
-            workspace,
-            store=store,
-            client=client,
-            provider=provider,
-            card=card,
-            profile=profile,
-            memory_level=memory_level,
-            memory_budget=memory_budget,
-            persona_budget=persona_budget,
-            max_steps=max_steps,
-            session=session,
+        if criterion is None:
+            outcome = _run_agent(
+                task,
+                workspace,
+                store=store,
+                client=client,
+                provider=provider,
+                card=card,
+                profile=profile,
+                memory_level=memory_level,
+                memory_budget=memory_budget,
+                persona_budget=persona_budget,
+                max_steps=max_steps,
+                session=session,
+                task_id=task_id,
+                log=log,
+                tools=tools,
+                recovered=recovered,
+                out=out,
+                events=events,
+                history=history,
+                step_base=step_base,
+            )
+            return outcome
+        # Hill-climb z modelem (T23): kazda proba to pelna tura `_run_agent`
+        # z rosnaca numeracja krokow; historia jest odtwarzana po kazdej
+        # probie, wiec model widzi wlasne wczesniejsze proby. Kazda tura ma
+        # wlasny `task_end` (jak linie `--stdin-tasks`); werdykt petli dopina
+        # koncowy `task_end` i `STOP_CHECK`.
+        base = step_base
+        turn_history = history
+        combined: list[StepOutcome] = []
+        merged_usage: dict = {}
+        tries = 0
+        verdict = FAILED
+        verdict_reason = ""
+        for attempt_no in range(1, max_attempts + 1):
+            tries = attempt_no
+            remaining = max_steps - (base - step_base)
+            if remaining < 1:
+                verdict = FAILED_BUDGET
+                verdict_reason = (
+                    "hill-climb: budzet krokow {} wyczerpany przed proba {}".format(
+                        max_steps, attempt_no
+                    )
+                )
+                out("GATE BUDGET {}".format(verdict_reason))
+                break
+            turn = _run_agent(
+                task,
+                workspace,
+                store=store,
+                client=client,
+                provider=provider,
+                card=card,
+                profile=profile,
+                memory_level=memory_level,
+                memory_budget=memory_budget,
+                persona_budget=persona_budget,
+                max_steps=remaining,
+                session=session,
+                task_id=task_id,
+                log=log,
+                tools=tools,
+                recovered=recovered,
+                out=out,
+                events=events,
+                history=turn_history,
+                step_base=base,
+            )
+            combined.extend(turn.steps)
+            for key, value in turn.usage.items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    merged_usage[key] = merged_usage.get(key, 0) + value
+            base += len(turn.steps)
+            turn_history = sessions_mod.load_history(workspace, session)
+            evaluation = _record_attempt(attempt_no)
+            if evaluation.passed:
+                verdict = DONE
+                verdict_reason = (
+                    "hill-climb: kryterium {} spelnione w probie {}/{}".format(
+                        criterion.name, attempt_no, max_attempts
+                    )
+                )
+                break
+            if turn.status == FAILED_BUDGET:
+                verdict = FAILED_BUDGET
+                verdict_reason = (
+                    "hill-climb: budzet krokow {} wyczerpany w probie {};".format(
+                        max_steps, attempt_no
+                    )
+                    + " kryterium {} nie spelnione".format(criterion.name)
+                )
+                break
+            verdict = FAILED
+            verdict_reason = (
+                "hill-climb: kryterium {} nie spelnione po probie {}/{}".format(
+                    criterion.name, attempt_no, max_attempts
+                )
+            )
+        else:
+            verdict = FAILED
+            verdict_reason = (
+                "hill-climb: kryterium {} nie spelnione po {} probach".format(
+                    criterion.name, tries
+                )
+            )
+        final_status = verdict
+        try:
+            store.set_task_status(task_id, final_status.lower())
+        except store_mod.StoreError as exc:
+            out("STORE_ERROR task status: {}".format(exc))
+            _emit("store_error", stage="task_status", message=str(exc))
+        _emit("gate", stage="STOP_CHECK", detail=final_status)
+        log.event("task_end", status=final_status, reason=verdict_reason)
+        outcome = Outcome(
+            task=task,
+            status=final_status,
+            reason=verdict_reason,
+            session_id=session,
             task_id=task_id,
-            log=log,
-            tools=tools,
+            steps=combined,
             recovered=recovered,
-            out=out,
-            events=events,
-            history=history,
-            step_base=step_base,
+            contract_version=client.contract_version,
+            usage=merged_usage,
+        )
+        out(
+            "{} session={} kroki={}{}".format(
+                final_status,
+                session,
+                len(combined),
+                "" if final_status == DONE else " — " + verdict_reason,
+            )
         )
         return outcome
 
@@ -1326,21 +1471,80 @@ def run_task(
     reason = "wszystkie kroki zakonczone"
     runner = StepRunner(client, store, session, task_id, log, out, profile, tools, events=events)
 
-    for offset, action in enumerate(plan, start=1):
-        if offset > max_steps:
-            status = FAILED_BUDGET
-            reason = "budzet krokow {} wyczerpany".format(max_steps)
-            out("GATE BUDGET przekroczony: {} > {}".format(offset, max_steps))
-            break
+    def _run_plan_once(start: int) -> tuple[list[StepOutcome], str, str]:
+        """Jedna proba planu od kroku `start` (journal rosnie miedzy probami)."""
+        made: list[StepOutcome] = []
+        attempt_status = DONE
+        attempt_reason = "wszystkie kroki zakonczone"
+        for position, action in enumerate(plan, start=start):
+            if position - step_base > max_steps:
+                attempt_status = FAILED_BUDGET
+                attempt_reason = "budzet krokow {} wyczerpany".format(max_steps)
+                out("GATE BUDGET przekroczony: {} > {}".format(position - step_base, max_steps))
+                break
 
-        index = step_base + offset
-        _emit("thought", step=index, thought="plan: {}".format(action.tool))
-        attempt = runner.attempt(index, action.tool, action.args)
-        if attempt.outcome is not None:
-            steps.append(attempt.outcome)
-        if attempt.status is not None:
-            status, reason = attempt.status, attempt.reason
-            break
+            index = position
+            _emit("thought", step=index, thought="plan: {}".format(action.tool))
+            attempt = runner.attempt(index, action.tool, action.args)
+            if attempt.outcome is not None:
+                made.append(attempt.outcome)
+            if attempt.status is not None:
+                attempt_status, attempt_reason = attempt.status, attempt.reason
+                break
+        return made, attempt_status, attempt_reason
+
+    if criterion is not None:
+        # Hill-climb deterministyczny (T23): caly plan to jedna proba; kroki
+        # kolejnych prob numeruja dalej (at-most-once per proba), a nieudane
+        # proby zostawiaja pliki i journal bez kasowania.
+        if max_attempts < 1:
+            raise PlanError("max_attempts musi byc >= 1")
+        for attempt_no in range(1, max_attempts + 1):
+            made, attempt_status, attempt_reason = _run_plan_once(
+                step_base + len(steps) + 1
+            )
+            steps.extend(made)
+            evaluation = _record_attempt(attempt_no)
+            if evaluation.passed:
+                status = DONE
+                reason = (
+                    "hill-climb: kryterium {} spelnione w probie {}/{}".format(
+                        criterion.name, attempt_no, max_attempts
+                    )
+                )
+                break
+            if attempt_status != DONE:
+                # Twardy blad planu (bramka/stan) powtorzylby sie identycznie;
+                # dokumentujemy i konczymy bez zjadania pozostalych prob.
+                status = attempt_status
+                reason = (
+                    "hill-climb: proba {}/{} przerwana ({});".format(
+                        attempt_no, max_attempts, attempt_reason
+                    )
+                    + " kryterium {} nie spelnione".format(criterion.name)
+                )
+                break
+        else:
+            status = FAILED
+            reason = "hill-climb: kryterium {} nie spelnione po {} probach".format(
+                criterion.name, max_attempts
+            )
+    else:
+        for offset, action in enumerate(plan, start=1):
+            if offset > max_steps:
+                status = FAILED_BUDGET
+                reason = "budzet krokow {} wyczerpany".format(max_steps)
+                out("GATE BUDGET przekroczony: {} > {}".format(offset, max_steps))
+                break
+
+            index = step_base + offset
+            _emit("thought", step=index, thought="plan: {}".format(action.tool))
+            attempt = runner.attempt(index, action.tool, action.args)
+            if attempt.outcome is not None:
+                steps.append(attempt.outcome)
+            if attempt.status is not None:
+                status, reason = attempt.status, attempt.reason
+                break
 
     final_status = status
     try:

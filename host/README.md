@@ -48,7 +48,8 @@ Opcje: `--workspace/-w`, `--provider mock|openai` (domyślnie `mock`),
 używany przez testy i bench; tylko z `mock`), `--json`, `--quiet`,
 `--profile <nazwa>`, `--profile-file <ścieżka>`, `--persona <nazwa|ścieżka>`,
 `--persona-file <ścieżka>`, `--persona-budget <tokeny>`, `--show-context`,
-`--memory-budget <tokeny>`.
+`--memory-budget <tokeny>`, `--criterion <spec>` (można powtórzyć; T23),
+`--max-attempts <N>` (domyślnie 3; tylko z `--criterion`).
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
 FAILED_BUDGET, `2` błąd użycia, planu, profilu, persony, pamięci albo
@@ -458,6 +459,41 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   `tool_result_unknown` dla append z błędem transportu; błąd providera
   i 401 dają `error` + `summary` bez klucza na żadnym strumieniu
   (`test_events.py`, deadline na każdym odczycie).
+
+## Hill-climb do progu: `--criterion` / `--max-attempts` (T23, #28)
+
+Zamiast jednej próby agent iteruje do mierzalnego progu (pętla RSI z filmu
+`52JX83rGPLc` [00:12:09–00:12:25]: próba → ocena → poprawka). Kryterium jest
+**jawne w zadaniu**, nigdy zgadywane przez model:
+
+```sh
+python3 host/run.py -w /tmp/ws \
+  --criterion file_contains:a.txt:alfa --max-attempts 3 \
+  "write a.txt :: alfa"
+```
+
+| spec | znaczenie |
+|---|---|
+| `file_contains:<ścieżka>:<tekst>` | plik zawiera tekst (score 1/0) |
+| `file_matches:<ścieżka>:<regex>` | plik pasuje do regexu `search` (score 1/0) |
+| `all(<spec>;...)` | koniunkcja; score = średnia, pass = wszystkie |
+| `any(<spec>;...)` | alternatywa; score = max, pass = którekolwiek |
+
+Wiele flag `--criterion` łączy się koniunkcją (`all`). Zły spec, zły regex
+albo `--max-attempts < 1` to `FAILED criterion` (exit 2) **przed** efektem.
+`--tick` nie łączy się z żadną z tych flag. Bez `--criterion` zachowanie bez
+zmian (jedna próba); `--max-attempts` samo nie robi nic.
+
+Semantyka: próba = normalna tura z pełnym journalem (at-most-once per próba,
+kroki kolejnych prób numerują dalej); stop na pierwszym `passed` albo po
+wyczerpaniu `N` (wtedy `FAILED`, exit 4). `--max-steps` liczy kroki **łącznie**
+przez próby. Nieudane próby nie kasują plików — dokumentują stan. Każda próba
+zapisuje `hillclimb_attempt` (`attempt`, `score`, `passed`, `detail`,
+`criterion`) w transkrypcie i strumieniu `--json-events` (konsument ignoruje
+nieznane `kind` — v3 jest przyrostowe). Twardy błąd planu (bramka/stan)
+przerywa pętlę od razu, bez zjadania prób. Z modelem (`--provider openai`)
+próba to pełna tura `_run_agent` (historia odtwarzana po każdej próbie);
+każda tura ma własny `task_end`, a werdykt dopina końcowy.
 
 ## Proaktywność: `--tick` / `--tick --run` (T13a, #17)
 

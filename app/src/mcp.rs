@@ -1,4 +1,4 @@
-//! Perimeter MCP po stdio (JSON-RPC 2.0). Kontrakt: docs/contracts/mcp.md v0.4.
+//! Perimeter MCP po stdio (JSON-RPC 2.0). Kontrakt: docs/contracts/mcp.md v0.5.
 //!
 //! Serwer: `ardntai mcp --workspace FOLDER` — życie: initialize (handshake
 //! wersji kontraktu) -> tools/list -> tools/call -> shutdown.
@@ -1147,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn initialize_reports_contract_version_0_4() {
+    fn initialize_reports_contract_version_0_5() {
         let (result, error, _) = handle(
             "initialize",
             &json!({ "protocolVersion": PROTOCOL_VERSION }),
@@ -1157,8 +1157,8 @@ mod tests {
         assert!(error.is_none(), "initialize nie moze zwracac bledu");
         assert_eq!(
             result["contractVersion"],
-            json!("0.4"),
-            "kontrakt dokumentu to 0.4; kod musi mowic to samo"
+            json!("0.5"),
+            "kontrakt dokumentu to 0.5; kod musi mowic to samo"
         );
     }
 
@@ -1326,6 +1326,10 @@ mod tests {
         assert!(
             contract_compatible("0.3", "0.4"),
             "klient 0.4 akceptuje perimetr 0.3 (nowe narzedzie tylko po stronie klienta)"
+        );
+        assert!(
+            contract_compatible("0.4", "0.5"),
+            "klient 0.5 akceptuje perimetr 0.4 (ten sam major, minor serwera <= klienta)"
         );
         assert!(
             !contract_compatible("1.0", "0.2"),

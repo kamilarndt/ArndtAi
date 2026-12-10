@@ -243,7 +243,7 @@ przykładów z repo (`profiles/`); `--profile-file` bierze jawną ścieżkę.
 
 Przykłady w `profiles/`: `research` (`fs.read`, `fs.list`, `skill.load`), `writer`
 (`fs.read`, `fs.write`, `fs.append`), `ops` (`notify.send`, `fs.read`,
-`memory.ingest`). Profil nie zastępuje allowlisty: obie bramki muszą przejść.
+`shell.exec`, `memory.ingest`). Profil nie zastępuje allowlisty: obie bramki muszą przejść.
 Nazwa profilu to jeden segment (`^[A-Za-z0-9_.-]+$`, bez `/` i `..`), a ścieżka
 po `.resolve()` musi zostać w katalogu profili — traversal i ucieczka
 symlinkiem kończą się `FAILED profile` (exit 2).
@@ -454,7 +454,8 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
 - **klasy efektów**: `EFFECT_CLASS` hosta jest 1:1 z `app/src/tools.rs`, a test
   parsuje match z tego pliku (nie porównuje dicta z samym sobą);
   `memory.ingest` jest `idempotent` (powtórka bezpieczna), `notify.send`
-  `non_idempotent` (bez powtórki), `UNKNOWN` = exit 3.
+  `non_idempotent` (bez powtórki), `shell.exec` (T25) `irreversible`
+  (timeout kill, zero retry), `UNKNOWN` = exit 3.
 - **bezstanowy perimetr**: `--stateless` domyślnie, jeden `session_id`, jeden
   wiersz `steps` na krok, zero sesji `task='mcp'` i zero `state.db` po stronie
   perimetru.
@@ -1060,6 +1061,22 @@ odrzucone bez `proposed`, kodowane traversal odrzucone, odczyty z
 niebezpieczną ścieżką vetowane, limit liczony w bajtach UTF-8, secret
 redagowany także na ścieżce planowej, eskalacja nie zostawia nic do
 recovery, brak regresji normalnych zadań).
+
+## Sandboxowany shell: `shell.exec` (T25, #30)
+
+Perimetr wykonuje polecenia read-only Fazy 1 (`ls`, `git status/diff/log`)
+bez powłoki: `Command` bezpośrednio na `argv[0]`, `cwd` w workspace,
+wyczyszczony env (tylko `PATH`), stdout/stderr z cap 64 KB (`truncated`),
+timeout 10 s / max 60 s (kill + `TIMEOUT`). Kontrakt MCP 0.5. Klasa efektu
+`irreversible` (host: 1:1 z `app/src/tools.rs`, nigdy retry); judge vetuje
+metaznaki w `argv` (`;|&$` → `niebezpieczne` 0.95); profil `ops` dostaje
+`shell.exec`.
+
+Testy: `host/tests/test_shell.py` (8: metaznaki 0.95, czyste argv real,
+klasa/parytet, profil ops/writer, przepływ przez bramki, wstrzyknięcie
+nigdy nie dociera do perimetru) + 14 testów Rusta w `app/src/tools.rs`
+(allowlista, `..`/absolutne/`.agent`, brak shella, cap, deterministyczny
+kill `sleep 30`, brak binarki = `IO_ERROR`).
 
 ## Konfiguracja agenta: `config.describe` / `config.propose` (T17, #22)
 

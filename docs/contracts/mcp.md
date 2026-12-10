@@ -1,11 +1,20 @@
 # MCP Contract — M0
 
-**Wersja:** 0.4 (2026-11-30)  
+**Wersja:** 0.5 (2026-12-10)  
 **Transport:** stdio (JSON-RPC)  
 **Właściciel cyklu życia:** rdzeń (spawn, healthcheck, shutdown)
 
 ## Zmiany
 
+- **0.5 (2026-12-10):** dodano narzędzie `shell.exec` (Faza 1, T25, #30):
+  sandboxed wykonanie read-only (`ls`, `git status/diff/log`) BEZ powłoki
+  (`Command` bezpośrednio na argv[0], brak interpretacji `;|&$`), `cwd`
+  w workspace (te same bramki co `resolve_dir`), env wyczyszczone (tylko
+  `PATH`, zero sekretów), stdout/stderr z cap 64 KB każdy (`truncated`),
+  timeout domyślnie 10 s / max 60 s (kill + `TIMEOUT`, klasa
+  `irreversible` — nigdy retry). Klient 0.5 akceptuje perimetr 0.4 (ten sam
+  major, minor serwera ≤ klienta — jak T1); starszy serwer po prostu nie
+  wystawia nowego narzędzia.
 - **0.4 (2026-11-30):** dodano narzędzie `fs.list` (odczyt katalogu: wpisy
   `{name,type,size}`, sortowane po nazwie, limit 1000 wpisów z flagą
   `truncated`). Klasa efektu `read`; te same bramki sandboxa co `fs.read`
@@ -33,6 +42,7 @@
 | `notify.send` | Wysłanie powiadomienia | tak |
 | `skill.load` | Wczytanie treści skilla z listy w promptcie | nie |
 | `memory.ingest` | Kopia pliku workspace do second brainu (`.agent-memory/vault`) + wpis w `index.md` | tak |
+| `shell.exec` | Sandboxowane polecenia read-only bez powłoki (`ls`, `git status/diff/log`) | tak (irreversible — timeout kill, zero retry) |
 
 ## Wspólne zasady
 
@@ -178,6 +188,57 @@ bez ścieżek absolutnych, bez symlinków wychodzących na zewnątrz, limit 1 MB
 ```
 
 W M0 `notify.send` jest zapisywane przez rdzeń do outbox i wykonywane po commit transakcji.
+
+## shell.exec
+
+**Input:**
+```json
+{
+  "argv": ["git", "status", "--short"],
+  "cwd": ".",
+  "timeout_ms": 10000,
+  "max_bytes": 65536
+}
+```
+
+Wymagane tylko `argv` (tablica ≥ 1 napisu); `cwd` domyślnie `.`,
+`timeout_ms` domyślnie 10000 (dopuszczalne 1–60000), `max_bytes`
+domyślnie 65536 (dopuszczalne 1–1048576, cap każdego strumienia z osobna).
+
+**Allowlista Fazy 1 (dokładny kształt argv, porównanie token po tokenie):**
+`ls` z flagami tylko z `{-l,-a,-la,-al,-1,--all}` albo ścieżkami
+względnymi w workspace; `git` z podkomendą ściśle `status`/`diff`/`log`
+(`checkout` i reszta odrzucone) oraz flagami bez ucieczek z repozytorium
+(`-C`, `-c`/`--config`, `--git-dir`, `--work-tree`, `--output`,
+`--upload-pack`, `--receive-pack`, `--exec` odrzucone także jako
+`--flaga=wartość`). Każdy token z metaznakiem powłoki (`;`, `|`, `&`, `$`,
+backtick, `\n`, NUL) to `DENIED` przed spawnem — powłoki nie ma, więc
+`["ls", ";", "rm", "-rf"]` jest martwym argumentem, ale odrzucamy go
+jawnie. `..`, ścieżki absolutne i `.agent` (także w `cwd` i w argv) to
+`DENIED`. Nieznany program (spoza `ls`/`git`) to `DENIED`.
+
+**Sandbox (obowiązkowy):**
+- Bez powłoki: `Command` bezpośrednio na `argv[0]`, `current_dir` w workspace.
+- `env` wyczyszczone (tylko `PATH=/usr/bin:/bin`) — zero sekretów w dziecku.
+- `stdin` zamknięte; stdout/stderr ściągane równolegle (skończony bufor rur).
+- Pod Landlock + bwrap jak reszta perimetru — brak nowych praw, shell nie
+  omija istniejącego perimetru.
+- Po `timeout_ms` proces jest zabijany (`kill`), wynik to `TIMEOUT`.
+
+**Output:**
+```json
+{
+  "stdout": "string",
+  "stderr": "string",
+  "exit_code": "number",
+  "truncated": "boolean"
+}
+```
+
+**Kody:** `DENIED` (polityka/allowlista/sandbox), `SCHEMA_ERROR` (zły
+kształt argv, pusty argv, timeout/max_bytes poza zakresem), `IO_ERROR`
+(spawn nieudany — m.in. brak binarki; nigdy panika), `TIMEOUT` (kill po
+limicie). Klasa efektu `irreversible` (at-most-once, nigdy retry).
 
 ## Lifecycle
 

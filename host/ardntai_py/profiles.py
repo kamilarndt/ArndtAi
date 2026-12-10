@@ -41,6 +41,8 @@ KNOWN_TOOLS = (
     "notify.send",
     "skill.load",
     "memory.ingest",
+    # T25: sandboxowany shell read-only (klasa `irreversible` w perimetrze).
+    "shell.exec",
     # T17: lokalne narzędzia konfiguracji (read-mostly; propose tylko do kolejki).
     "config.describe",
     "config.propose",

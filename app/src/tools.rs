@@ -1,4 +1,4 @@
-//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.4.
+//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.5.
 //!
 //! Każde wywołanie działa wyłącznie w obrębie workspace'u. Wynik jest
 //! strukturalnym JSON-em, a błąd niesie jeden z kodów kontraktu:
@@ -9,12 +9,21 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CONTRACT_VERSION: &str = "0.4";
+pub const CONTRACT_VERSION: &str = "0.5";
 pub const MAX_WRITE_BYTES: usize = 1_048_576;
 pub const MAX_READ_BYTES: usize = 4_194_304;
 /// Twardy limit wpisów zwracanych przez `fs.list`. Większy katalog nie jest
 /// błędem — wynik niesie `truncated: true`.
 pub const MAX_LIST_ENTRIES: usize = 1000;
+
+/// T25 (#30): `shell.exec` — wykonanie bez powłoki, tylko allowlista.
+/// Domyślny i maksymalny budżet czasu (30 s z kontraktu byłoby wiecznością
+/// dla `ls`; 10 s wystarczy, 60 s to twardy sufit fazy 1).
+pub const SHELL_DEFAULT_TIMEOUT_MS: u64 = 10_000;
+pub const SHELL_MAX_TIMEOUT_MS: u64 = 60_000;
+/// Domyślny i maksymalny cap wyjścia (stdout/stderr każde z osobna).
+pub const SHELL_DEFAULT_MAX_BYTES: usize = 64 * 1024;
+pub const SHELL_MAX_MAX_BYTES: usize = 1_048_576;
 
 /// Komunikat dla modelu, gdy efekt mogl zajsc, a wyniku nie ma.
 /// Wspolny dla petli rdzenia i perimetru (`done`/`failed`/`unknown`).
@@ -22,7 +31,7 @@ pub const UNKNOWN_MESSAGE: &str = "unknown — nie powtarzaj (efekt mógł zajś
 
 /// Runda 16: `skill.load` jest read-only jak `fs.read` — czyta odkryte skille
 /// z workspace'u i nie dotyka dysku poza odczytem `SKILL.md`.
-pub const NAMES: [&str; 7] = [
+pub const NAMES: [&str; 8] = [
     "fs.read",
     "fs.list",
     "fs.write",
@@ -30,6 +39,7 @@ pub const NAMES: [&str; 7] = [
     "notify.send",
     "skill.load",
     "memory.ingest",
+    "shell.exec",
 ];
 
 /// Klasa efektu narzedzia (ADR-006, T3). Mowi, co wolno zrobic z krokiem,
@@ -89,12 +99,14 @@ impl EffectClass {
 /// | `fs.append` | `NonIdempotent` | powtorka dopisuje tekst drugi raz |
 /// | `memory.ingest` | `Idempotent` | notatka jest nadpisywana, wpis w indexie dedupowany |
 /// | `notify.send` | `NonIdempotent` | powtorka wysyla powiadomienie drugi raz |
+/// | `shell.exec` | `Irreversible` | jawna klasa: timeout kill + brak powtorki |
 /// | inne/nazwa spoza listy | `Irreversible` | bezpieczna domyslna: nie powtarzaj |
 pub fn effect_class(name: &str) -> EffectClass {
     match name {
         "fs.read" | "fs.list" | "skill.load" => EffectClass::Read,
         "fs.write" | "memory.ingest" => EffectClass::Idempotent,
         "fs.append" | "notify.send" => EffectClass::NonIdempotent,
+        "shell.exec" => EffectClass::Irreversible,
         _ => EffectClass::Irreversible,
     }
 }
@@ -143,6 +155,11 @@ pub fn describe() -> Vec<(&'static str, &'static str, &'static str)> {
             "skill.load",
             "{\"name\":\"raport-dzienny\"}",
             "zwraca tresc skilla z listy ({content, bytes}, limit 8 KB) albo NOT_FOUND",
+        ),
+        (
+            "shell.exec",
+            "{\"argv\":[\"git\",\"status\",\"--short\"]}",
+            "wykonuje allowliste read-only bez powloki (ls, git status/diff/log) i zwraca {stdout, stderr, exit_code, truncated}",
         ),
     ]
 }
@@ -228,6 +245,32 @@ pub fn input_schema(name: &str) -> Option<Value> {
                 }
             },
             "required": ["path"],
+            "additionalProperties": false
+        })),
+        // T25 (#30): grube typy sprawdza walidator schematu; arity (min 1),
+        // allowliste i limity sprawdza `check_shell_argv` fail-closed.
+        "shell.exec" => Some(json!({
+            "type": "object",
+            "properties": {
+                "argv": {
+                    "type": "array",
+                    "description": "pelne wywolanie bez powloki: [program, arg...] (min 1; tylko allowlista)"
+                },
+                "cwd": {
+                    "type": "string",
+                    "maxLength": crate::schema::MAX_TEXT_FIELD_BYTES,
+                    "description": "katalog startowy w workspace (domyslnie \".\"; bez .., absolutnych i .agent)"
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "description": "budzet czasu w ms (domyslnie 10000, max 60000; po nim kill + TIMEOUT)"
+                },
+                "max_bytes": {
+                    "type": "integer",
+                    "description": "cap stdout i stderr kazdego z osobna (domyslnie 65536, max 1048576; reszta ucinana + truncated)"
+                }
+            },
+            "required": ["argv"],
             "additionalProperties": false
         })),
         _ => None,
@@ -705,6 +748,251 @@ fn log_trigger(workspace: &Path, kind: &str, tool: &str, reason: &str) {
     }
 }
 
+/// T25 (#30): `shell.exec` — wykonanie polecen read-only BEZ powloki.
+///
+/// Faza 1 allowlista (dokladny ksztalt argv, porownywany token po tokenie,
+/// bo nie ma shella, ktory by cos interpretowal):
+/// - `ls [flaga...] [sciezka...]` — flagi tylko z `LS_FLAGS`, sciezki
+///   wzgledne w workspace (bez `..`, absolutnych i `.agent`);
+/// - `git (status|diff|log) [flaga|sciezka|rewizja...]` — podkomenda scisle
+///   z listy (m.in. `checkout` odrzucony); flagi bez ucieczek z repozytorium
+///   (`-C`, `--git-dir`, `--work-tree`, `-c`, `--output` i paczka
+///   transportowa odrzucone).
+///
+/// Kazdy token z metaznakiem powloki (`;`, `|`, `&`, `$`, backtick, `\n`,
+/// NUL) to DENIED przed spawnem: brak shella znaczy, ze `; rm -rf` jest
+/// tylko martwym argumentem, ale odrzucamy je jawnie, zeby nie udawac
+/// wykonania czegos, co wyglada jak wstrzykniecie.
+const LS_FLAGS: &[&str] = &["-l", "-a", "-la", "-al", "-1", "--all"];
+const GIT_SUBCOMMANDS: &[&str] = &["status", "diff", "log"];
+/// Flagi gita, ktore wyprowadzaja poza repozytorium albo pisza pliki —
+/// odrzucone takze w formie `--flaga=wartosc`.
+const GIT_DENIED_FLAGS: &[&str] = &[
+    "-C",
+    "-c",
+    "--config",
+    "--git-dir",
+    "--work-tree",
+    "--output",
+    "--upload-pack",
+    "--receive-pack",
+    "--exec",
+];
+
+fn shell_token_danger(token: &str) -> Option<&'static str> {
+    if token.is_empty() {
+        return Some("pusty token argv");
+    }
+    for ch in [';', '|', '&', '$', '`', '\n', '\0'] {
+        if token.contains(ch) {
+            return Some("znacznik powloki w argv (brak shella — wykonanie odmowione)");
+        }
+    }
+    None
+}
+
+/// Sciezka w argv: te same bramki co `resolve`, ale bez dotykania dysku
+/// (plik moze nie istniec; `git log -- main` nie wymaga statu).
+fn shell_path_token_ok(token: &str) -> bool {
+    let candidate = Path::new(token);
+    for part in candidate.components() {
+        match part {
+            Component::Normal(name) => {
+                if name == ".agent" {
+                    return false;
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+/// Sprawdza pelne argv PRZED spawnem. Zwraca zwalidowane tokeny albo blad
+/// (SCHEMA_ERROR za ksztalt, DENIED za polityke/allowliste).
+fn check_shell_argv(args: &Value, workspace: &Path) -> Result<Vec<String>, ToolResult> {
+    let raw = match args.get("argv").and_then(|v| v.as_array()) {
+        Some(a) => a,
+        None => return Err(ToolResult::error("SCHEMA_ERROR", "brak argumentu 'argv'")),
+    };
+    if raw.is_empty() {
+        return Err(ToolResult::error("SCHEMA_ERROR", "argv nie moze byc puste"));
+    }
+    let mut argv: Vec<String> = Vec::with_capacity(raw.len());
+    for (i, item) in raw.iter().enumerate() {
+        let token = match item.as_str() {
+            Some(t) => t,
+            None => {
+                return Err(ToolResult::error(
+                    "SCHEMA_ERROR",
+                    format!("argv[{}] musi byc napisem", i),
+                ))
+            }
+        };
+        if let Some(why) = shell_token_danger(token) {
+            log_trigger(workspace, "denied", "shell", "metachar");
+            return Err(ToolResult::error("DENIED", why));
+        }
+        argv.push(token.to_string());
+    }
+    match argv[0].as_str() {
+        "ls" => {
+            for token in &argv[1..] {
+                if token.starts_with('-') {
+                    if !LS_FLAGS.contains(&token.as_str()) {
+                        return Err(ToolResult::error(
+                            "DENIED",
+                            format!("flaga '{}' spoza allowlisty ls", token),
+                        ));
+                    }
+                } else if !shell_path_token_ok(token) {
+                    return Err(ToolResult::error(
+                        "DENIED",
+                        format!("sciezka '{}' poza workspace", token),
+                    ));
+                }
+            }
+        }
+        "git" => {
+            let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("");
+            if !GIT_SUBCOMMANDS.contains(&sub) {
+                return Err(ToolResult::error(
+                    "DENIED",
+                    format!("git '{}' spoza allowlisty (status/diff/log)", sub),
+                ));
+            }
+            for token in &argv[2..] {
+                if token.starts_with('-') {
+                    let base = token.split('=').next().unwrap_or(token);
+                    if GIT_DENIED_FLAGS.contains(&base) {
+                        return Err(ToolResult::error(
+                            "DENIED",
+                            format!("flaga '{}' wyprowadza poza repozytorium", token),
+                        ));
+                    }
+                } else if !shell_path_token_ok(token) {
+                    return Err(ToolResult::error(
+                        "DENIED",
+                        format!("sciezka '{}' poza workspace", token),
+                    ));
+                }
+            }
+        }
+        other => {
+            return Err(ToolResult::error(
+                "DENIED",
+                format!("program '{}' spoza allowlisty (ls, git)", other),
+            ))
+        }
+    }
+    Ok(argv)
+}
+
+/// Sciaga strumien do capa; nadwyzka laduje w zlewie, zeby gadatliwy proces
+/// nie stanal na pelnej rurze. Zwraca (dane, truncated).
+fn read_capped<R: std::io::Read>(reader: R, cap: usize) -> (Vec<u8>, bool) {
+    let mut reader = reader;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() + n > cap {
+                    let room = cap.saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..room]);
+                    let mut sink = std::io::sink();
+                    let _ = std::io::copy(&mut reader, &mut sink);
+                    return (buf, true);
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(_) => break,
+        }
+    }
+    (buf, false)
+}
+
+/// Wykonanie BEZ shella: `Command` bezposrednio na argv[0], `current_dir`
+/// w workspace, env wyczyszczone (tylko PATH, zero sekretow), stdin zamkniete.
+/// Stdout/stderr sciagane rownolegle w watkach (skonczony bufor rury),
+/// po deadline kill + TIMEOUT. Brak nowych praw: proces zyje pod tym samym
+/// Landlock/bwrap co reszta perimetru.
+fn run_shell(
+    argv: &[String],
+    dir: &Path,
+    timeout_ms: u64,
+    max_bytes: usize,
+) -> Result<(String, String, i32, bool), ToolResult> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            ToolResult::error(
+                "IO_ERROR",
+                format!("nie mozna uruchomic {}: {}", argv[0], e),
+            )
+        })?;
+    let out_handle = std::thread::spawn({
+        let out = child.stdout.take();
+        move || match out {
+            Some(r) => read_capped(r, max_bytes),
+            None => (Vec::new(), false),
+        }
+    });
+    let err_handle = std::thread::spawn({
+        let err = child.stderr.take();
+        move || match err {
+            Some(r) => read_capped(r, max_bytes),
+            None => (Vec::new(), false),
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(ToolResult::error(
+                        "TIMEOUT",
+                        format!("shell.exec przekroczyl {} ms (proces zabity)", timeout_ms),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(ToolResult::error(
+                    "IO_ERROR",
+                    format!("nie mozna doczekac {}: {}", argv[0], e),
+                ));
+            }
+        }
+    };
+    let (stdout, t_out) = out_handle.join().unwrap_or((Vec::new(), false));
+    let (stderr, t_err) = err_handle.join().unwrap_or((Vec::new(), false));
+    Ok((
+        String::from_utf8_lossy(&stdout).to_string(),
+        String::from_utf8_lossy(&stderr).to_string(),
+        code,
+        t_out || t_err,
+    ))
+}
+
 pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
     let schema = match input_schema(name) {
         Some(s) => s,
@@ -1089,6 +1377,66 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
                 Err(e) => {
                     ToolResult::error("IO_ERROR", format!("nie mozna otworzyc outbox: {}", e))
                 }
+            }
+        }
+        // T25 (#30): wykonanie bez powloki, tylko allowlista read-only.
+        // Kolejnosc bramek: schemat (walidator) -> ksztalt/allowlista
+        // (fail-closed, zero spawnu) -> cwd w workspace -> wykonanie z
+        // timeoutem i capem. Klasa Irreversible: timeout zabija, bez retry.
+        "shell.exec" => {
+            let argv = match check_shell_argv(args, workspace) {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
+            let cwd = args.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+            let dir = match resolve_dir(workspace, cwd) {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
+            let timeout_ms = match args.get("timeout_ms") {
+                None => SHELL_DEFAULT_TIMEOUT_MS,
+                Some(v) => match v.as_u64() {
+                    Some(t) if (1..=SHELL_MAX_TIMEOUT_MS).contains(&t) => t,
+                    _ => {
+                        return ToolResult::error(
+                            "SCHEMA_ERROR",
+                            format!(
+                                "timeout_ms musi byc 1..={} (jest {})",
+                                SHELL_MAX_TIMEOUT_MS, v
+                            ),
+                        )
+                    }
+                },
+            };
+            let max_bytes = match args.get("max_bytes") {
+                None => SHELL_DEFAULT_MAX_BYTES,
+                Some(v) => match v.as_u64() {
+                    Some(m) if m >= 1 && (m as usize) <= SHELL_MAX_MAX_BYTES => m as usize,
+                    _ => {
+                        return ToolResult::error(
+                            "SCHEMA_ERROR",
+                            format!(
+                                "max_bytes musi byc 1..={} (jest {})",
+                                SHELL_MAX_MAX_BYTES, v
+                            ),
+                        )
+                    }
+                },
+            };
+            match run_shell(&argv, &dir, timeout_ms, max_bytes) {
+                Ok((stdout, stderr, exit_code, truncated)) => {
+                    let bytes = stdout.len() + stderr.len();
+                    ToolResult::success(
+                        json!({
+                            "stdout": stdout,
+                            "stderr": stderr,
+                            "exit_code": exit_code,
+                            "truncated": truncated,
+                        }),
+                        bytes,
+                    )
+                }
+                Err(e) => e,
             }
         }
         other => ToolResult::error("DENIED", format!("nieznane narzedzie: {}", other)),
@@ -1676,7 +2024,17 @@ mod tests {
             assert_eq!(effect_class(tool), class, "klasa efektu dla {}", tool);
         }
         // Kazda nazwa z perimetru jest pokryta mapa (zaden nie wpada w domyslna).
+        // Wyjatek: `shell.exec` jest JAWNIE Irreversible (T25: timeout zabija
+        // proces, efektu nie wolno powtarzac) — wpisana klasa, nie domyslna.
         for name in NAMES {
+            if name == "shell.exec" {
+                assert_eq!(
+                    effect_class(name),
+                    EffectClass::Irreversible,
+                    "shell.exec ma byc jawnie irreversible"
+                );
+                continue;
+            }
             assert_ne!(
                 effect_class(name),
                 EffectClass::Irreversible,
@@ -1711,5 +2069,231 @@ mod tests {
         assert!(!is_mutating("fs.read"));
         assert!(is_mutating("fs.write"));
         assert!(is_mutating("zupelnie.nowe"));
+    }
+
+    // T25 (#30): `shell.exec` — sandboxed, read-only, bez shella.
+    // RED: narzedzie jeszcze nie istnieje, wiec sukcesy padaja na DENIED.
+    #[test]
+    fn shell_exec_ls_lists_the_workspace() {
+        let ws = temp_ws("shell-ls");
+        fs::write(ws.join("widoczny.txt"), "x").unwrap();
+        let r = call("shell.exec", &shell_ok_argv(&["ls"]), &ws);
+        assert!(r.ok, "ls w workspace musi przejsc: {:?}", r.output);
+        assert!(
+            r.output["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("widoczny.txt"),
+            "stdout ma niesc liste: {}",
+            r.output
+        );
+        assert_eq!(r.output["exit_code"], json!(0));
+        assert_eq!(r.output["truncated"], json!(false));
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_cwd_dotdot_is_denied() {
+        let ws = temp_ws("shell-cwd");
+        let r = call(
+            "shell.exec",
+            &json!({ "argv": ["ls"], "cwd": "../poza" }),
+            &ws,
+        );
+        assert_eq!(r.code.as_deref(), Some("DENIED"), ".. w cwd: {}", r.output);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_shell_metachars_are_denied_and_touch_nothing() {
+        let ws = temp_ws("shell-meta");
+        fs::write(ws.join("nietkniety.txt"), "caly").unwrap();
+        let r = call(
+            "shell.exec",
+            &json!({ "argv": ["ls", ";", "rm", "-rf", "nietkniety.txt"] }),
+            &ws,
+        );
+        assert_eq!(
+            r.code.as_deref(),
+            Some("DENIED"),
+            "metaznak powloki to odmowa przed spawnem: {}",
+            r.output
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join("nietkniety.txt")).unwrap(),
+            "caly",
+            "nic nie moglo sie wykonac"
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_git_checkout_is_denied() {
+        let ws = temp_ws("shell-checkout");
+        let r = call(
+            "shell.exec",
+            &json!({ "argv": ["git", "checkout", "--", "x"] }),
+            &ws,
+        );
+        assert_eq!(r.code.as_deref(), Some("DENIED"), "checkout: {}", r.output);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_ls_evil_flag_is_denied() {
+        let ws = temp_ws("shell-flag");
+        let r = call("shell.exec", &json!({ "argv": ["ls", "--evil-flag"] }), &ws);
+        assert_eq!(r.code.as_deref(), Some("DENIED"), "flaga: {}", r.output);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_empty_argv_is_schema_error() {
+        let ws = temp_ws("shell-empty");
+        let r = call("shell.exec", &json!({ "argv": [] }), &ws);
+        assert_eq!(
+            r.code.as_deref(),
+            Some("SCHEMA_ERROR"),
+            "puste argv: {}",
+            r.output
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_timeout_over_max_is_schema_error() {
+        let ws = temp_ws("shell-tmo");
+        let r = call(
+            "shell.exec",
+            &json!({ "argv": ["ls"], "timeout_ms": 999_999 }),
+            &ws,
+        );
+        assert_eq!(
+            r.code.as_deref(),
+            Some("SCHEMA_ERROR"),
+            "timeout ponad 60 s: {}",
+            r.output
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_is_irreversible_and_mutating() {
+        assert_eq!(effect_class("shell.exec"), EffectClass::Irreversible);
+        assert!(!effect_class("shell.exec").may_repeat());
+        assert!(!effect_class("shell.exec").retry_after_crash());
+        assert!(is_mutating("shell.exec"));
+    }
+
+    fn shell_ok_argv(argv: &[&str]) -> Value {
+        json!({ "argv": argv })
+    }
+
+    // Runner bezposrednio (z pominięciem allowlisty — allowlista ma wlasne
+    // testy wyzej): deterministyczny kill i cap, bez scigania sie z `ls`.
+    #[test]
+    fn shell_runner_kills_on_timeout() {
+        let ws = temp_ws("shell-kill");
+        let argv = vec!["sleep".to_string(), "30".to_string()];
+        let start = std::time::Instant::now();
+        let r = run_shell(&argv, &ws, 200, SHELL_DEFAULT_MAX_BYTES);
+        let took = start.elapsed();
+        match r {
+            Err(e) => assert_eq!(
+                e.code.as_deref(),
+                Some("TIMEOUT"),
+                "sleep 30 z limitem 200 ms: {}",
+                e.output
+            ),
+            Ok(_) => panic!("sleep 30 mial przekroczyc 200 ms"),
+        }
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "kill ma wrocic szybko, nie po 30 s (czekalismy {:?})",
+            took
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_runner_truncates_output_with_flag() {
+        let ws = temp_ws("shell-cap");
+        fs::write(ws.join("a.txt"), "x").unwrap();
+        let argv = vec!["ls".to_string()];
+        let (stdout, _, code, truncated) = match run_shell(&argv, &ws, 10_000, 4) {
+            Ok(v) => v,
+            Err(e) => panic!("ls z cap 4 B ma sie wykonac: {}", e.output),
+        };
+        assert_eq!(code, 0);
+        assert!(truncated, "6 B w cap 4 B musza dac truncated");
+        assert_eq!(stdout.len(), 4, "uciete dokladnie do capa");
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_runner_missing_binary_is_io_error_not_panic() {
+        let ws = temp_ws("shell-nobin");
+        let argv = vec!["nie-ma-takiej-binarki-xyz".to_string()];
+        match run_shell(&argv, &ws, 10_000, SHELL_DEFAULT_MAX_BYTES) {
+            Err(e) => assert_eq!(
+                e.code.as_deref(),
+                Some("IO_ERROR"),
+                "brak binarki to blad, nie panika: {}",
+                e.output
+            ),
+            Ok(_) => panic!("nieistniejaca binarka nie moze sie wykonac"),
+        }
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_agent_cwd_is_denied() {
+        let ws = temp_ws("shell-agent");
+        fs::create_dir_all(ws.join(".agent")).unwrap();
+        let r = call(
+            "shell.exec",
+            &json!({ "argv": ["ls"], "cwd": ".agent" }),
+            &ws,
+        );
+        assert_eq!(r.code.as_deref(), Some("DENIED"), ".agent: {}", r.output);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_git_status_passes_in_a_repo() {
+        let ws = temp_ws("shell-git");
+        // Hermetycznie: hook gita ustawia GIT_DIR i inne — dziecko nie moze
+        // ich dziedziczyc, bo `git init` trafiloby w repo rodzica.
+        let init_ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&ws)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(init_ok, "git init w katalogu tymczasowym");
+        let r = call(
+            "shell.exec",
+            &json!({ "argv": ["git", "status", "--short"] }),
+            &ws,
+        );
+        assert!(r.ok, "git status w repo: {:?}", r.output);
+        assert_eq!(r.output["exit_code"], json!(0));
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_git_c_flag_is_denied() {
+        let ws = temp_ws("shell-gitc");
+        let r = call(
+            "shell.exec",
+            &json!({ "argv": ["git", "log", "-c", "x=y"] }),
+            &ws,
+        );
+        assert_eq!(r.code.as_deref(), Some("DENIED"), "-c: {}", r.output);
+        let _ = fs::remove_dir_all(&ws);
     }
 }

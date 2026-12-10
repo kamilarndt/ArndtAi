@@ -1742,3 +1742,46 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_consolidate.py=f42bc5971f1c97aedda84eca2d4443a0ae67d9889763590968f175bb5772544f,
   README.md=8eed983be7d92868a033317f290f458c8d82046afd337660989f1074efa66a6f,
   STATUS.md=268013f3ab8b304cbbfad121bed6fc3f2d4100cd8fea9ab66cae94a896be0e5f.
+- [x] G67: sandboxowany shell read-only — `shell.exec` bez powloki (T25, #30)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: Rust 351 unit + 43 integration, 0 failed (+14 `shell.exec` w
+           `tools.rs`: ls w workspace, `git status` w repo, `..`/`.agent` w
+           cwd, metaznaki `; rm -rf` = DENIED bez dotkniecia pliku,
+           `checkout`/`--evil-flag`/`-c` = DENIED, pusty argv i timeout
+           ponad 60 s = SCHEMA_ERROR, klasa irreversible, runner kill
+           `sleep 30` przy 200 ms, cap 4 B = truncated, brak binarki =
+           `IO_ERROR` bez paniki); host 586 (skip 1 z zbudowana binarka
+           perimetru; +8 w `test_shell.py`: metaznaki `;|&$` 0.95, czyste
+           argv real, klasa/parytet, profil ops/writer, przeplyw przez
+           bramki, wstrzykniecie nigdy do perimetru); kontrakt MCP 0.5
+           (`initialize` + negocjacja 0.4<->0.5 jak T1); `make verify-full`
+           zielone, zero nowych zaleznosci (tylko std + istniejace).
+  CWD: .
+  EVIDENCE: 2026-12-10 — `app/src/tools.rs`: `shell.exec` w `NAMES`,
+           `effect_class` jawnie `Irreversible` (nigdy retry, `is_mutating`),
+           schemat `argv/cwd/timeout_ms/max_bytes`; `check_shell_argv`
+           fail-closed (ksztalt, metaznaki, allowlista `ls` + `git
+           status/diff/log`, flagi uciekajace z repo, `..`/absolutne/
+           `.agent`); `run_shell` bez shella (`Command` na argv[0],
+           `current_dir` w workspace, `env_clear` + tylko `PATH`, stdin
+           null, watki sciagajace stdout/stderr do capa, kill + `TIMEOUT`
+           po deadline; Landlock/bwrap jak reszta perimetru, brak nowych
+           praw). `app/src/mcp.rs`: `initialize` 0.5, test negocjacji
+           0.4<->0.5. `docs/contracts/mcp.md`: historia 0.5 + sekcja
+           `shell.exec` + kody. Host: `EFFECT_CLASS` 1:1 (parytet parsuje
+           `tools.rs`), profil `ops` dostaje shell, judge veta `argv` z
+           `;|&$` (0.95). `host/README.md` (sekcja T25 + klasy + ops),
+           `docs/STATUS.md` (sekcja T25), `profiles/ops.json`.
+  sha256: tools.rs=c35e3d205554a199e38d8d91cb3a211a301dde936706bf5808fc0c867c24bbf8,
+          mcp.rs=a45308ed5b7eb9f635a33873740bbe7df0134ffca9c33abc3143d2f13fe89a46,
+          main.rs=f146a82bdf65ecc8879d5f8b2a17c8e86d3cfbc2344949bbd054e714a91fc2f0,
+          loop.py=7a019142711eadf6eda294c7a2570784a9fc0c25d1b0ee0e2c7bf23c527b0046,
+          judge.py=1371e4b579629fc489dc21a1a9eaed628f1d4754ca749fa289164b1d6531a515,
+          profiles.py=a206b6d7758e2b788e899088e031b534e82311dae28b389ab24cde28c540d958,
+          ops.json=7c02bb73b15bf042d3ce2763a9b75d0df4a33735c9f54171602cbe281362f5d2,
+          test_shell.py=7e295a6b6a151381ec3dfb44c8f7e77edc1f8278109cf53e8d7be147eede7d1a,
+          test_gates.py=966a816f79db86e9595f8bde4ed37be7a5f96aa99587a01a1774ce81802de6e9,
+          test_mcp.py=0f4c1989470dbc69c28888b15911d50747f0578a4a506d2161631c46dcb13003,
+          mcp.md=a03b7c6d5b2dba2ac91bd313073ef1ca4ed026a20490fc8d610aad62710178c8,
+          README.md=68e6502fa2b8f10ffc050da25e248dda003c0083e8544e03a259507b05852eba,
+          STATUS.md=5d768cdf5c910e3635cc1db953911b6d14b5c541d0803cb5d3bcd20849a9829b.

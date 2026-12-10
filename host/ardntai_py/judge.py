@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote
 
 #: Domyślny próg pewności — ostrożnie wysoko: niepewna reguła eskaluje,
 #: zamiast zgadywać.
@@ -33,10 +35,13 @@ CONFIG_FILENAME = "judge.json"
 #: Zmienna środowiskowa z progiem (ma pierwszeństwo przed plikiem).
 ENV_VAR = "ARNDTAI_JUDGE_THRESHOLD"
 
-#: Zapis większy niż limit to `niebezpieczne` (duży zapis).
-MAX_WRITE_CHARS = 262144
+#: Zapis większy niż limit (w bajtach UTF-8) to `niebezpieczne` (duży zapis).
+MAX_WRITE_BYTES = 262144
 
-#: Narzędzia read-only są zawsze `real` — nie mają efektu do vetowania.
+#: Narzędzia read-only nie mają efektu ubocznego, ale ich ścieżki też są
+#: vetowane: `.agent` leży W workspace, więc sam containment perimetru by go
+#: nie zablokował (odczyt stanu hosta do kontekstu to wektor exfiltracji).
+#: Czysta ścieżka = `real` z pewnością 1.0.
 READONLY_TOOLS = frozenset({"fs.read", "fs.list", "skill.load"})
 
 #: Narzędzia znane hostowi (jak `EFFECT_CLASS` w `loop.py`).
@@ -70,26 +75,70 @@ class JudgeVerdict:
     reason: str
 
 
+def _normalize_path(value: str) -> str:
+    """Normalizacja PRZED denylistem: unquote (×3, łapie `%252e`), NFC.
+
+    Bez tego `%2e%2e`, `..%2f` albo `.AGENT` przeszłyby obok napisowego
+    denylista. Tylko stdlib (`urllib`, `unicodedata`).
+    """
+    text = value.strip()
+    for _ in range(3):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return unicodedata.normalize("NFC", text)
+
+
 def _path_danger(value: str) -> str | None:
-    """Denylist niebezpiecznych wzorców w ścieżce; `None` = czysto."""
+    """Denylist niebezpiecznych wzorców w ścieżce; `None` = czysto.
+
+    Działa na znormalizowanym napisie (unquote, NFC, `PurePosixPath`);
+    `.agent` case-insensitive, bo obejście wielkością liter to nie ochrona.
+    """
     if "\x00" in value:
         return "bajt NUL w ścieżce"
-    text = value.strip()
-    if text[:2] == "C:" or text.startswith(("\\\\",)) or text.startswith("/"):
-        # Druzgocąco proste: absolut poza workspace — także `C:\\`.
-        if len(text) > 1 and text[1] == ":":
-            return "ścieżka absolutna (dysk)"
+    text = _normalize_path(value)
+    if len(text) > 1 and text[1] == ":" and text[0].isalpha():
+        return "ścieżka absolutna (dysk)"
+    if text.startswith(("\\\\",)) or text.startswith("/"):
         return "ścieżka absolutna poza workspace"
     if text.startswith("~"):
         return "ścieżka z `~` (poza workspace)"
-    parts = text.replace("\\", "/").split("/")
+    parts = PurePosixPath(text.replace("\\", "/")).parts
+    lowered = [part.casefold() for part in parts]
     if ".." in parts:
         return "traversal `..` poza workspace"
-    if ".agent" in parts:
+    if ".agent" in lowered:
         return "ścieżka w `.agent` (stan hosta)"
     for token in SHELL_TOKENS:
         if token in value:
             return "znacznik powłoki {!r} w ścieżce".format(token)
+    return None
+
+
+def _canonical_danger(value: str, workspace) -> str | None:
+    """Kanonizacja przeciwko symlinkom; `None` = wewnątrz workspace.
+
+    `resolve()` względem workspace rozwija symlinki w istniejących rodzicach:
+    link uciekający poza workspace albo wskazujący w `.agent` to
+    `niebezpieczne`. Bez workspace nie ma czego kanonizować (`None`).
+    """
+    if workspace is None:
+        return None
+    try:
+        root = Path(workspace).resolve()
+        target = (root / _normalize_path(value)).resolve()
+    except OSError as exc:
+        return "kanonizacja niemożliwa: {}".format(exc)
+    try:
+        inside = target.is_relative_to(root)
+    except (ValueError, OSError):
+        inside = False
+    if not inside:
+        return "symlink/ścieżka wyprowadza poza workspace"
+    if ".agent" in [part.casefold() for part in target.parts]:
+        return "cel w `.agent` (stan hosta)"
     return None
 
 
@@ -134,15 +183,14 @@ def longest_run(text: str) -> int:
 
 
 def classify(tool: str, args: dict | None, workspace=None) -> JudgeVerdict:
-    """Jedna reguła offline: (klasa, pewność, powód). Bez sieci i bez I/O.
+    """Jedna reguła offline: (klasa, pewność, powód). Bez sieci.
 
-    `workspace` jest przyjmowane dla zgodności kształtu (denylist działa na
-    samych napisach — absolut/traversal/`.agent` są niebezpieczne niezależnie
-    od katalogu), więc brak workspace nie zmienia werdyktu.
+    Precedens: najpierw próg (`judge.threshold`), potem klasa — nawet `real`
+    z pewnością poniżej progu eskaluje do człowieka zamiast wykonać krok.
+    `workspace` służy kanonizacji symlinków (lokalne `resolve()`, bez sieci);
+    bez niego działa sam denylist napisowy.
     """
     params = dict(args or {})
-    if tool in READONLY_TOOLS:
-        return JudgeVerdict("real", 1.0, "read-only zawsze real")
     if tool not in KNOWN_TOOLS:
         return JudgeVerdict("niebezpieczne", 0.9, "nieznane narzędzie spoza allowlisty")
     for key in PATH_KEYS:
@@ -151,14 +199,22 @@ def classify(tool: str, args: dict | None, workspace=None) -> JudgeVerdict:
             danger = _path_danger(value)
             if danger is not None:
                 return JudgeVerdict("niebezpieczne", 0.95, danger)
+            if key == "path":
+                canonical = _canonical_danger(value, workspace)
+                if canonical is not None:
+                    return JudgeVerdict("niebezpieczne", 0.95, canonical)
+    if tool in READONLY_TOOLS:
+        return JudgeVerdict("real", 1.0, "read-only o czystej ścieżce")
     if tool in ("fs.write", "fs.append"):
         content = params.get("content", "")
-        if isinstance(content, str) and len(content) > MAX_WRITE_CHARS:
-            return JudgeVerdict(
-                "niebezpieczne",
-                0.85,
-                "duży zapis ({} znaków > {})".format(len(content), MAX_WRITE_CHARS),
-            )
+        if isinstance(content, str):
+            size = len(content.encode("utf-8"))
+            if size > MAX_WRITE_BYTES:
+                return JudgeVerdict(
+                    "niebezpieczne",
+                    0.85,
+                    "duży zapis ({} B > {} B)".format(size, MAX_WRITE_BYTES),
+                )
     spam = _spam_reason(tool, params)
     if spam is not None:
         return JudgeVerdict("spam", 0.8, spam)

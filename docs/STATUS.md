@@ -22,14 +22,18 @@ w #10 zostaje podłączenie listy sesji hosta.
   zero wywołania); `niebezpieczne` odmawia jak `DENIED` (`denied`,
   `reason=JUDGE`, exit 4). Pewność poniżej progu eskaluje do człowieka
   (`NEEDS_HUMAN`, exit 3, krok nie wykonany, wpis `tool_needs_human`).
-- Denylist: ścieżki absolutne, `..`, `~`, segment `.agent`, znaczniki
-  powłoki, zapisy > 256 KB; read-only zawsze `real` (1.00).
+- Denylist po normalizacji (`unquote` ×3, NFC, `PurePosixPath`, `.agent`
+  case-insensitive) + kanonizacja `resolve()` względem workspace: symlink
+  poza workspace albo w `.agent` to `niebezpieczne`. Odczyty vetowane jak
+  zapisy (`.agent` leży w workspace, containment by go przepuścił); limit
+  w bajtach UTF-8; precedens: najpierw próg, potem klasa; `secret`
+  redagowany także na ścieżce planowej.
 - Próg `judge.threshold` (domyślnie ostrożnie 0.80): `--judge-threshold` >
   `ARNDTAI_JUDGE_THRESHOLD` > `<ws>/judge.json` > domyślny; zła wartość to
   błąd fail-closed (exit 2). Ślad: gate `JUDGE` w strumieniu i transkrypcie
   (klasa, pewność, próg), spójnie z events v3.
-- Dowód: 16 nowych testów hosta (`host/tests/test_judge.py`), bramka G64;
-  host **286 testów**; `make verify-full` zielone, zero nowych zależności
+- Dowód: 24 testy hosta (`host/tests/test_judge.py`), bramka G64;
+  host **294 testy**; `make verify-full` zielone, zero nowych zależności
   i zero zmian w `app/src/*`.
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)

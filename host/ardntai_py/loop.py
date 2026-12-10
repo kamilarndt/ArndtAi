@@ -1404,7 +1404,7 @@ def run_task(
     steps: list[StepOutcome] = []
     status = DONE
     reason = "wszystkie kroki zakonczone"
-    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, events=events, judge_threshold=threshold, workspace=workspace)
+    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=getattr(events, "secret", None), events=events, judge_threshold=threshold, workspace=workspace)
 
     for offset, action in enumerate(plan, start=1):
         if offset > max_steps:

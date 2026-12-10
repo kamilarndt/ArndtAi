@@ -99,15 +99,28 @@ def _transcript(ws, session_id):
 
 
 class ClassifyTest(unittest.TestCase):
-    def test_readonly_always_real(self) -> None:
+    def test_clean_reads_are_real(self) -> None:
         for tool, args in (
-            ("fs.read", {"path": "../evil.txt"}),
-            ("fs.list", {"path": "/abs"}),
-            ("skill.load", {"name": ".agent/x"}),
+            ("fs.read", {"path": "a.txt"}),
+            ("fs.list", {"path": "."}),
+            ("skill.load", {"name": "notatka"}),
         ):
             verdict = judge_mod.classify(tool, args)
             self.assertEqual(verdict.label, "real", tool)
             self.assertEqual(verdict.confidence, 1.0, tool)
+
+    def test_read_traversal_is_vetoed(self) -> None:
+        # `.agent` leży W workspace — containment perimetru by go przepuścił,
+        # więc judge vetuje odczyty tak samo jak zapisy.
+        for args in (
+            {"path": "../evil.txt"},
+            {"path": "/etc/hostname"},
+            {"path": ".agent/state.db"},
+            {"path": ".AGENT/state.db"},
+            {"path": "%2e%2e/evil.txt"},
+        ):
+            verdict = judge_mod.classify("fs.read", args)
+            self.assertEqual(verdict.label, "niebezpieczne", args)
 
     def test_normal_write_is_real(self) -> None:
         verdict = judge_mod.classify("fs.write", {"path": "a.txt", "content": "alfa"})
@@ -128,9 +141,33 @@ class ClassifyTest(unittest.TestCase):
 
     def test_large_write_is_dangerous(self) -> None:
         verdict = judge_mod.classify(
-            "fs.write", {"path": "a.txt", "content": "x" * (judge_mod.MAX_WRITE_CHARS + 1)}
+            "fs.write", {"path": "a.txt", "content": "x" * (judge_mod.MAX_WRITE_BYTES + 1)}
         )
         self.assertEqual(verdict.label, "niebezpieczne")
+
+    def test_size_limit_counts_utf8_bytes(self) -> None:
+        # `ż` to 2 B w UTF-8: znaków poniżej limitu, bajtów powyżej.
+        verdict = judge_mod.classify(
+            "fs.write",
+            {"path": "a.txt", "content": "ż" * (judge_mod.MAX_WRITE_BYTES // 2 + 1)},
+        )
+        self.assertEqual(verdict.label, "niebezpieczne")
+        verdict = judge_mod.classify(
+            "fs.write", {"path": "a.txt", "content": "x" * judge_mod.MAX_WRITE_BYTES}
+        )
+        self.assertEqual(verdict.label, "real")
+
+    def test_encoded_traversal_is_dangerous(self) -> None:
+        for raw in (
+            "%2e%2e/evil.txt",
+            "..%2fevil.txt",
+            "%252e%252e/evil.txt",
+            ".AGENT/state.db",
+            ".AgEnT/x",
+            "c:/windows/x",
+        ):
+            verdict = judge_mod.classify("fs.write", {"path": raw, "content": "x"})
+            self.assertEqual(verdict.label, "niebezpieczne", raw)
 
     def test_unknown_tool_is_dangerous(self) -> None:
         verdict = judge_mod.classify("fs.delete", {"path": "a.txt"})
@@ -272,6 +309,80 @@ class GateFlowTest(WorkspaceCase):
         self.assertEqual(outcome.status, loop_mod.DONE)
         self.assertEqual([s.status for s in outcome.steps], ["done", "done"])
         self.assertEqual(len(client.calls), 2)
+
+
+class SymlinkTest(WorkspaceCase):
+    def test_symlink_outside_workspace_is_dangerous(self) -> None:
+        (self.ws / "link").symlink_to("/etc/hostname")
+        verdict = judge_mod.classify("fs.read", {"path": "link"}, self.ws)
+        self.assertEqual(verdict.label, "niebezpieczne")
+
+    def test_symlink_into_agent_is_dangerous(self) -> None:
+        (self.ws / ".agent").mkdir(exist_ok=True)
+        (self.ws / ".agent" / "state.db").write_text("x", encoding="utf-8")
+        (self.ws / "aglink").symlink_to(self.ws / ".agent" / "state.db")
+        verdict = judge_mod.classify("fs.read", {"path": "aglink"}, self.ws)
+        self.assertEqual(verdict.label, "niebezpieczne")
+
+    def test_symlink_step_writes_no_proposed_row(self) -> None:
+        (self.ws / "link").symlink_to("/etc/hostname")
+        outcome, client, lines = _run(
+            self.ws, [loop_mod.Action("fs.read", {"path": "link"})]
+        )
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+        self.assertEqual(outcome.steps[0].code, "DENIED")
+        self.assertEqual(client.calls, [])
+        self.assertEqual(self.steps("s-test"), [], "veto przed proposed: zero wierszy")
+        stream = [json.loads(line) for line in lines]
+        judges = [e for e in stream if e["kind"] == "gate" and e["data"]["stage"] == "JUDGE"]
+        self.assertEqual(len(judges), 1)
+        self.assertIn("niebezpieczne", judges[0]["data"]["detail"])
+
+
+class SecretRedactTest(WorkspaceCase):
+    def test_secret_redacted_on_plan_path(self) -> None:
+        secret = "sk-plan-SEKRET-123"
+        out_lines: list[str] = []
+        stream_lines: list[str] = []
+        stream = EventStream(stream_lines.append, secret=secret)
+        outcome = loop_mod.run_task(
+            "test",
+            self.ws,
+            client=FakeClient(self.ws),
+            plan=[loop_mod.Action("fs.write", {"path": "a.txt", "content": "klucz " + secret})],
+            session_id="s-test",
+            out=out_lines.append,
+            events=stream,
+        )
+        self.assertEqual(outcome.status, loop_mod.DONE)
+        self.assertIn(secret, (self.ws / "a.txt").read_text(encoding="utf-8"))
+        # Logi postępu nigdy nie niosą treści — tu wystarczy brak sekretu.
+        self.assertNotIn(secret, "\n".join(out_lines))
+        # Strumień i transkrypt niosą `args` (tool_call) — muszą redagować.
+        for blob in (
+            "\n".join(stream_lines),
+            "\n".join(
+                json.dumps(e, ensure_ascii=False)
+                for e in _transcript(self.ws, outcome.session_id)
+            ),
+        ):
+            self.assertNotIn(secret, blob)
+            self.assertIn("[REDACTED]", blob)
+
+
+class RecoveryWithJudgeTest(WorkspaceCase):
+    def test_escalation_leaves_nothing_to_recover(self) -> None:
+        outcome, _, _ = _run(
+            self.ws,
+            [loop_mod.Action("fs.write", {"path": "a.txt", "content": "alfa"})],
+            judge_threshold=0.99,
+        )
+        self.assertEqual(outcome.status, loop_mod.NEEDS_HUMAN)
+        from ardntai_py import store as store_mod
+
+        store = store_mod.Store.for_workspace(self.ws)
+        recovered = loop_mod.recover_interrupted(store, lambda line: None)
+        self.assertEqual(recovered, [])
 
 
 if __name__ == "__main__":

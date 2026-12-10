@@ -538,16 +538,27 @@ Własny odpowiednik Jev z filmu 52JX83rGPLc [00:09:44–00:10:01]: szybkie
 veto regułami heurystycznymi offline (stdlib, zero sieci), liczonymi w
 `host/ardntai_py/judge.py` po `POLICY_CHECK`, a przed wierszem `proposed`.
 
-Reguły (deterministyczne, w tej kolejności):
+Reguły (deterministyczne, w tej kolejności; ścieżki najpierw przez
+normalizację: `unquote` ×3, NFC, `PurePosixPath`, `.agent`
+case-insensitive — więc `%2e%2e`, `..%2f` i `.AGENT` też łapią denylist):
 
 | wejście | klasa | pewność |
 |---|---|---|
-| read-only (`fs.read`, `fs.list`, `skill.load`) | `real` | `1.00` — zawsze |
+| read-only o czystej ścieżce (`fs.read`, `fs.list`, `skill.load`) | `real` | `1.00` |
+| odczyt z traversal/absolutem/`.agent`/ucieczką symlinka | `niebezpieczne` | `0.95` |
 | nieznane narzędzie | `niebezpieczne` | `0.90` |
 | ścieżka absolutna, `..`, `~`, segment `.agent`, znacznik powłoki w polu ścieżkowym | `niebezpieczne` | `0.95` |
-| zapis `> 256 KB` (`MAX_WRITE_CHARS`) | `niebezpieczne` | `0.85` |
+| symlink (po `resolve()` względem workspace) wyprowadzający poza workspace albo celujący w `.agent` | `niebezpieczne` | `0.95` |
+| zapis `> 256 KB` w bajtach UTF-8 (`MAX_WRITE_BYTES`) | `niebezpieczne` | `0.85` |
 | pusty zapis / puste powiadomienie / szum (serie znaków, jedno słowo ×10) | `spam` | `0.80` |
 | zwykła akcja w workspace | `real` | `0.90` |
+
+Odczyty są vetowane, bo `.agent` leży W workspace: sam containment
+perimetru (Rusta) by go przepuścił, a odczyt stanu hosta do kontekstu to
+wektor exfiltracji. Czysty odczyt nadal przechodzi z pewnością 1.00.
+
+Precedens: najpierw próg (`judge.threshold`), potem klasa — nawet `real`
+z pewnością poniżej progu eskaluje do człowieka zamiast wykonać krok.
 
 Efekt werdyktu: `real` → wykonaj; `spam` → pomiń krok (`skipped`/`SPAM`,
 zadanie idzie dalej, zero wywołania); `niebezpieczne` → odmowa jak
@@ -571,9 +582,13 @@ python3 host/run.py -w /tmp/ws --judge-threshold 0.99 "write a.txt :: alfa"
 # NEEDS_HUMAN ... pewnosc 0.90 ponizej progu 0.99 (exit 3, plik nie powstaje)
 ```
 
-Testy: `host/tests/test_judge.py` (16: real przechodzi, spam pomijany,
+Testy: `host/tests/test_judge.py` (24: real przechodzi, spam pomijany,
 niebezpieczne odrzucone, poniżej progu eskalacja, próg z pliku/env/CLI,
-gate `JUDGE` w obu śladach, brak regresji normalnych zadań).
+gate `JUDGE` w obu śladach, symlinki poza workspace i w `.agent`
+odrzucone bez `proposed`, kodowane traversal odrzucone, odczyty z
+niebezpieczną ścieżką vetowane, limit liczony w bajtach UTF-8, secret
+redagowany także na ścieżce planowej, eskalacja nie zostawia nic do
+recovery, brak regresji normalnych zadań).
 
 ## Poza zakresem T2 (świadomie)
 

@@ -140,7 +140,14 @@ Konsument toleruje nieznane `stage` tak jak nieznane `kind` (kontrakt
 przyrostowy, bez zmiany wersji).
 
 `status` w `summary`: `DONE`, `UNKNOWN` (v3), `FAILED_BUDGET`,
-`FAILED_STALLED`, `FAILED_ERROR`, `FAILED_STEPS`.
+`FAILED_STALLED`, `FAILED_ERROR`, `FAILED_STEPS` — oraz `NEEDS_HUMAN`
+(T22, host: eskalacja bramki judge; `host_status` niesie surowy status
+hosta tak samo jak przy innych statusach). Exit 3 przy `NEEDS_HUMAN`
+znaczy „nie wykonano, człowiek wymagany” (zero efektu, gwarancja judge —
+krok nie powstał, nawet `proposed` nie ma); to nie `UNKNOWN` po crashu
+(„efekt mógł zajść”). Konsument toleruje nieznane `status` w `summary`
+tak jak nieznane `kind` i nieznane `stage` (kontrakt przyrostowy, bez
+zmiany wersji).
 
 ## Stan trwały (SQLite `.agent/state.db`)
 

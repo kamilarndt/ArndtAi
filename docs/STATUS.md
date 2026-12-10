@@ -123,6 +123,43 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
   twardy błąd planu sprawdzany przed oceną (pass nie maskuje błędu);
   `hillclimb_attempt` tylko strumieniem (transkrypt przez bindowanie).
 
+## 2026-12-10 — T21: ask → apply → verify → save po approve (#26)
+
+- **Minimalna kolejka review** (`host/ardntai_py/review.py`): kroki
+  proponowane przez tick (`"review": true`) lądują w
+  `.agent/review.jsonl` ze statusem `pending`. CLI: `--review-list`,
+  `--review-propose JSON`, `--review-accept <id>`, `--review-reject <id>`
+  (`--review-reason` dla obu); TUI w trybie `--host`: `/review`,
+  `/accept <id> [powód]`, `/reject <id> [powód]` (`app/src/commands.rs`,
+  `host_client::review_run`, 14 komend w rejestrze).
+- **Pipeline po accept**: jeden krok `StepRunner.attempt` z zamrożonym
+  `{tool, args}` (te same bramki co normalna tura — profil, allowlista,
+  schemat, `proposed` przed efektem), potem `verify` (ponowny `fs.read`
+  surowym `client.call`, bez wiersza `steps`; zgodność z `expect.contains` /
+  `expect.equals`, bez `expect` sam wynik `ok`), potem `save` (wpisy
+  `review_decision`/`review_result` w transkrypcie + status `done`,
+  `failed_verify` albo `failed` w kolejce).
+- **Bezpieczeństwo**: accept nie woła modelu i nie dopisuje kroków;
+  `failed_verify` nie ponawia się automatycznie; reject to brak efektu.
+- **Walidacja dwupoziomowa**: `propose` odrzuca narzędzie spoza allowlisty
+  (`loop.EFFECT_CLASS`, parytet 1:1 z `tools::NAMES`) i `path` z traversalem
+  (`..`, bezwzględny, `.agent` — parytet z `tools::resolve`): exit 2, zero
+  wpisu. Pełny schemat `inputSchema` sprawdza dopiero `accept`.
+- **Odporność**: zepsute wiersze kolejki lądują w `.agent/review.bad`
+  (quarantine, bez duplikatów), reszta działa.
+- Dowód: 19 testów w `test_review.py` bez sieci i modelu (pending→accept→done
+  z plikiem, reject bez efektu, verify-fail, brak dopisanych kroków, pusta
+  kolejka, złe id, podwójna decyzja bez zmian stanu, allowlista i traversal
+  w `propose` + exit 2 w CLI, quarantine 1 złej linii wśród 2 dobrych, tick
+  kolejkuje zamiast spawnować bez duplikatów, dry-run nic nie pisze, e2e
+  `--review-accept` na realnej binarce ze skipem) + 3 nowe testy Rust
+  (rejestr 14 komend, 2 `review_run`, 1 TUI spoza hosta); host **289 testów
+  (skip 1)**, Rust **323 unit + 43 integration**; `make verify-full` zielone,
+  zero nowych zależności.
+  Bramka G63; overlap z #21/T16: ten ticket przejmuje minimalną kolejkę
+  (pending/accept/reject + komendy) — pełna kolejka z #21 ma się oprzeć
+  na tym pliku i CLI, nie dublować ich.
+
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 
 - `provider.Decision` niesie `tool_calls: list[ToolCall]` (`name`, `args`,
@@ -344,13 +381,13 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **328 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **331 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 7: `fs.read`, `fs.list`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
 | TUI — ekrany | powitanie, rozmowa, lista sesji, modal sesji, `/model`, `/settings`, `/skills`, wyszukiwanie |
 | TUI — dane | okno kontekstu z `limit.context` modelu; ceny z `cost.text.*`; licznik `skille N` |
-| TUI — komendy | `/help`, `/model`, `/settings`, `/skills`, `/skill`, `/copy`, `/export`, `/clear`, `/quit`, `/resume` |
+| TUI — komendy | `/help`, `/model`, `/settings`, `/skills`, `/skill`, `/copy`, `/export`, `/clear`, `/quit`, `/resume`, `/checkin`, `/review`, `/accept`, `/reject` |
 | ustawienia | `.agent/config`: motyw, tryb zgód (`always-approve`/`ask`), pamięć, znaczniki, mysz, limit odpowiedzi; env > plik > domyślna |
 | skille | `skills/<nazwa>/SKILL.md`, trzy katalogi, lista w prompcie (max 20), treść przez `/skill` lub `skill.load` (8 KB) |
 | markdown | nagłówki, listy, kod z podświetlaniem (rust/json/bash/toml), tabela, cytat; surowe w wynikach narzędzi |
@@ -374,7 +411,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G62, G64–G66. Host: 364 testów.
+   G39, G41–G56, G62–G66. Host: 383 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

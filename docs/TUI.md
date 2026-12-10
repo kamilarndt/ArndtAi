@@ -176,6 +176,20 @@ a bramki zostają wyłącznie po stronie hosta (TUI ich nie duplikuje).
 - `n` (nowa sesja) zamyka proces przywiązany do starej sesji, więc pierwsze
   zadanie zaczyna nowy `id`.
 
+### Kolejka review: `/review`, `/accept`, `/reject` (T21, #26)
+
+W trybie `--host` TUI pokazuje kolejkę propozycji hosta i zbiera decyzje —
+sama nie wykonuje niczego, efekt dzieje się w hoście:
+
+- `/review` — lista wpisów `.agent/review.jsonl` (id, status, narzędzie, args),
+- `/accept <id> [powód]` — host wykonuje zamrożone `{tool, args}`
+  (apply → verify → save); wynik wraca do scrollbacku,
+- `/reject <id> [powód]` — odrzucenie bez efektu, z wpisem w transkrypcie.
+
+Poza trybem `--host` komendy tłumaczą, że kolejka wymaga hosta. Szczegóły
+semantyki (statusy `pending`/`done`/`failed_verify`, brak ponowień,
+tick z `"review": true` zamiast workera): `host/README.md`.
+
 ### Sekcja „praca przede mną" i `/checkin` (T24)
 
 Miara z filmu 52JX83rGPLc [00:21:00–00:21:15]: użyteczna praca wykonana bez

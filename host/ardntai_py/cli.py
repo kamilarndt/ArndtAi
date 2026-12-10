@@ -38,6 +38,7 @@ from . import proactive as proactive_mod
 from . import profiles as profiles_mod
 from . import triggers as triggers_mod
 from . import provider as provider_mod
+from . import review as review_mod
 from . import sessions as sessions_mod
 from .mcp import McpClient, McpError
 from .store import StoreError
@@ -214,6 +215,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="z --events i --watch: regex wybierajacy linie-zdarzenia",
     )
     parser.add_argument(
+        "--review-list",
+        action="store_true",
+        help="wypisz kolejke review (.agent/review.jsonl); nic nie wykonuje",
+    )
+    parser.add_argument(
+        "--review-propose",
+        default=None,
+        metavar="JSON",
+        help="dopisz propozycje do kolejki review:"
+        " {\"tool\": ..., \"args\": {...}, \"expect\": {...}?,"
+        " \"session\"?: ..., \"source\"?: ...}",
+    )
+    parser.add_argument(
+        "--review-accept",
+        default=None,
+        metavar="ID",
+        help="zaakceptuj propozycje i wykonaj: apply -> verify -> save",
+    )
+    parser.add_argument(
+        "--review-reject",
+        default=None,
+        metavar="ID",
+        help="odrzuc propozycje (brak efektu, wpis w transkrypcie)",
+    )
+    parser.add_argument(
+        "--review-reason",
+        default="",
+        help=" powod decyzji (accept/reject), zapisany w kolejce i transkrypcie",
+    )
+    parser.add_argument(
         "--run",
         action="store_true",
         help="z --tick: uruchom akcje trafionych regul jako sesje worker-*",
@@ -365,6 +396,110 @@ def _run_events(workspace, scan, decisions, watch_path, args, now, state) -> int
     finally:
         client.shutdown()
     return exit_code
+def _run_review(args, workspace: Path) -> int:
+    """Tryb kolejki review (T21): lista / propozycja / accept / reject."""
+    from .store import Store
+
+    def show(entry: dict) -> None:
+        if args.json:
+            print(json.dumps(entry, ensure_ascii=False))
+        else:
+            for line in review_mod.render_lines([entry]):
+                print(line)
+
+    if args.review_list:
+        try:
+            entries = review_mod.load_entries(workspace)
+        except review_mod.ReviewError as exc:
+            print("FAILED review: {}".format(exc), file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(entries, ensure_ascii=False))
+        else:
+            for line in review_mod.render_lines(entries):
+                print(line)
+            if not entries:
+                print("kolejka review pusta")
+        return 0
+
+    if args.review_propose is not None:
+        try:
+            data = json.loads(args.review_propose)
+        except json.JSONDecodeError as exc:
+            print("FAILED review: zly JSON: {}".format(exc), file=sys.stderr)
+            return 2
+        if not isinstance(data, dict):
+            print("FAILED review: propozycja musi byc obiektem", file=sys.stderr)
+            return 2
+        import secrets as _secrets
+
+        session = data.get("session") or ("s-" + _secrets.token_hex(8))
+        try:
+            entry = review_mod.propose(
+                workspace,
+                str(session),
+                str(data.get("task") or session),
+                data.get("tool"),
+                data.get("args"),
+                expect=data.get("expect"),
+                source=str(data.get("source") or "manual"),
+            )
+        except review_mod.ReviewError as exc:
+            print("FAILED review: {}".format(exc), file=sys.stderr)
+            return 2
+        show(entry)
+        return 0
+
+    if args.review_reject:
+        try:
+            entries = review_mod.load_entries(workspace)
+            entry = review_mod.find(entries, args.review_reject)
+            if entry is None:
+                raise review_mod.ReviewError(
+                    "kolejka review: nieznane id {!r}".format(args.review_reject)
+                )
+            log = loop_mod.SessionLog(workspace, str(entry.get("session_id") or "s-review"))
+            entry = review_mod.reject_with_note(
+                workspace, args.review_reject, args.review_reason, log
+            )
+        except review_mod.ReviewError as exc:
+            print("FAILED review: {}".format(exc), file=sys.stderr)
+            return 2
+        show(entry)
+        return 0
+
+    # --review-accept: jedyny tryb z efektem — potrzebny perimetr.
+    try:
+        client = McpClient.spawn(workspace, Path(args.bin) if args.bin else None)
+    except McpError as exc:
+        print("FAILED {}: {}".format(exc.code, exc.message), file=sys.stderr)
+        return 4
+    try:
+        store = Store.for_workspace(workspace)
+        result = review_mod.accept_and_run(
+            workspace,
+            args.review_accept,
+            client=client,
+            store=store,
+            out=lambda line: None if args.json else print(line, flush=True),
+            reason=args.review_reason,
+        )
+    except review_mod.ReviewError as exc:
+        print("FAILED review: {}".format(exc), file=sys.stderr)
+        return 2
+    finally:
+        client.shutdown()
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(
+            "REVIEW {} status={} {}".format(
+                result["id"], result["status"], result["reason"]
+            )
+        )
+    if result["status"] == review_mod.DONE:
+        return 0
+    return 4
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -451,7 +586,39 @@ def main(argv: list[str] | None = None) -> int:
     task = " ".join(args.task).strip()
 
     if args.run and not args.tick and not args.events:
-        parser.error("--run dziala tylko razem z --tick albo --events")
+        parser.error("--run dziala tylko razem z --tick")
+    review_mode = bool(
+        args.review_list
+        or args.review_propose is not None
+        or args.review_accept
+        or args.review_reject
+    )
+    if review_mode:
+        # Kolejka review to osobny tryb: jak `--tick`, nie planuje zadania
+        # i nie startuje strumienia eventow. `--json` przelacza raport na JSON.
+        if task:
+            parser.error("flagi --review-* nie przyjmuja zadania w argv")
+        for flag, given in (
+            ("--stdin-tasks", args.stdin_tasks),
+            ("--resume", args.resume),
+            ("--session", bool(args.session)),
+            ("--plan-json", bool(args.plan_json)),
+            ("--show-context", args.show_context),
+            ("--json-events", args.json_events),
+            ("--once", args.once),
+            ("--tick", args.tick),
+        ):
+            if given:
+                parser.error("flagi --review-* nie lacza sie z {}".format(flag))
+        if args.review_accept and args.review_reject:
+            parser.error("--review-accept i --review-reject wykluczaja sie")
+        if args.review_reason and not (args.review_accept or args.review_reject):
+            parser.error("--review-reason dziala tylko z --review-accept/--review-reject")
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        return _run_review(args, workspace)
     if args.tick:
         # Tick jest osobnym trybem: nie planuje zadania, nie tworzy strumienia
         # eventow i nie dotyka providera. Wszystko, co sugeruje zadanie,

@@ -30,6 +30,12 @@ pub enum Handler {
     /// `/checkin` — przesun pointer `.agent/last_checkin` na teraz (T24);
     /// tylko w trybie hosta, wyjscie z TUI pointera nie rusza.
     Checkin,
+    /// `/review` — kolejka review hosta (T21, #26; tylko tryb `--host`).
+    Review,
+    /// `/accept <id>` — wykonaj propozycję: apply → verify → save (T21).
+    Accept,
+    /// `/reject <id> [powód]` — odrzuć propozycję bez efektu (T21).
+    Reject,
     /// Wyjście z programu.
     Quit,
 }
@@ -43,7 +49,7 @@ pub struct Command {
     pub handler: Handler,
 }
 
-const COMMANDS: [Command; 12] = [
+const COMMANDS: [Command; 15] = [
     Command {
         name: "/help",
         about: "Pokaz dostepne komendy",
@@ -111,6 +117,24 @@ const COMMANDS: [Command; 12] = [
         handler: Handler::Checkin,
     },
     Command {
+        name: "/review",
+        about: "Kolejka review hosta: lista propozycji",
+        needs_arg: false,
+        handler: Handler::Review,
+    },
+    Command {
+        name: "/accept",
+        about: "Wykonaj propozycje: /accept <id> (apply, verify, save)",
+        needs_arg: true,
+        handler: Handler::Accept,
+    },
+    Command {
+        name: "/reject",
+        about: "Odrzuc propozycje bez efektu: /reject <id> [powod]",
+        needs_arg: true,
+        handler: Handler::Reject,
+    },
+    Command {
         name: "/quit",
         about: "Zakoncz program",
         needs_arg: false,
@@ -168,8 +192,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eleven_commands_are_registered_once() {
-        assert_eq!(all().len(), 12);
+    fn fifteen_commands_are_registered_once() {
+        assert_eq!(all().len(), 15);
         let names: Vec<&str> = all().iter().map(|c| c.name).collect();
         assert_eq!(
             names,
@@ -185,16 +209,19 @@ mod tests {
                 "/copy",
                 "/export",
                 "/checkin",
+                "/review",
+                "/accept",
+                "/reject",
                 "/quit"
             ]
         );
-        // Tylko `/theme` ma sens wyłącznie z argumentem (nazwa motywu).
+        // Tylko komendy z argumentem nie mają sensu bez niego.
         let with_arg: Vec<&str> = all()
             .iter()
             .filter(|c| c.needs_arg)
             .map(|c| c.name)
             .collect();
-        assert_eq!(with_arg, vec!["/theme", "/skill"]);
+        assert_eq!(with_arg, vec!["/theme", "/skill", "/accept", "/reject"]);
     }
 
     #[test]
@@ -203,13 +230,17 @@ mod tests {
         assert_eq!(matches("/mo")[0].name, "/model");
         assert_eq!(matches("/t").len(), 1);
         assert_eq!(matches("/sk").len(), 2, "/skills i /skill");
+        assert_eq!(matches("/r").len(), 3, "/resume, /review i /reject");
+        assert_eq!(matches("/re").len(), 3, "/resume, /review i /reject");
+        assert_eq!(matches("/rev").len(), 1, "tylko /review");
+        assert_eq!(matches("/a").len(), 1, "tylko /accept");
         assert_eq!(
             matches("/skills").len(),
             1,
             "dokladna nazwa to jedna komenda"
         );
         assert_eq!(matches("/t")[0].name, "/theme");
-        assert_eq!(matches("/").len(), 12, "sam ukośnik pokazuje wszystkie");
+        assert_eq!(matches("/").len(), 15, "sam ukośnik pokazuje wszystkie");
         assert!(matches("/model cos").is_empty(), "argument to nie prefiks");
         assert!(matches("model").is_empty(), "bez ukośnika nie ma komend");
         assert!(matches("/nie-ma").is_empty());
@@ -223,7 +254,7 @@ mod tests {
     fn help_table_is_aligned_and_has_all_rows() {
         let text = help_text();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 13, "naglowek + 12 komend: {text}");
+        assert_eq!(lines.len(), 16, "naglowek + 15 komend: {text}");
         assert!(lines[0].starts_with("Komendy:"));
         // Opisy zaczynają się w tej samej kolumnie w każdym wierszu.
         let columns: Vec<usize> = all()

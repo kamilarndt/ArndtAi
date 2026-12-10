@@ -494,6 +494,13 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   i `tool_call_without_response` na ręcznych transkryptach, agregat
   workspace, CLI `--observe`/`--observe-workspace` (tekst i `--json`,
   exit 2 dla nieznanej, zero tworzenia `.agent` na świeżym workspace).
+- **higiena SQLite (T31)**: `with sqlite3.connect(...)` robi tylko
+  commit/rollback i NIE zamyka bazy (stąd `ResourceWarning: unclosed
+  database` w stderr); testy zamykają przez `contextlib.closing`
+  (`WorkspaceCase.db` jest contextmanagerem z gwarancją zamknięcia).
+  Bramka: `test_no_resource_warnings.py` odpala podzbiór
+  (`test_config`, `test_triggers`, `test_sessions`, `test_gates`)
+  z `-W always::ResourceWarning` i wymaga zera warningów na stderr.
 
 ## Hill-climb do progu: `--criterion` / `--max-attempts` (T23, #28)
 

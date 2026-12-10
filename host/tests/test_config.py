@@ -108,7 +108,9 @@ def run(plan, ws, profile=None, env_extra=None, memory_level=None):
 
 
 def stored_config(ws, session_id="s-test") -> dict:
-    with __import__("sqlite3").connect(str(ws / ".agent" / "state.db")) as conn:
+    from contextlib import closing
+
+    with closing(__import__("sqlite3").connect(str(ws / ".agent" / "state.db"))) as conn:
         row = conn.execute(
             "SELECT result_json FROM steps WHERE session_id=? ORDER BY step_id",
             (session_id,),
@@ -262,7 +264,9 @@ class ProposeTest(WorkspaceCase):
         self.assertEqual(outcome.status, loop_mod.FAILED)
         self.assertEqual(outcome.steps[0].code, "CONFIG_ERROR")
         self.assertEqual(review_mod.load_entries(self.ws), [])
-        with __import__("sqlite3").connect(str(self.ws / ".agent" / "state.db")) as conn:
+        from contextlib import closing
+
+        with closing(__import__("sqlite3").connect(str(self.ws / ".agent" / "state.db"))) as conn:
             rows = conn.execute("SELECT * FROM steps").fetchall()
         self.assertEqual(rows, [], "zly ksztalt nie zostawia nawet wiersza proposed")
         self.assertEqual(client.calls, [])

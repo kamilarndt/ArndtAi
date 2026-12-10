@@ -38,8 +38,9 @@ def _transcript_lines(ws: Path, session_id: str) -> list[dict]:
 
 def _sessions(ws: Path) -> list[str]:
     import sqlite3
+    from contextlib import closing
 
-    with sqlite3.connect(str(ws / ".agent" / "state.db")) as conn:
+    with closing(sqlite3.connect(str(ws / ".agent" / "state.db"))) as conn:
         return [
             row[0]
             for row in conn.execute("SELECT id FROM sessions ORDER BY rowid").fetchall()

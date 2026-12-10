@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 HOST = Path(__file__).resolve().parents[1]
@@ -66,10 +67,17 @@ class WorkspaceCase(unittest.TestCase):
         self.ws = workspace()
         self.addCleanup(cleanup, self.ws)
 
+    @contextmanager
     def db(self):
+        """Połączenie z gwarancją zamknięcia (`closing`, nie `with conn`).
+
+        `with sqlite3.Connection` robi tylko commit/rollback — NIE zamyka
+        (stąd `ResourceWarning: unclosed database` w `make verify`, T31).
+        """
         import sqlite3
 
-        return sqlite3.connect(str(self.ws / ".agent" / "state.db"))
+        with closing(sqlite3.connect(str(self.ws / ".agent" / "state.db"))) as conn:
+            yield conn
 
     def steps(self, session_id: str | None = None) -> list[tuple]:
         with self.db() as conn:
@@ -89,7 +97,7 @@ class WorkspaceCase(unittest.TestCase):
         import sqlite3
 
         path = Path(workspace) / ".agent" / "state.db"
-        with sqlite3.connect(str(path)) as conn:
+        with closing(sqlite3.connect(str(path))) as conn:
             if session_id is None:
                 return conn.execute(
                     "SELECT session_id, step_id, tool, status, result_json FROM steps"

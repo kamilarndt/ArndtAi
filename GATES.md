@@ -1593,3 +1593,50 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   hash bramki, jak w G56/G63/G71/G72). `shots/markdown*.png` niosą żywy
   znacznik `HH:MM` pasa zadania, więc każda regeneracja zmienia kilka
   pikseli niezależnie od kodu — diff powyżej liczy tylko treść+kolory.
+- [x] G60: tiered routing i budżet sesji (T18, #23)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: Rust bez zmian (331 unit + 43 integration, 0 failed); host 401
+          (skip 1, live; +18 w `test_routing.py` na stubie providera, zero
+          sieci): read-plan → `read`/cheap, write-plan → `write`/default,
+          criterion → `critical`/strong, brak konfigu = default bez cięć,
+          zły JSON/zły kształt i zły plik w CLI → `RoutingError`/exit 2,
+          budżet 150 przy 2×100 → `FAILED_BUDGET` z wpisem
+          `budget_exceeded` i 1 wykonanym krokiem, fallback RAZ (sukces po
+          retry / `FAILED` z powodem obu prób, zero pętli), fallback
+          per-decyzja (2 decyzje → 2×(1+1) wywołań, `retries` rośnie,
+          `route` primary spójne w każdej `provider_decision`), trasa w
+          `task_start` i `provider_decision` + usage w `task_end`,
+          review-accept loguje `critical` i honoruje `--routing-file`
+          (zły plik → exit 2 przed spawnem), mock fallback offline bez
+          klucza, `--show-context` drukuje `ROUTING`/`USAGE`; `make
+          verify-full` zielone, zero nowych zależności.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/routing.py` (nowy): `READ_TOOLS`,
+          `classify_tools` (plan) / `classify_task_text` (heurystyka ścieżki
+          agentowej), `critical` przy criterion; `policy_from_dict` /
+          `load_policy` fail-closed (plik → profil → default); `UsageLedger`
+          (tokeny + koszt z `PRICE_PER_1K`, `over_budget`); `FallbackChat`
+          (RAZ retry na tańszym, potem `FAILED` z powodem obu prób);
+          `MockFallback` (finish bez sieci i klucza); `build_provider` /
+          `resolve_for_task` (jedno miejsce wyboru trasy). `loop.run_task(
+          routing, budget_tokens, route, fallback_provider)`: trasa w
+          `task_start`, `route.max_steps` przebija CLI, wpisy
+          `provider_fallback` i `budget_exceeded` w transkrypcie, budżet
+          sprawdzany po każdej decyzji w `_run_agent`. `review.accept_and_run(
+          routing)` loguje trasę `critical` w `review_decision`. `cli`:
+          `--routing-file` (zaufane wejście jak `--persona-file`: jawna
+          ścieżka bez containmentu; domyślny `.agent/routing.json` w
+          workspace; ścieżka review ładuje tę samą politykę PRZED spawnem),
+          `--budget-tokens` (>= 1), auto-load `.agent/routing.json`,
+          override modelu openai per zadanie, `ROUTING`/`USAGE` w
+          `--show-context`. Retry per-decyzja: każda decyzja `chat()` znów
+          próbuje primary (historia może mieszać modele, `retries` rośnie),
+          ślad `route` zawsze primary. `host/README.md` (sekcja T18
+          + `routing.py` w układzie), `docs/STATUS.md` (sekcja T18, host 401).
+  sha256: routing.py=c00938abebf197b2eb6471044d0c4a75ad214fb0134b614b2a72179f5848a33f,
+          loop.py=87fb999a640430cacecb7cbf9fed66cd1edb8de8829978301219f64158dea42e,
+          cli.py=75f74256d7db2e934f072c649edc99cc79c7dee335798bbb5c58e969c4a16632,
+          review.py=1da97dbba7ce86e804119d640f6ad603cfa59cc92ab2dce29faca3b62bc69d09,
+          test_routing.py=d4e0fb942e3769d7a9684e8e2a531cc8b5673f9ee67870b32a484a94e5b608ac,
+          README.md=b38fa7ce31f320c427b635ca20f4418d187ea0adecf1c713e2692b20754f4057,
+          STATUS.md=72194e43424af9e3cf99336622c93b251f0af71c84f1ea8f7a8a1b42ec2ce3cd.

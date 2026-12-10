@@ -38,6 +38,7 @@ from . import observe as observe_mod
 from . import persona as persona_mod
 from . import proactive as proactive_mod
 from . import profiles as profiles_mod
+from . import routing as routing_mod
 from . import triggers as triggers_mod
 from . import provider as provider_mod
 from . import review as review_mod
@@ -178,6 +179,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="budzet persony w tokenach (domyslnie {})".format(
             persona_mod.DEFAULT_BUDGET_TOKENS
         ),
+    )
+    parser.add_argument(
+        "--routing-file",
+        default=None,
+        metavar="PLIK",
+        help="zaufane wejscie: jawna sciezka do routing.json (bez containment);"
+        " domyslnie <ws>/.agent/routing.json, brak pliku = dzisiejsze zachowanie",
+    )
+    parser.add_argument(
+        "--budget-tokens",
+        type=int,
+        default=None,
+        metavar="N",
+        help="budzet sesji w tokenach (przebicie = FAILED_BUDGET ze wpisem);"
+        " wazniejsze niz budget_tokens z routing.json",
     )
     parser.add_argument(
         "--judge-threshold",
@@ -550,6 +566,14 @@ def _run_review(args, workspace: Path) -> int:
         return 0
 
     # --review-accept: jedyny tryb z efektem — potrzebny perimetr.
+    # Polityka PRZED spawnem: zły konfig to exit 2 bez żadnych efektów.
+    try:
+        # Ta sama polityka co zwykła tura — z jawnym plikiem, gdy podano
+        # `--routing-file` (zaufane wejście, jak `--persona-file`).
+        policy = routing_mod.load_policy(workspace, explicit=args.routing_file)
+    except routing_mod.RoutingError as exc:
+        print("FAILED routing: {}".format(exc), file=sys.stderr)
+        return 2
     try:
         client = McpClient.spawn(workspace, Path(args.bin) if args.bin else None)
     except McpError as exc:
@@ -564,6 +588,7 @@ def _run_review(args, workspace: Path) -> int:
             store=store,
             out=lambda line: None if args.json else print(line, flush=True),
             reason=args.review_reason,
+            routing=policy,
         )
     except review_mod.ReviewError as exc:
         print("FAILED review: {}".format(exc), file=sys.stderr)
@@ -1290,6 +1315,21 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
+    # Routing T18: brak pliku = dzisiejsze zachowanie; zły plik = exit 2.
+    try:
+        policy = routing_mod.load_policy(
+            workspace, explicit=args.routing_file, profile=profile
+        )
+    except routing_mod.RoutingError as exc:
+        print("FAILED routing: {}".format(exc), file=sys.stderr)
+        events.failure("routing: {}".format(exc))
+        return 2
+    if args.budget_tokens is not None and args.budget_tokens < 1:
+        message = "routing: --budget-tokens musi byc >= 1"
+        print("FAILED {}".format(message), file=sys.stderr)
+        events.failure(message)
+        return 2
+
     # Karta persony (T6). `--persona` jest zawierana w personality/;
     # `--persona-file` to zaufane wejscie. Domyslna karta pochodzi z repo,
     # zeby agent nie przepisal sobie persony plikiem w workspace.
@@ -1364,6 +1404,26 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 )
                 print(section.text)
+        show_route = routing_mod.resolve_for_task(
+            policy, task, None, critical=bool(args.criterion)
+        )
+        show_budget = (
+            args.budget_tokens
+            if args.budget_tokens is not None
+            else policy.budget_tokens
+        )
+        print(
+            "ROUTING kind={} provider={} model={} reason={}".format(
+                show_route.kind, show_route.provider, show_route.model,
+                show_route.reason,
+            )
+        )
+        print(
+            "USAGE tokens=0 cost=0.0 budget={} model={}".format(
+                show_budget if show_budget is not None else "none",
+                show_route.model,
+            )
+        )
         return 0
 
     if args.provider == "openai" and args.plan_json:
@@ -1390,6 +1450,24 @@ def main(argv: list[str] | None = None) -> int:
         chat_provider = provider_mod.ChatProvider(config)
         chat_provider.profile = profile
         emit("PROVIDER openai model={} base={}".format(config.model, config.base_url))
+
+    # Fallback T18: tańszy provider na błąd primary (RAZ retry, potem FAILED).
+    # Mock nigdy nie wymaga klucza ani sieci — zawsze dostępny offline.
+    fallback_provider = None
+    if chat_provider is not None and policy.fallback is not None:
+        try:
+            fallback_provider = routing_mod.build_provider(policy.fallback)
+        except provider_mod.ProviderConfigError as exc:
+            message = "routing: fallback: {}".format(exc)
+            print("FAILED {}".format(message), file=sys.stderr)
+            events.failure(message)
+            return 2
+        emit(
+            "FALLBACK provider={} model={}".format(
+                policy.fallback.get("provider", "mock"),
+                policy.fallback.get("model", "mock"),
+            )
+        )
 
     if card is not None and not args.stdin_tasks:
         try:
@@ -1478,6 +1556,24 @@ def main(argv: list[str] | None = None) -> int:
 
             events.start_task()
             try:
+                task_route = routing_mod.resolve_for_task(
+                    policy, current, task_plan,
+                    critical=criterion is not None,
+                )
+                if (
+                    chat_provider is not None
+                    and task_route.provider == "openai"
+                    and task_route.model
+                    and getattr(getattr(chat_provider, "config", None), "model", None)
+                    and chat_provider.config.model != task_route.model
+                ):
+                    from dataclasses import replace as _replace
+
+                    chat_provider.config = _replace(
+                        chat_provider.config, model=task_route.model
+                    )
+                    emit("ROUTING kind={} model={}".format(
+                        task_route.kind, task_route.model))
                 outcome = loop_mod.run_task(
                     current,
                     workspace,
@@ -1503,6 +1599,10 @@ def main(argv: list[str] | None = None) -> int:
                     judge_threshold=args.judge_threshold,
                     criterion=criterion,
                     max_attempts=max_attempts,
+                    routing=policy,
+                    budget_tokens=args.budget_tokens,
+                    route=task_route,
+                    fallback_provider=fallback_provider,
                 )
             except loop_mod.PlanError as exc:
                 print("FAILED plan: {}".format(exc), file=sys.stderr)

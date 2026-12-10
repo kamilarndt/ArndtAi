@@ -365,6 +365,7 @@ def accept_and_run(
     profile=None,
     out: Callable[[str], None] | None = None,
     reason: str = "",
+    routing=None,
 ) -> dict:
     """ask → apply → verify → save w jednym wywołaniu.
 
@@ -398,6 +399,10 @@ def accept_and_run(
     store.create_task(task_id, session_id, "review {}".format(entry["id"]), "running")
     secret = _review_secret()
     log = loop_mod.SessionLog(workspace, session_id, secret=secret)
+    from . import routing as routing_mod
+
+    policy = routing if routing is not None else routing_mod.RoutingPolicy()
+    accept_route = policy.route_for("critical")
     log.event(
         "review_decision",
         review_id=entry["id"],
@@ -405,6 +410,7 @@ def accept_and_run(
         tool=entry["tool"],
         args=_redacted_args(entry.get("args"), secret),
         reason=entry["reason"],
+        route=accept_route.as_dict(),
     )
     # T17: wpis `config.propose` nie ma efektu maszynowego — accept WERYFIKUJE,
     # czy człowiek zastosował zmianę ręcznie w pliku. Maszyna nigdy nie pisze

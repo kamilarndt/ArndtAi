@@ -117,6 +117,22 @@
   zegarem, jedna sesja na okno, limit/h, STOP, off-all, `--tick`, `--serve`
   odrzuca task), bramka G57; `make verify-full` zielone, zero nowych
   zależności, `app/` nietknięte, bez sieci w testach.
+## 2026-12-10 — T18: tiered routing + budżet (host, #23)
+
+- Trasy `read` (tylko odczyt → tani/szybki), `write` (zapis → domyślny),
+  `critical` (hill-climb z `--criterion`, review-accept → mocny); konfig
+  `<ws>/.agent/routing.json` albo sekcja `routing` w profilu, flagi
+  `--routing-file` / `--budget-tokens`; brak konfigu = dzisiejsze zachowanie.
+- Licznik `UsageLedger` z `usage` providera (tokeny + szacunkowy koszt);
+  przebicie budżetu = `FAILED_BUDGET` z wpisem `budget_exceeded` (stop,
+  nie ciche cięcie); `route.max_steps` przebija `--max-steps`.
+- Fallback: błąd providera (timeout / 5xx / auth / zły JSON) → RAZ retry na
+  tańszym (mock zawsze offline), potem `FAILED` z powodem obu prób, bez
+  pętli. Ślad trasy (`provider`/`model`/`powód`) w `task_start`
+  i `provider_decision`; `--show-context` pokazuje `ROUTING` i `USAGE`.
+- Dowód: 18 testów (`host/tests/test_routing.py`) na stubie providera, zero
+  sieci; host **401 (skip 1, live)**; `make verify-full` zielone, zero nowych
+  zależności, `app/` nietknięte.
 
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
@@ -529,8 +545,9 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G57, G59, G61–G66, G71–G74. Host: 410 testów.
+   G39, G41–G56, G57, G59–G66, G71–G74. Host: 521 testów.
    G39, G41–G56, G59, G61–G66, G71–G73. Host: 475 testów.
+   G39, G41–G56, G62–G66. Host: 401 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

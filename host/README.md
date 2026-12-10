@@ -1020,6 +1020,47 @@ zapis do plików, redakcja sekretu w stanie i transkrypcie — także na ścież
 review, DENIED spoza profilu i spoza workspace, walidacja `target` przy
 `propose`, kanonizacja symlinka w `target`, accept bez/z ręcznym
 zastosowaniem).
+## Tiered routing + budżet sesji (T18, #23)
+
+Tanie/szybkie vs mocne per zadanie (film 52JX83rGPLc [00:17:05–00:17:12]),
+wybór jawny, budżet pod kontrolą:
+
+| zadanie | trasa |
+|---|---|
+| tylko odczyt (`fs.read`, `fs.list`, `skill.load`) | `read` — tani/szybki |
+| jakikolwiek zapis | `write` — domyślny |
+| hill-climb (`--criterion`) / review-accept | `critical` — mocny |
+
+Konfig: `<ws>/.agent/routing.json` (reguły `{read, write, critical}` po
+`{provider, model, max_steps}`, `budget_tokens`, `fallback`) albo sekcja
+`routing` w profilu; `--routing-file` wskazuje jawny plik, a
+`--budget-tokens` przebija budżet z konfigu. `--routing-file` to **zaufane
+wejście** (jak `--persona-file`): jawna ścieżka bez containmentu, świadoma
+decyzja wywołującego; domyślny `.agent/routing.json` leży w workspace.
+**Brak konfigu = dzisiejsze zachowanie.** Zły JSON albo zły kształt to
+`RoutingError` (exit 2, zero efektu). Ścieżka review (`--review-accept`)
+ładuje tę samą politykę (z `--routing-file`, gdy podano), więc ślad
+`critical` jest spójny ze zwykłą turą.
+
+Licznik: `usage` providera jest sumowane w `UsageLedger` (tokeny +
+szacunkowy koszt); przebicie `budget_tokens` zatrzymuje turę jako
+`FAILED_BUDGET` z wpisem `budget_exceeded` w transkrypcie (stop, nie ciche
+cięcie). Fallback: błąd providera (timeout / 5xx / auth / zły JSON) → RAZ
+retry na tańszym (mock zawsze dostępny offline), potem `FAILED` z powodem
+obu prób (bez pętli). Retry dotyczy **jednej decyzji** `chat()`: kolejna
+decyzja tury znów próbuje primary, więc historia może mieszać modele
+(primary + fallback), a licznik `retries` rośnie; ślad `route` pokazuje
+zawsze trasę primary (wybraną przed turą). Ślad: wybrana trasa (`provider`/`model`/`powód`)
+w `task_start` i `provider_decision` (`route`), `--show-context` drukuje
+`ROUTING` i `USAGE`. Trasa `critical` jest też logowana przy
+`--review-accept` (`route` we wpisie `review_decision`).
+
+Testy: `host/tests/test_routing.py` (18, stub providera, zero sieci: read
+vs write, critical przy kryterium, default bez konfigu, fail-closed,
+budżet stop z wpisem, fallback raz + `FAILED` z powodem, fallback
+per-decyzja (2× retry, ślad spójny), licznik w transkrypcie, mock offline,
+review-accept `critical` i `--routing-file` w ścieżce review,
+`--show-context`, zły plik → exit 2).
 
 ## Poza zakresem T2 (świadomie)
 
@@ -1061,6 +1102,7 @@ host/
     review.py         # kolejka review: propose/decide/accept-reject (T21, #26)
     config.py         # config.describe/propose: odczyt konfigu, propozycje do kolejki (T17, #22)
     schedules.py      # scheduler: harmonogramy every/at i petla --serve (T15, #20)
+    routing.py        # tiered routing, budżet sesji, fallback (T18, #23)
     cli.py            # argumenty, kody wyjścia, raport
   examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)
   tests/              # unittest (stdlib)

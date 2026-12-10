@@ -555,8 +555,7 @@ fn streaming_reparses_only_the_block_that_grew() {
 #[test]
 fn a_typical_answer_renders_quickly() {
     let source = "\n\n".to_string()
-        + &std::iter::repeat(PROBE)
-            .take(10)
+        + &std::iter::repeat_n(PROBE, 10)
             .collect::<Vec<_>>()
             .join("\n\n");
     let started = std::time::Instant::now();

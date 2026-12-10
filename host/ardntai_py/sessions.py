@@ -29,6 +29,14 @@ from urllib.parse import quote
 TRANSCRIPTS = Path(".agent") / "transcripts"
 STATE_DB = Path(".agent") / "state.db"
 
+#: Id transkryptu drenu powiadomien (T26, wlasciciel: `notify.py`).
+DRAIN_SESSION_ID = "notify-drain"
+
+#: Sesje systemowe: techniczne transkrypty bez zadania uzytkownika.
+#: `--list-sessions` je pomija (nie sa rozmowami do wznowienia); `--resume`
+#: i historia ich nie tykaja, bo nikt ich nie wznawia po id.
+SYSTEM_SESSIONS = frozenset({DRAIN_SESSION_ID})
+
 
 # ---------------------------------------------------------------------------
 # Odczyt transkryptu
@@ -235,10 +243,15 @@ def _transcript_row(workspace: Path, path: Path) -> dict | None:
 
 
 def list_sessions(workspace: Path) -> list[dict]:
-    """Sesje hosta od najnowszej; bez tworzenia stanu i bez wyjątków."""
+    """Sesje hosta od najnowszej; bez tworzenia stanu i bez wyjątków.
+
+    Sesje systemowe (`SYSTEM_SESSIONS`, np. transkrypt drenu powiadomien)
+    sa pomijane: to techniczne logi bez zadania, nie rozmowy do wznowienia.
+    """
     workspace = Path(workspace)
     db = _db_sessions(workspace)
     rows: dict[str, dict] = dict(db)
+    rows = {key: row for key, row in rows.items() if key not in SYSTEM_SESSIONS}
     directory = workspace / TRANSCRIPTS
     if directory.is_dir():
         try:
@@ -246,6 +259,8 @@ def list_sessions(workspace: Path) -> list[dict]:
         except OSError:
             paths = []
         for path in paths:
+            if path.stem in SYSTEM_SESSIONS:
+                continue
             row = _transcript_row(workspace, path)
             if row is None:
                 continue

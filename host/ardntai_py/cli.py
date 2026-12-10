@@ -35,6 +35,7 @@ from . import init_templates as init_mod
 from . import loop as loop_mod
 from . import memory as memory_mod
 from . import observe as observe_mod
+from . import notify as notify_mod
 from . import persona as persona_mod
 from . import proactive as proactive_mod
 from . import profiles as profiles_mod
@@ -356,6 +357,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--list",
         action="store_true",
         help="z --init: wypisz dostepne szablony (tylko z --init)",
+    )
+    parser.add_argument(
+        "--notify-drain",
+        action="store_true",
+        help="dostarcz powiadomienia z .agent/outbox/notifications.log"
+        " wybranym --backend (log/desktop/mail/all); idempotentny rerun",
+    )
+    parser.add_argument(
+        "--backend",
+        default="log",
+        choices=("log", "desktop", "mail", "all"),
+        help="z --notify-drain: ktorym kanalem dostarczyc (domyslnie log)",
     )
     parser.add_argument(
         "--max-attempts",
@@ -955,6 +968,52 @@ def main(argv: list[str] | None = None) -> int:
         or args.review_accept
         or args.review_reject
     )
+    if args.notify_drain or args.backend != "log":
+        # Drain powiadomien (T26): osobny tryb jak `--tick`/review — nie
+        # planuje zadania, nie startuje perimetru ani strumienia eventow.
+        # `--backend` bez `--notify-drain` to blad uzycia (exit 2).
+        if not args.notify_drain:
+            parser.error("--backend dziala tylko z --notify-drain")
+        if task:
+            parser.error("--notify-drain nie przyjmuje zadania w argv")
+        for flag, given in (
+            ("--stdin-tasks", args.stdin_tasks),
+            ("--resume", args.resume),
+            ("--session", bool(args.session)),
+            ("--plan-json", bool(args.plan_json)),
+            ("--show-context", args.show_context),
+            ("--json-events", args.json_events),
+            ("--once", args.once),
+            ("--tick", args.tick),
+            ("--events", args.events),
+            ("--review-list", args.review_list),
+            ("--review-propose", args.review_propose is not None),
+            ("--review-accept", args.review_accept),
+            ("--review-reject", args.review_reject),
+            ("--since-checkin", args.since_checkin),
+            ("--checkin", args.checkin),
+            ("--criterion", bool(args.criterion)),
+            ("--max-attempts", args.max_attempts is not None),
+        ):
+            if given:
+                parser.error("--notify-drain nie laczy sie z {}".format(flag))
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        wanted = (
+            list(notify_mod.ALL_BACKENDS)
+            if args.backend == "all"
+            else [args.backend]
+        )
+        try:
+            summary = notify_mod.drain(workspace, wanted)
+        except notify_mod.NotifyConfigError as exc:
+            print("FAILED notify: {}".format(exc), file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(summary, ensure_ascii=False))
+        return 0
     if review_mode:
         # Kolejka review to osobny tryb: jak `--tick`, nie planuje zadania
         # i nie startuje strumienia eventow. `--json` przelacza raport na JSON.

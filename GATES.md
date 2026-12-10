@@ -1640,3 +1640,62 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
           test_routing.py=d4e0fb942e3769d7a9684e8e2a531cc8b5673f9ee67870b32a484a94e5b608ac,
           README.md=b38fa7ce31f320c427b635ca20f4418d187ea0adecf1c713e2692b20754f4057,
           STATUS.md=72194e43424af9e3cf99336622c93b251f0af71c84f1ea8f7a8a1b42ec2ce3cd.
+- [x] G68: powiadomienia do czlowieka — `--notify-drain` (T26, #31)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: Rust bez zmian (337 unit + 43 integration, 0 failed); host 551
+          (skip 1 ze zbudowana binarka perimetru; +13 wzgledem 400 z drenu
+          v1 w `test_notify.py`: TLS przed loginem (kontekst weryfikujacy,
+          brak STARTTLS = `denied` bez loginu/wysylki, `localhost-only`
+          zwalnia tylko hosty lokalne, zly tryb/port = SKIP),
+          containment `pass_file` (symlink poza `.agent` i `..`-escape =
+          `denied` przed odczytem, kanarek spoza `.agent` w zadnym pliku),
+          lock (`flock` na outboxie: drugi dren = `locked`, zero wysylek;
+          dwa watki nie dubluja — `delivered.jsonl` ma dokladnie N wpisow),
+          desktop stawia `--` przed trescia (argv ze stubem `run`),
+          `all` z asercjami per-backend (`delivered` 2+2+2, mieszane
+          `delivered 2/skipped 4/denied 0`), transkrypt `notify-drain`
+          niewidoczny na `--list-sessions`, CLI `all` z twardym DRAIN-linem);
+          `make verify-full` zielone, zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/notify.py` (nowy, stdlib):
+          `parse_line` (regex formatu `[ts] channel=<k> <tresc>`, puste
+          i niepasujace = `None`), `entry_id = sha256(wiersz)`,
+          `load_delivered` (pary `(id, backend)`, zly JSON pomijany),
+          `record_decision` (tylko `delivered`/`denied` — `SKIP` ponawiany),
+          `NotifyConfigError(denied=...)` (containment = decyzja finalna,
+          reszta konfigu = SKIP do naprawy), `load_config`
+          (`.agent/notify.json`; brak pliku = SKIP, zly JSON/brak pol/zly
+          port/zly `smtp_tls` = SKIP; `pass_file` resolve + containment
+          w `.agent/` PRZED stat/odczytem — absolutne/`..`/symlink-ucieczki
+          = `denied`; limit 4 KB, wygrywa z `password`),
+          `redact_secret` + `SessionLog(secret=haslo)` (defense in depth).
+          Backendy: `log` (wydruk `NOTIFY [ts] (kanal): tresc`), `desktop`
+          (`notify-send` timeout 10 s, `--` przed trescia, brak/niezerowy
+          exit/wyjatek = SKIP), `mail` (`EmailMessage` + `smtplib.SMTP`,
+          allowlista fail-closed: brak/pusta albo `to` spoza = `denied`
+          przed siecia; TLS fail-closed: `smtp_tls required` (domyslne)
+          albo nie-lokalny host wymaga
+          `starttls(ssl.create_default_context())` PRZED `login()` —
+          blad = `denied`, haslo nigdy plaintextem; wyjatki
+          connect/send = SKIP; `quit` w `finally`).
+          `drain()` trzyma `fcntl.flock(LOCK_EX|LOCK_NB)` na outboxie przez
+          caly przebieg (drugi = `locked`, zero wysylek, exit 0; lock na fd —
+          crash zwalnia sam, brak martwych lockow; lock nie tworzy stanu,
+          bo outbox juz istnieje), liczy
+          `total/delivered/skipped/denied/bad/locked`, pisze `BAD`/`SKIP`/
+          `DELIVERED`/`DENIED`/`DRAIN` i `notify_delivered` do transkryptu.
+          `host/ardntai_py/cli.py`: `--notify-drain` + `--backend`
+          (osobny tryb jak review: bez zadania/perimetru/strumienia;
+          `--backend` solo = exit 2). `host/ardntai_py/sessions.py`:
+          `DRAIN_SESSION_ID` + `SYSTEM_SESSIONS` — `--list-sessions` pomija
+          transkrypty i wiersze systemowe (jedno zrodlo prawdy, import
+          w `notify.py` bez cyklu). `host/README.md` (sekcja: przyklady,
+          TLS, containment, lock, ukryta sesja) i `docs/STATUS.md`
+          (sekcja T26, parytet G34, G39, G41–G56, G62–G66, G68, host 413).
+  sha256: notify.py=57c23f3c9e223cafa9c2bfafb96c1aafb7a1b5b958e077a26ee4dc97667955fe,
+          cli.py=356a598b2cf19d5d62f7bcc9787c73bbefb848e921881c6d82f2701e902db5cf,
+          sessions.py=c5874b44a22aa111351089174a4c4f15a3bbad1d43b72e34e46d4b0fa127e184,
+          test_notify.py=691a953cc7ee1ef2883e80f368e4c6ea1a4f5fc35be1873a27639d47def62e4e,
+          test_sessions.py=3a8c97b82ed74a8b800b414889941825c74e5272b1f508b6698d216764126be9,
+          README.md=4448689557014a72c614f7f1c7fd2b89c6b644c222855948fa3ffdd3319f64c5,
+          STATUS.md=a2fda337ba172e50b024225bfd0847f2bdb67f552cbbe85413b78040adfb18b6.

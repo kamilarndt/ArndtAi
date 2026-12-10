@@ -560,6 +560,48 @@ a wzorce z zagnieżdżonym kwantyfikatorem (`(a+)+`) są odrzucane wprost
 (ryzyko ReDoS). Średnik w treści specyfikacji wewnętrznej zapisz jako
 `\;` (splitter liczy nawiasy i honoruje escape).
 
+## Powiadomienia do człowieka: `--notify-drain` (T26, #31)
+
+`notify.send` kończy się w `.agent/outbox/notifications.log` (format
+perimetru: `[ts] channel=<kanał> <treść`) — ten tryb dostarcza wpisy dalej:
+
+```sh
+python3 host/run.py -w /tmp/ws --notify-drain                      # backend log
+python3 host/run.py -w /tmp/ws --notify-drain --backend desktop    # notify-send
+python3 host/run.py -w /tmp/ws --notify-drain --backend mail       # SMTP
+python3 host/run.py -w /tmp/ws --notify-drain --backend all        # wszystkie
+```
+
+- `log` (domyślny): czytelny wydruk `NOTIFY [ts] (kanał): treść`.
+- `desktop`: `notify-send` (Linux), best-effort — brak binarki albo błąd
+  to `SKIP` z wpisem, nie błąd drenu; treść idzie po `--`, więc nigdy nie
+  zostanie sparsowana jako flaga.
+- `mail`: `smtplib`, konfig `<ws>/.agent/notify.json`
+  (`smtp_host`, `smtp_port`, `smtp_tls: required|localhost-only`,
+  `user`, `pass_file` (względem `.agent`) albo `password`,
+  `from`, `to`, `to_allowlist`). Odbiorca spoza allowlisty to
+  `DENIED` **przed** jakąkolwiek wysyłką; brak konfigu to `SKIP`.
+  TLS jest fail-closed: domyślnie `required` — `STARTTLS` z weryfikacją
+  certyfikatu przed `login()`, inaczej `DENIED` (hasło nigdy plaintextem);
+  `localhost-only` odpuszcza TLS tylko dla hostów lokalnych (`127.0.0.1`,
+  `localhost`, `::1`, dev/test). `pass_file` jest zawierany w `.agent/`
+  (resolve + containment jak watch T20): absolutne poza `.agent`,
+  `..`-escape i symlinki uciekające to `DENIED` przed odczytem.
+  Hasło nigdy nie trafia na stdout, do logów ani do transkryptu
+  (redakcja + `SessionLog(secret=...)` jako ostatnia linia obrony).
+
+Dren jest idempotentny: dostarczone i odmówione lądują w
+`.agent/outbox/delivered.jsonl` (`id = sha256(wiersza)`, para z backendem),
+rerun pomija je (`SKIP already`); `SKIP` nie jest oznaczany, więc rerun
+próbuje ponownie. Równoległy dren widzi `flock` na outboxie i kończy jako
+`locked` (zero wysyłek, exit 0). Każdy wpis daje `notify_delivered`
+(`backend`, `id`, `decision`: `delivered`/`skip`/`denied`) w transkrypcie
+sesji `notify-drain` — sesji systemowej, pomijanej przez `--list-sessions`.
+Zły wiersz outboxu liczy się jako `bad` i nie blokuje reszty; brak outboxu
+to exit 0. `--backend` bez `--notify-drain` to exit 2;
+dren nie łączy się z zadaniem, `--tick`/`--events`, kolejką review ani
+kryteriami. Dowód: 30 testów (`test_notify.py`, fake SMTP-stuby, zero sieci).
+
 ## Proaktywność: `--tick` / `--tick --run` (T13a, #17)
 
 Host sprawdza reguły **bez modelu i bez sieci**. Aktywne reguły leżą

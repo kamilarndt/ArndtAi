@@ -1023,3 +1023,37 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_provider.py=da8858b05fdd8e8c50a5154b31d03fae57fafce0424b324b5e0736e34e831e11,
   test_sessions.py=3a8c97b82ed74a8b800b414889941825c74e5272b1f508b6698d216764126be9,
   README.md=f33c0a16ebb4a52d15acc24471f7eb6638b7bbcc5f7c50590d55929ee9ded808.
+
+- [x] G62: event-trigger — agent startowany zdarzeniem, nie człowiekiem (T20, #25)
+  CHECK: cd host && python3 -m unittest discover -s tests
+  EXPECT: 284 testow OK (skip 1; +14 w `test_triggers.py`: inbox happy path
+          (plik → sesja, `done/`, wpis `trigger` w transkrypcie), zly JSON
+          → `failed/` + log bez crashu, brak `task`/obiekt spoza JSON,
+          watch: dopasowanie regexu i drugi skan nie powtarza (offset),
+          dry-run nic nie tworzy i nic nie rusza, dedupe w drugim
+          przebiegu (zero nowych sesji), limit 21 zdarzen → `SUPPRESS`
+          + zero spawnów + brak `state.db`, redakcja `Bearer` w transkrypcie,
+          brak zrodel → exit 0 bez `.agent`, `--watch` bez `--match` i zly
+          regex → exit 2); `make verify-full` zielone, zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/triggers.py` (nowy): `collect`
+          (inbox `*.json` + watch od offsetu, bez efektow ubocznych),
+          `decide` (dedupe `sha256(task + NUL + payload)` 10 min + limit
+          20/min na batch: przekroczenie → caly batch `suppress`, zero
+          spawnów), `consume_bad_files` (`failed/` + `events.log`),
+          `mark_fired` + `_save_state` (atomowo, jak `proactive.py`),
+          `trigger_entry` (redakcja przez `provider.redact`).
+          `host/ardntai_py/cli.py`: `--events`/`--watch`/`--match`
+          (dry-run vs `--run`; `--run` tylko z `--tick`/`--events`;
+          brak zrodel → exit 0 bez `.agent`; worker nie odpala).
+          `host/ardntai_py/loop.py`: `run_task(..., trigger=...)` pisze
+          `trigger` po `task_start` (redakcja w `SessionLog.event`).
+          Dry-run: `HIT`/`SKIP`/`SUPPRESS`/`BAD`; `--run`: `FIRE`/sesja
+          `event-<hash8>-<epoch>`, inbox → `done/`, offset tylko w `--run`.
+  sha256: triggers.py=7c9915c68b6c5441ab8626eced11a6ff597844f78198086ca0144ef857ae6a33,
+          test_triggers.py=7d265add82dfabfce92bbd2fa9405ce502ede1290e8e0d2287134bc330134172,
+          loop.py=c7cc5e83e7ef45231375851f1dc1592987521fc8204710da285718578277620b,
+          cli.py=331df68b8bc827481e665b8e04d5a356be6fb3359f8a72dbd40dd67477d096fa.
+  NOTE: v1 tylko `--provider mock` (zdarzenie to tekst planu); brak
+        `--profile`/`--persona` (osobny ticket); payload inboxu to jego
+        `task` (hash z NUL jako separatorem).

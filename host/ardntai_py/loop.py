@@ -1140,6 +1140,7 @@ def run_task(
     events=None,
     history: list[dict] | None = None,
     continue_session: bool = False,
+    trigger: dict | None = None,
 ) -> Outcome:
     """Wykonuje zadanie. Wołający odpowiada za `client.shutdown()`.
 
@@ -1258,6 +1259,11 @@ def run_task(
         step_base=step_base,
         turn=turn + 1,
     )
+    # T20: zdarzenie, które odpaliło tę sesję — źródło, payload po redakcji
+    # (`SessionLog.event` redaguje) i decyzja. Wpis tylko dla sesji ze źródła
+    # zdarzeń; zwykłe zadania go nie mają.
+    if trigger is not None:
+        log.event("trigger", **trigger)
     # T12: od tego miejsca transkrypt dostaje te same kindy co strumień
     # (poza `task`/`summary`), w tej samej kolejności i po tej samej redakcji.
     if events is not None:

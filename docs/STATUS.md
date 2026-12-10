@@ -1,4 +1,24 @@
-# Stan projektu — 2026-12-01 (poprzednio 2026-11-28)
+# Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
+
+## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
+
+- `--events` (dry-run: `HIT`/`SKIP`/`SUPPRESS`, nic nie zapisuje, brak
+  `.agent`) i `--events --run` (odpala sesje `event-<hash8>-<epoch>` przez
+  ten sam `run_task` co zwykłe zadania: plan deterministyczny, bramki,
+  `proposed` → `done`).
+- File-drop inbox (`.agent/inbox/*.json` → sesja → `done/`; zły JSON/brak
+  `task`/zły plan → `failed/` + wpis w `.agent/events.log`, exit bez
+  crashu) i log-stream watcher (`--watch` + `--match`, skan od offsetu
+  `.agent/watch.offset`, offset rośnie tylko w `--run`).
+- Każda odpalona sesja ma w transkrypcie wpis `trigger` (`source`, `payload`
+  po redakcji, `decision: "fire"`); pominięcia lądują w `events.log`.
+- Strażnik: dedupe `sha256(task + NUL + payload)` (10 min) + limit 20/min
+  (stan `.agent/events.json`); przekroczenie → `SUPPRESS`, zero spawnów,
+  pliki i offset nietknięte. Worker (`ARNDTAI_WORKER=1`) nie odpala.
+- Dowód: 14 nowych testów (`test_triggers.py`), host **284 (skip 1)**;
+  `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
+
+## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 
 ## Jednym zdaniem
 

@@ -515,6 +515,44 @@ natychmiast (exit 0, zero spawnów). W tym env CLI przyjmuje tylko
 `--session worker-*` (i wymaga go); zwykłe `--session` z literówką nadal
 daje exit 2.
 
+## Zdarzenia zamiast człowieka: `--events` (T20, #25)
+
+Agent startowany zdarzeniem, nie człowiekiem (film 52JX83rGPLc [00:04:22]).
+Jeden przebieg skanuje źródła i zamienia je na sesje — bez demona:
+
+```sh
+python3 host/run.py -w /tmp/ws --events          # dry-run: co by odpalilo
+python3 host/run.py -w /tmp/ws --events --run    # odpalenie sesji
+python3 host/run.py -w /tmp/ws --events --run --watch app.log --match ERROR
+```
+
+- **File-drop inbox**: `.agent/inbox/*.json` (`{"task": "...", "source":
+  "..."}`) → sesja hosta `event-<hash8>-<epoch>` (ten sam plan
+  deterministyczny i bramki co zwykłe zadanie, `--provider mock`); po
+  odpaleniu plik przeniesiony do `.agent/inbox/done/` (nie kasowany); zły
+  JSON / brak `task` / zła gramatyka planu → `.agent/inbox/failed/` + wpis
+  w `.agent/events.log`, exit bez crashu.
+- **Log-stream matcher**: `--watch <plik> --match <regex>` — linia pasująca
+  do regexu to zadanie z payloadem tej linii; jeden przebieg skanuje od
+  zapisanego offsetu (`.agent/watch.offset` = `{"path", "offset"}`), bez
+  demona. Offset rośnie tylko w `--run` (dry-run niczego nie zużywa).
+- **Ślad**: każda odpalona sesja ma w transkrypcie wpis `trigger` (`source`,
+  `payload` po redakcji, `decision: "fire"`); pominięcia (`skip`/`suppress`)
+  i odpalenia trafiają też do `.agent/events.log` (`at`, `source`, `hash`,
+  `decision`, `reason`, `session`).
+- **Strażnik anty-pętli**: dedupe po `sha256(task + NUL + payload)` (okno 10
+  min) i limit 20 zdarzeń/min na workspace (stan `.agent/events.json`);
+  przekroczenie limitu → `SUPPRESS` + wpis, zero spawnów w tym przebiegu
+  (pliki inboxu zostają, offset nie rośnie — kolejna minuta decyduje od nowa).
+  W env workera (`ARNDTAI_WORKER=1`) `--run` nie odpala (zero spawnów).
+- **Brak źródeł** (brak katalogu inboxu i brak `--watch`) → `brak źródeł`,
+  exit 0, bez tworzenia `.agent`. Dry-run nigdy niczego nie zapisuje
+  (nie rusza inboxu, offsetu ani stanu).
+
+Ograniczenia v1: tylko `--provider mock` (zdarzenie to tekst planu, nie
+decyzja modelu), brak `--profile`/`--persona` (osobny ticket), jeden hash =
+jeden `task` (payload inboxu to jego `task`).
+
 ## Pomiar
 
 ```sh
@@ -559,6 +597,7 @@ host/
     persona.py        # karta: pola, character_book, budżet, containment
     provider.py       # OpenAI-compatible: klucz, tools, tool_calls, redact
     proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
+    triggers.py       # event-trigger: inbox, watch, dedupe, limit 20/min
     cli.py            # argumenty, kody wyjścia, raport
   examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)
   tests/              # unittest (stdlib)

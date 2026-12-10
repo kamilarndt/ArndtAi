@@ -613,7 +613,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G57, G59–G66, G68, G70–G74. Host: 578 testów.
+   G39, G41–G56, G57, G59–G66, G67–G68, G70–G74. Host: 586 testów.
    G39, G41–G56, G59, G61–G66, G71–G73. Host: 475 testów.
    G39, G41–G56, G62–G66. Host: 401 testów.
    G39, G41–G56, G62–G66, G68. Host: 413 testów.

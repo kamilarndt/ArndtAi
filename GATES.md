@@ -1282,3 +1282,49 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_hillclimb.py=2a2002760cc8fffba5b906a9338fba29ad9a5d11990b06f126849bd701bfd993,
   README.md=7bb698397132a73e710e53f3b5a4d4d825dba08b1d6e9999f50ed94d1e7360fa,
   STATUS.md=99349dc068e4e2cd7c91b915a0c3d414147fe749efa19acc5061e0028fe8e443.
+- [x] G68: powiadomienia do czlowieka — `--notify-drain` (T26, #31)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: Rust bez zmian (331 unit + 43 integration, 0 failed); host 400
+          (skip 52 bez zbudowanej binarki perimetru; +17 wzgledem 383 po T21
+          w `test_notify.py`: format perimetru i zle wiersze, dren logiem
+          z czytelnym wydrukiem, rerun idempotentny (`SKIP already`,
+          `delivered.jsonl` stabilny), zly wiersz nie blokuje reszty,
+          brak outboxu = puste podsumowanie exit 0, desktop bez binarki =
+          SKIP bez wpisu (rerun ponawia), desktop ze stubem `notify-send`
+          = delivered, mail przez stub SMTP (host/port/login/odbiorca
+          z naglowkow, tresc w body, `quit`), odmowa spoza allowlisty
+          PRZED wysylka (zero polaczen, decyzja `denied` w pliku),
+          brak konfigu = SKIP, blad SMTP = SKIP, haslo z `pass_file`
+          w zadnym stdout/`delivered.jsonl`/transkrypcie, wpis
+          `notify_delivered` (`backend`/`id`/`decision`) w transkrypcie
+          sesji `notify-drain`, CLI e2e logiem, `--backend` bez
+          `--notify-drain` = exit 2, `--backend all` z zamknietym portem
+          SMTP i bez `notify-send` = exit 0); `make verify-full` zielone,
+          zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/notify.py` (nowy, stdlib):
+          `parse_line` (regex formatu `[ts] channel=<k> <tresc>`, puste
+          i niepasujace = `None`), `entry_id = sha256(wiersz)`,
+          `load_delivered` (pary `(id, backend)`, zly JSON pomijany),
+          `record_decision` (tylko `delivered`/`denied` — `SKIP` ponawiany),
+          `load_config` (`.agent/notify.json`; brak pliku = SKIP, zly JSON /
+          brak pol / zly `pass_file` = `NotifyConfigError` jako powod SKIP;
+          `pass_file` wzgledem `.agent`, limit 4 KB, wygrywa z `password`),
+          `redact_secret` + `SessionLog(secret=haslo)` (defense in depth).
+          Backendy: `log` (wydruk `NOTIFY [ts] (kanal): tresc`), `desktop`
+          (`notify-send` timeout 10 s, brak/niezerowy exit/wyjatek = SKIP),
+          `mail` (`EmailMessage` + `smtplib.SMTP`, allowlista fail-closed:
+          brak/pusta albo `to` spoza = `denied` przed siecia; wyjatki
+          connect/send = SKIP; `quit` w `finally`). `drain()` liczy
+          `total/delivered/skipped/denied/bad`, pisze `BAD`/`SKIP`/
+          `DELIVERED`/`DENIED`/`DRAIN` i `notify_delivered` do transkryptu.
+          `host/ardntai_py/cli.py`: `--notify-drain` + `--backend`
+          (osobny tryb jak review: bez zadania/perimetru/strumienia;
+          `--backend` solo = exit 2). `host/README.md` (sekcja z przykladami
+          i bezpieczenstwem hasla) i `docs/STATUS.md` (sekcja T26, parytet
+          G34, G39, G41–G56, G62–G66, G68, host 400).
+  sha256: notify.py=ba9873de666ab7368bf0e376e57cb88248bf648ac1dc40673146a30334e73b8e,
+          cli.py=6bd167cbe3678faf04b743c0e3a81546a38b1530993787dfd668320df909cca4,
+          test_notify.py=e1a69e672e171fef625ce47732fed311397fcfd88d5452c833fc64eb13b94bfe,
+          README.md=cfb6a1fbf39117f6462902d801999880c137f3c3bc83560da8d3432e3ef68158,
+          STATUS.md=717856cb99dc63a0ce38ee91e4432797040b5e207c9a51bee12ea8f15a65db40.

@@ -1079,3 +1079,51 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_judge.py=2eb98970360c87a02e44fd5c40b8647c3e6e101f56ff7ea8cd0760b03ec8e021,
   test_transcript.py=ef7df91a3e77f4d53006d99d83ad4d84ece6edcd25a0df56702c9184fa820abd,
   README.md=9d706a1dcbbed575013527be7881ea019b62f72fdddb3c3a3b8b84dc98575066.
+
+- [x] G62: event-trigger — agent startowany zdarzeniem, nie człowiekiem (T20, #25)
+  CHECK: cd host && python3 -m unittest discover -s tests
+  EXPECT: 294 testow OK (skip 1; 24 w `test_triggers.py`: inbox happy path
+          (plik → sesja, `done/`, wpis `trigger` w transkrypcie), zly JSON
+          → `failed/` + log bez crashu, brak `task`/obiekt spoza JSON,
+          watch: dopasowanie regexu i drugi skan nie powtarza (offset),
+          dry-run nic nie tworzy i nic nie rusza, dedupe w drugim
+          przebiegu (zero nowych sesji), limit 21 zdarzen → `SUPPRESS`
+          + zero spawnów + brak `state.db`, redakcja `Bearer` w transkrypcie,
+          brak zrodel → exit 0 bez `.agent`, `--watch` bez `--match` i zly
+          regex → exit 2; review: `--watch` poza workspace (`/tmp`, `/etc/
+          hostname`, `../`-escape) → exit 2 i zero odczytu (brak payloadu
+          w sesji/logu), skan 5 MB pliku (sparse) → `SKIP truncated` + FIRE
+          z ogona, regex >200 znakow → exit 2 a `(a+)+$` konczy sie bez
+          zawieszenia, lock (`acquire` 2× + CLI z zywym pidem → `locked`,
+          zero spawnów, inbox nietkniety), symlink w inboxie → `failed/`
+          bez czytania (cel nietkniety, brak sesji), podkatalog inboxu
+          ignorowany, `ARNDTAI_WORKER=1` → zero spawnów, dry-run 20 HITow
+          nie zjada budzetu (potem 20 FIREow), offset awansuje przy zlym
+          planie (drugi skan: `brak zdarzen`)); `make verify-full` zielone,
+          zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/triggers.py` (nowy): `collect`
+          (inbox `*.json` + watch od offsetu, bez efektow ubocznych),
+          `decide` (dedupe `sha256(task + NUL + payload)` 10 min + limit
+          20/min na batch: przekroczenie → caly batch `suppress`, zero
+          spawnów), `consume_bad_files` (`failed/` + `events.log`),
+          `mark_fired` + `_save_state` (atomowo, jak `proactive.py`),
+          `trigger_entry` (redakcja przez `provider.redact`).
+          Review: `resolve_watch` (containment po `resolve()`, poza → exit 2),
+          `compile_pattern` (max 200 znakow), `_read_watch` (cap 1 MB ogona,
+          `truncated`, strip NUL-i), odrzut symlinkow w inboxie,
+          `acquire_lock`/`release_lock` (jak `proactive.lock`).
+          `host/ardntai_py/cli.py`: `--events`/`--watch`/`--match`
+          (dry-run vs `--run`; `--run` tylko z `--tick`/`--events`;
+          brak zrodel → exit 0 bez `.agent`; worker nie odpala).
+          `host/ardntai_py/loop.py`: `run_task(..., trigger=...)` pisze
+          `trigger` po `task_start` (redakcja w `SessionLog.event`).
+          Dry-run: `HIT`/`SKIP`/`SUPPRESS`/`BAD`; `--run`: `FIRE`/sesja
+          `event-<hash8>-<epoch>`, inbox → `done/`, offset tylko w `--run`.
+  sha256: triggers.py=c67c5bc59a533f874ac298e5f4fca623c27bdf26ffeaa3a726c7e7e3ed917f68,
+          test_triggers.py=1916d920de5474209fdc30b0ec94236e4a489e1c393b86b6379a2db669fcc4dd,
+          loop.py=c7cc5e83e7ef45231375851f1dc1592987521fc8204710da285718578277620b,
+          cli.py=7c44ff48141f9a8613743b7148a0aa904aea274b53ca665cf178f713d7af42e7.
+  NOTE: v1 tylko `--provider mock` (zdarzenie to tekst planu); brak
+        `--profile`/`--persona` (osobny ticket); payload inboxu to jego
+        `task` (hash z NUL jako separatorem). Review: SUPPRESS dotyczy spawnów — kwarantanna `failed/` idzie dalej; skan ucina NUL-e (szum ogona sparse); offset awansuje w `--run` bez suppress (takze skip/zly plan).

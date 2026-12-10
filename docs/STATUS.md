@@ -1,5 +1,31 @@
 # Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
+## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
+
+- `--events` (dry-run: `HIT`/`SKIP`/`SUPPRESS`, nic nie zapisuje, brak
+  `.agent`) i `--events --run` (odpala sesje `event-<hash8>-<epoch>` przez
+  ten sam `run_task` co zwykłe zadania: plan deterministyczny, bramki,
+  `proposed` → `done`).
+- File-drop inbox (`.agent/inbox/*.json` → sesja → `done/`; zły JSON/brak
+  `task`/zły plan → `failed/` + wpis w `.agent/events.log`, exit bez
+  crashu) i log-stream watcher (`--watch` + `--match`, skan od offsetu
+  `.agent/watch.offset`, offset rośnie tylko w `--run`).
+- Każda odpalona sesja ma w transkrypcie wpis `trigger` (`source`, `payload`
+  po redakcji, `decision: "fire"`); pominięcia lądują w `events.log`.
+- Strażnik: dedupe `sha256(task + NUL + payload)` (10 min) + limit 20/min
+  (stan `.agent/events.json`); przekroczenie → `SUPPRESS`, zero spawnów,
+  pliki i offset nietknięte (SUPPRESS dotyczy spawnów — kwarantanna złych
+  plików do `failed/` idzie dalej). Worker (`ARNDTAI_WORKER=1`) nie odpala.
+- Review bezpieczeństwa: containment watcha w workspace (`resolve()`,
+  poza → exit 2, zero odczytu), symlink w inboxie → `failed/` bez czytania,
+  cap 1 MB ogona na skan (`SKIP truncated`), regex max 200 znaków,
+  lock `.agent/events.lock` (`locked` → zero spawnów), offset awansuje też
+  przy samych skipach/złych planach.
+- Dowód: 24 testy (`test_triggers.py`), host **294 (skip 1)**;
+  `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
+
+## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
+
 ## Jednym zdaniem
 
 Rdzeń (M0 + Faza B), TUI bez runtime'u Groka (rundy 14–18), testy na żywo
@@ -287,7 +313,7 @@ w #10 zostaje podłączenie listy sesji hosta.
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G64. Host: 294 testów.
+   G39, G41–G56, G62, G64. Host: 318 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

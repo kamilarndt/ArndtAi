@@ -1314,9 +1314,9 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G67: obserwowalność zachowań + macierz 46 testów (T29, #34)
   CHECK: cd host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: 331 unit + 43 integration (0 failed; Rust bez zmian); host 452
-          (skip 1 z zbudowaną binarką perimetru, 52 bez; +57 względem 395: 46 w
-          `host/tests/test_behavior_matrix.py`, 11 w `host/tests/test_observe.py`);
+  EXPECT: 331 unit + 43 integration (0 failed; Rust bez zmian); host 455
+          (skip 1 z zbudowaną binarką perimetru, 52 bez; +60 względem 395: 46 w
+          `host/tests/test_behavior_matrix.py`, 14 w `host/tests/test_observe.py`);
           `make verify-full` zielone (fmt --check i clippy -D warnings czyste),
           zero nowych zależności (host: stdlib), bez sieci i modelu w testach.
   CWD: .
@@ -1347,9 +1347,16 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
           9 `tool_calls` → FAILED bez efektu, `--session` nieznane → exit 2.
           `docs/STATUS.md` (sekcja T29, licznik 395 → 452), `host/README.md`
           (sekcja `--observe` + wpisy w Testach).
-  sha256: observe.py=967de7a833d93b317ae12ba28c9f09c28cc3b4213b6bb771339b4dc87a72c168, cli.py=05a31f6b94e5fbe7f3bc3e5f3f4d737245a4b3c70f18eb7dd3566dcc4db04cc5, test_behavior_matrix.py=e71ccad52dcb694562f0f2bc0332fdda59871a8c06ce901f83670df5c68e744c, test_observe.py=8fcbffcc030d81431a4f591286a68d1347e6afddbfa9faf91f9076b7a0415430, OBSERVABILITY.md=b7c86fb416e5e45dd721ee9e7afc0a096a97de95849931ae2f893105d3ba88ce, STATUS.md=d2334ebb45c1df3e9cd702468e032467096a436dab4f7c1796d436cc30c44484, README.md=53e87a3a407dfb7cd1daf8799b03c17a56544d5d8cf2c36386a90cd529e5be0d.
+  sha256: observe.py=3b80ab172d283fcdadc304fab7c797bcd6760ddda4d3f694805573d7c71e9efc, cli.py=05a31f6b94e5fbe7f3bc3e5f3f4d737245a4b3c70f18eb7dd3566dcc4db04cc5, test_behavior_matrix.py=e71ccad52dcb694562f0f2bc0332fdda59871a8c06ce901f83670df5c68e744c, test_observe.py=ba0cf44d5a244ca73c838c2b7d6f3e043e195f5c4cc45b80c982ac238397d8ac, OBSERVABILITY.md=502b4f92b05021bb065daf4047deacff3e36756d789673d02c612c3cc40276a3, STATUS.md=9e95a6b7afe9b9ed682aa4ff92b8936d31fd9266f2409b4a20ffc3914b1cafe8, README.md=d0935a6d3e13a7bf272c9a57fee76b99592766c641c10adef3f6bb7142ae353b.
   NOTE: hashe liczone przed dopisaniem G67 do `GATES.md` (sam wpis zmienia
-  hash bramki, jak w G56/G63). Test redakcji (`thought` strumienia) ujawnił,
+  hash bramki, jak w G56/G63; odświeżone po review (wersja `v`, 3 testy).
+  Test redakcji (`thought` strumienia) ujawnił,
   że in-process `EventStream` bez `secret` nie redaguje wpisu `thought`
   (CLI ustawia `events.secret` z klucza providera, więc produkcja redaguje);
   test macierzy ustawia sekret jawnie i dokumentuje różnicę.
+  NOTE (review T29): `v: 1` (`REPORT_VERSION`) w obu raportach JSON +
+  tabele pól w `host/README.md`; przerwana paczka T14 bez fałszywego
+  `tool_call_without_response` (fixtura + prawdziwy kształt crashu,
+  historia domknięta `INTERRUPTED` i spójna); canary end-to-end
+  (`run_host --provider openai` do lokalnego mocka, potem
+  `--observe --json`: brak canary, jest `[REDACTED]`; `require_binary`).

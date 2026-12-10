@@ -34,6 +34,11 @@ from urllib.parse import quote
 
 from . import sessions as sessions_mod
 
+#: Wersja kształtu raportu JSON (`--observe --json`, `--observe-workspace
+#: --json`). Podbijana przy każdej niekompatybilnej zmianie pól —
+#: konsument czyta `v` zamiast zgadywać (jak `v` w `--since-checkin`).
+REPORT_VERSION = 1
+
 #: Odpowiedzi zamykające `tool_call` kroku (strumień i wpisy bogatsze T12).
 RESPONSE_KINDS = frozenset(
     {
@@ -308,6 +313,7 @@ def summarize_session(workspace: Path, session_id: str) -> dict:
                 }
             )
     return {
+        "v": REPORT_VERSION,
         "session_id": session_id,
         "task": task,
         "status": status,
@@ -363,6 +369,7 @@ def summarize_workspace(workspace: Path) -> dict:
             }
         )
     return {
+        "v": REPORT_VERSION,
         "workspace": str(workspace),
         "sessions": len(sessions),
         "by_status": by_status,

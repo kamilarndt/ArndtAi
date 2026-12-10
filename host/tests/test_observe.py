@@ -8,15 +8,21 @@ anomalie na ręcznie pisanych transkryptach (minimalny JSONL).
 from __future__ import annotations
 
 import json
+import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from util import WorkspaceCase, run_host
+from util import WorkspaceCase, cleanup, host_env, require_binary, run_host
 
 from ardntai_py import loop as loop_mod
 from ardntai_py import observe as observe_mod
+from ardntai_py import sessions as sessions_mod
+from ardntai_py import store as store_mod
 from ardntai_py.events import EventStream
 from ardntai_py.mcp import ToolResult
+from ardntai_py.provider import Decision, ToolCall
 
 
 class FakeClient:
@@ -234,6 +240,7 @@ class ObserveCliTest(WorkspaceCase):
         result = run_host(["-w", str(self.ws), "--observe", "s-cli", "--json"])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         payload = json.loads(result.stdout)
+        self.assertEqual(payload["v"], observe_mod.REPORT_VERSION)
         self.assertEqual(payload["session_id"], "s-cli")
         self.assertEqual(payload["metrics"]["tool_calls"], 1)
         self.assertIn("timeline", payload)
@@ -253,6 +260,253 @@ class ObserveCliTest(WorkspaceCase):
         self.assertIn("sesje=0", result.stdout)
         self.assertEqual(set(path.name for path in self.ws.iterdir()), before)
         self.assertFalse((self.ws / ".agent").exists())
+        as_json = run_host(["-w", str(self.ws), "--observe-workspace", "--json"])
+        self.assertEqual(as_json.returncode, 0, as_json.stdout + as_json.stderr)
+        payload = json.loads(as_json.stdout)
+        self.assertEqual(payload["v"], observe_mod.REPORT_VERSION)
+        self.assertEqual(payload["sessions"], 0)
+
+
+class _QuietHandler(BaseHTTPRequestHandler):
+    """Lokalny mock providera (jak w `test_provider.py`): zero sieci."""
+
+    def do_POST(self):  # noqa: N802 - nazwa wymagana przez http.server
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        self.server.requests.append(json.loads(raw.decode("utf-8")) if raw else {})
+        status, payload = (
+            self.server.replies.pop(0) if self.server.replies else self.server.reply
+        )
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):  # cisza w testach
+        pass
+
+
+def _tool_call_payload(name, args, call_id, content=""):
+    return {
+        "id": "cmpl-1",
+        "model": "m-test",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": json.dumps(args, ensure_ascii=False),
+                            },
+                        }
+                    ],
+                },
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    }
+
+
+class InterruptedPackTest(WorkspaceCase):
+    """Resume po crashu w środku paczki: zero fałszywych anomalii (review T29).
+
+    Kształt przerwanej paczki z T14: `provider_decision` z dwoma wywołaniami
+    i brakujące odpowiedzi domyka `_close_tool_calls` syntetykiem
+    `INTERRUPTED` — historia jest spójna (każde `tool_call_id` ma odpowiedź),
+    a inspektor nie zgłasza `tool_call_without_response` za wołania, które
+    nigdy nie padły.
+    """
+
+    def _assert_history_coherent(self, session_id) -> None:
+        history = sessions_mod.load_history(self.ws, session_id)
+        pending: list[str] = []
+        for message in history:
+            for call in message.get("tool_calls") or []:
+                pending.append(str(call.get("id")))
+            if message.get("role") == "tool":
+                self.assertIn(str(message.get("tool_call_id")), pending)
+                pending.remove(str(message.get("tool_call_id")))
+        self.assertEqual(pending, [])
+
+    def test_fixture_two_calls_one_result_has_no_false_anomaly(self) -> None:
+        _write_transcript(
+            self.ws, "s-pack",
+            [
+                {"kind": "task_start", "data": {"task": "dwa zapisy"}},
+                {
+                    "kind": "provider_decision",
+                    "data": {
+                        "step": 1, "tool": "", "args": {}, "finish": False,
+                        "thought": "robie dwie rzeczy", "usage": {},
+                        "calls": [
+                            {"name": "fs.write",
+                             "args": {"path": "a.txt", "content": "x"},
+                             "id": "call-1"},
+                            {"name": "fs.append",
+                             "args": {"path": "b.txt", "content": "y"},
+                             "id": "call-2"},
+                        ],
+                    },
+                },
+                {"kind": "tool_call",
+                 "data": {"step": 1, "tool": "fs.write",
+                          "args": {"path": "a.txt", "content": "x"}}},
+                {"kind": "tool_result",
+                 "data": {"step": 1, "tool": "fs.write", "ok": True,
+                          "code": None, "bytes": 1, "output": {"path": "a.txt"}}},
+                {"kind": "task_end",
+                 "data": {"status": "UNKNOWN", "reason": "crash"}},
+            ],
+        )
+        history = sessions_mod.load_history(self.ws, "s-pack")
+        interrupted = [
+            m for m in history
+            if m.get("role") == "tool" and "INTERRUPTED" in m.get("content", "")
+        ]
+        self.assertEqual(len(interrupted), 1)
+        self.assertEqual(interrupted[0]["tool_call_id"], "call-2")
+        self._assert_history_coherent("s-pack")
+        summary = observe_mod.summarize_session(self.ws, "s-pack")
+        codes = [item["code"] for item in summary["anomalies"]]
+        self.assertNotIn("tool_call_without_response", codes)
+
+    def test_real_mid_pack_crash_shape_has_no_false_anomaly(self) -> None:
+        store = store_mod.Store.for_workspace(self.ws)
+        store.init()
+        store.create_session("s-mid", "dwa zapisy")
+        store.create_task("s-mid", "s-mid", "dwa zapisy", "running")
+        first = {"path": "a.txt", "content": "alfa"}
+        second = {"path": "b.txt", "content": "beta"}
+        store.proposed(
+            "s-mid", 1, "fs.write", json.dumps(first, ensure_ascii=False, sort_keys=True)
+        )
+        store.complete(
+            "s-mid", 1,
+            json.dumps({"ok": True, "code": None, "bytes": 1,
+                        "output": {"path": "a.txt"}}),
+        )
+        store.proposed(
+            "s-mid", 2, "fs.append",
+            json.dumps(second, ensure_ascii=False, sort_keys=True),
+        )
+        lines: list[str] = []
+        outcome = loop_mod.run_task(
+            "dwa zapisy", self.ws, client=FakeClient(self.ws),
+            provider=SimpleStub(
+                [
+                    Decision(
+                        tool_calls=[
+                            ToolCall("fs.write", first, "call-1"),
+                            ToolCall("fs.append", second, "call-2"),
+                        ],
+                        thought="dwa zapisy",
+                    ),
+                    Decision(finish=True, content="koniec"),
+                ]
+            ),
+            session_id="s-mid", out=lines.append,
+            events=EventStream(lines.append),
+        )
+        self.assertEqual(outcome.status, loop_mod.UNKNOWN)
+        self._assert_history_coherent("s-mid")
+        summary = observe_mod.summarize_session(self.ws, "s-mid")
+        codes = [item["code"] for item in summary["anomalies"]]
+        self.assertNotIn("tool_call_without_response", codes)
+        hanging = [
+            item for item in summary["anomalies"]
+            if item["code"] == "proposed_without_done"
+        ]
+        self.assertEqual([item["step"] for item in hanging], [2])
+
+
+class SimpleStub:
+    """Atrapa providera bez sekretu (decyzje z listy)."""
+
+    def __init__(self, decisions) -> None:
+        self.decisions = list(decisions)
+        self.calls: list[tuple] = []
+        self.config = None
+
+    def chat(self, messages, tools):
+        self.calls.append((messages, tools))
+        item = self.decisions.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class CanaryEndToEndTest(WorkspaceCase):
+    """Sekret kończy w `--observe --json` jako `[REDACTED]` (review T29).
+
+    Klucz API idzie przez `run_host --provider openai` do lokalnego mocka
+    (jak `test_provider.py::CliProviderTest`, zero sieci i modelu), a potem
+    ta sama sesja jest odczytana przez `--observe --json`.
+    """
+
+    CANARY = "e2e-canary-t29-4d2f8a1c0b"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _QuietHandler)
+        self.server.requests = []
+        self.server.reply = (200, {})
+        self.server.replies = []
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop)
+        self.base = "http://127.0.0.1:{}/v1".format(self.server.server_address[1])
+
+    def _stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+    def test_secret_travels_redacted_into_observe_json(self) -> None:
+        require_binary(self)
+        key = self.CANARY
+        self.server.replies = [
+            (200, _tool_call_payload(
+                "fs.write", {"path": "a.txt", "content": "alfa"},
+                "call-1", content="mysl " + key,
+            )),
+            (200, {"choices": [{"message": {"role": "assistant",
+                                            "content": "gotowe " + key}}],
+                   "usage": {"total_tokens": 12}}),
+        ]
+        env = host_env(
+            ARNDTAI_API_KEY=key,
+            ARNDTAI_BASE_URL=self.base,
+            ARNDTAI_MODEL="m-test",
+        )
+        run = run_host(
+            ["-w", str(self.ws), "--provider", "openai", "--max-steps", "3",
+             "zapisz a.txt"],
+            env=env,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        session = [
+            line.split("SESSION ", 1)[1].strip()
+            for line in run.stdout.splitlines()
+            if line.startswith("SESSION ")
+        ][0]
+        self.assertNotIn(key, run.stdout)
+        self.assertNotIn(key, run.stderr)
+        observed = run_host(["-w", str(self.ws), "--observe", session, "--json"])
+        self.assertEqual(observed.returncode, 0, observed.stdout + observed.stderr)
+        payload = json.loads(observed.stdout)
+        self.assertEqual(payload["v"], observe_mod.REPORT_VERSION)
+        dumped = json.dumps(payload, ensure_ascii=False)
+        self.assertNotIn(key, dumped)
+        self.assertIn("[REDACTED]", dumped)
 
 
 if __name__ == "__main__":

@@ -57,7 +57,6 @@ po crashu). Inspektor nigdy nie naprawia, nie wznawia, nie czyści —
 do tego są `--resume`, `--session` i `--run`.
 
 ## 5. Anomalie (first-class)
-
 `summarize_session` zwraca je jawnie; CLI drukuje przed metrykami:
 
 - `missing_stop_check` — transkrypt bez terminalnego `STOP_CHECK`
@@ -72,3 +71,14 @@ do tego są `--resume`, `--session` i `--run`.
 mówi „efekt mógł zajść, nie powtarzaj", drugie „nic nie wykonano,
 człowiek wymagany". Macierz w `host/tests/test_behavior_matrix.py`
 (46 testów) pokrywa każde zachowanie osobno, na journal/transkrypcie/DB.
+
+## 6. Wersja kontraktu
+
+Raporty JSON (`--observe --json`, `--observe-workspace --json`) niosą
+`v: 1` (`host/ardntai_py/observe.py::REPORT_VERSION`); tabele pól w
+`host/README.md` (sekcja Obserwowalność). Niekompatybilna zmiana pól
+podbija `v` — konsument czyta wersję zamiast zgadywać (jak `v` w
+`--since-checkin`). Przerwana paczka (T14, `INTERRUPTED`) nie daje
+fałszywego `tool_call_without_response`: wołania, które nigdy nie padły,
+nie są „bez odpowiedzi" — pokryte testem na fixturze i na prawdziwym
+kształcie crashu w `host/tests/test_observe.py`.

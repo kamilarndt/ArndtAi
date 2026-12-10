@@ -776,6 +776,36 @@ Semantyka:
   `abandoned`), `unfinished_turn` (wiele tur w `running`);
 - nie łączy się z zadaniem, stdin, tickiem, eventami, review, sesją
   ani kontekstem (błąd użycia, exit 2); `--json` przełącza format.
+- wersja kształtu: oba raporty JSON niosą `v: 1`
+  (`host/ardntai_py/observe.py::REPORT_VERSION`); niekompatybilna zmiana
+  pól podbija `v`, konsument czyta wersję zamiast zgadywać.
+
+Format JSON (`--observe <id> --json`):
+
+| pole | typ |
+|---|---|
+| `v` | int = 1 (wersja kształtu raportu) |
+| `session_id` | str |
+| `task` | str (zadanie pierwszej tury) |
+| `status` | str (`DONE`, `FAILED`, …, `RUNNING` gdy brak `task_end`) |
+| `metrics` | `{decisions, tool_calls, denied, needs_human, spam, unknown, retries, trigger, hillclimb_attempts, review_decisions, tokens, cost}` — wszystko int |
+| `duration_s` | int (ostatni minus pierwszy `at`) |
+| `steps` | lista `{step, tool, status, has_result}` z SQLite |
+| `turns` | lista `{id, task, status}` z SQLite |
+| `timeline` | lista `{at, kind, step?, summary}` w kolejności zapisu |
+| `anomalies` | lista `{code, detail, step?}` |
+
+Format JSON (`--observe-workspace --json`):
+
+| pole | typ |
+|---|---|
+| `v` | int = 1 (wersja kształtu raportu) |
+| `workspace` | str |
+| `sessions` | int |
+| `by_status` | `{status: liczba}` |
+| `totals` | `{decisions, tool_calls, denied, unknown, needs_human, spam, tokens}` — wszystko int |
+| `sessions_with_anomalies` | int |
+| `sessions_list` | lista `{id, task, status, steps, tool_calls, denied, turns, anomalies}` |
 
 ## Szablony startowe: `--init` (T19, #24)
 

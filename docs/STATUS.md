@@ -22,7 +22,7 @@
   review accept/reject, hill-climb pass/fail/budget, consolidate
   rollup+cap, routing fallback, 401 z jednym error, canary sekretu, pusta
   odpowiedź, 9 tool_calls, `--session` nieznane) + 11 w
-  `host/tests/test_observe.py`; host **452 (skip 1 z binarką, 52 bez)**;
+  `host/tests/test_observe.py`; host **455 (skip 1 z binarką, 52 bez)**;
   `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
 
 ## 2026-12-10 — T19: szablony startowe (host, #24)

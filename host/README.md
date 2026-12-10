@@ -818,25 +818,33 @@ wybór jawny, budżet pod kontrolą:
 Konfig: `<ws>/.agent/routing.json` (reguły `{read, write, critical}` po
 `{provider, model, max_steps}`, `budget_tokens`, `fallback`) albo sekcja
 `routing` w profilu; `--routing-file` wskazuje jawny plik, a
-`--budget-tokens` przebija budżet z konfigu. **Brak konfigu = dzisiejsze
-zachowanie.** Zły JSON albo zły kształt to `RoutingError` (exit 2, zero
-efektu).
+`--budget-tokens` przebija budżet z konfigu. `--routing-file` to **zaufane
+wejście** (jak `--persona-file`): jawna ścieżka bez containmentu, świadoma
+decyzja wywołującego; domyślny `.agent/routing.json` leży w workspace.
+**Brak konfigu = dzisiejsze zachowanie.** Zły JSON albo zły kształt to
+`RoutingError` (exit 2, zero efektu). Ścieżka review (`--review-accept`)
+ładuje tę samą politykę (z `--routing-file`, gdy podano), więc ślad
+`critical` jest spójny ze zwykłą turą.
 
 Licznik: `usage` providera jest sumowane w `UsageLedger` (tokeny +
 szacunkowy koszt); przebicie `budget_tokens` zatrzymuje turę jako
 `FAILED_BUDGET` z wpisem `budget_exceeded` w transkrypcie (stop, nie ciche
 cięcie). Fallback: błąd providera (timeout / 5xx / auth / zły JSON) → RAZ
 retry na tańszym (mock zawsze dostępny offline), potem `FAILED` z powodem
-obu prób (bez pętli). Ślad: wybrana trasa (`provider`/`model`/`powód`)
+obu prób (bez pętli). Retry dotyczy **jednej decyzji** `chat()`: kolejna
+decyzja tury znów próbuje primary, więc historia może mieszać modele
+(primary + fallback), a licznik `retries` rośnie; ślad `route` pokazuje
+zawsze trasę primary (wybraną przed turą). Ślad: wybrana trasa (`provider`/`model`/`powód`)
 w `task_start` i `provider_decision` (`route`), `--show-context` drukuje
 `ROUTING` i `USAGE`. Trasa `critical` jest też logowana przy
 `--review-accept` (`route` we wpisie `review_decision`).
 
-Testy: `host/tests/test_routing.py` (16, stub providera, zero sieci: read
+Testy: `host/tests/test_routing.py` (18, stub providera, zero sieci: read
 vs write, critical przy kryterium, default bez konfigu, fail-closed,
-budżet stop z wpisem, fallback raz + `FAILED` z powodem, licznik
-w transkrypcie, mock offline, review-accept `critical`, `--show-context`,
-zły plik → exit 2).
+budżet stop z wpisem, fallback raz + `FAILED` z powodem, fallback
+per-decyzja (2× retry, ślad spójny), licznik w transkrypcie, mock offline,
+review-accept `critical` i `--routing-file` w ścieżce review,
+`--show-context`, zły plik → exit 2).
 
 ## Poza zakresem T2 (świadomie)
 

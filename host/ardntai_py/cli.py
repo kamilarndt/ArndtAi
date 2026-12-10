@@ -168,8 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--routing-file",
         default=None,
         metavar="PLIK",
-        help="jawna sciezka do routing.json (domyslnie <ws>/.agent/routing.json);"
-        " brak pliku = dzisiejsze zachowanie",
+        help="zaufane wejscie: jawna sciezka do routing.json (bez containment);"
+        " domyslnie <ws>/.agent/routing.json, brak pliku = dzisiejsze zachowanie",
     )
     parser.add_argument(
         "--budget-tokens",
@@ -485,6 +485,14 @@ def _run_review(args, workspace: Path) -> int:
         return 0
 
     # --review-accept: jedyny tryb z efektem — potrzebny perimetr.
+    # Polityka PRZED spawnem: zły konfig to exit 2 bez żadnych efektów.
+    try:
+        # Ta sama polityka co zwykła tura — z jawnym plikiem, gdy podano
+        # `--routing-file` (zaufane wejście, jak `--persona-file`).
+        policy = routing_mod.load_policy(workspace, explicit=args.routing_file)
+    except routing_mod.RoutingError as exc:
+        print("FAILED routing: {}".format(exc), file=sys.stderr)
+        return 2
     try:
         client = McpClient.spawn(workspace, Path(args.bin) if args.bin else None)
     except McpError as exc:
@@ -492,11 +500,6 @@ def _run_review(args, workspace: Path) -> int:
         return 4
     try:
         store = Store.for_workspace(workspace)
-        try:
-            policy = routing_mod.load_policy(workspace)
-        except routing_mod.RoutingError as exc:
-            print("FAILED routing: {}".format(exc), file=sys.stderr)
-            return 2
         result = review_mod.accept_and_run(
             workspace,
             args.review_accept,

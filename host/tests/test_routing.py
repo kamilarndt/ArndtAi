@@ -273,6 +273,35 @@ class RoutingTest(WorkspaceCase):
         self.assertEqual(decision["route"]["kind"], "critical")
         self.assertEqual(decision["route"]["model"], "strong")
 
+    def test_fallback_per_decision_not_sticky_two_rounds_fail(self):
+        # Retry dotyczy JEDNEJ decyzji: decyzja 1 (primary pada → fallback
+        # pisze → krok done), decyzja 2 ZNÓW próbuje primary (nie sticky)
+        # → pada → fallback pada → FAILED z powodem obu prób.
+        primary = StubProvider(
+            [ProviderError("timeout-1"), ProviderError("timeout-2")]
+        )
+        fallback = StubProvider(
+            [write_decision(10, "f1"), ProviderError("boom-500")]
+        )
+        outcome = loop_mod.run_task(
+            "zadanie", self.ws, client=FakeClient(), provider=primary,
+            routing=self.policy(), fallback_provider=fallback,
+        )
+        self.assertEqual(outcome.status, loop_mod.FAILED)
+        self.assertIn("primary", outcome.reason)
+        self.assertIn("fallback", outcome.reason)
+        self.assertEqual((primary.calls, fallback.calls), (2, 2))
+        lines = transcript_lines(self.ws, outcome.session_id)
+        retries = [line for line in lines if line.get("kind") == "provider_fallback"]
+        self.assertEqual(len(retries), 2)
+        start = find(lines, "task_start")
+        decisions = [line for line in lines if line.get("kind") == "provider_decision"]
+        self.assertTrue(decisions)
+        for decision in decisions:
+            # Ślad spójny: każda decyzja niesie trasę primary z task_start.
+            self.assertEqual(decision["route"], start["route"])
+        self.assertEqual(start["route"]["kind"], "write")
+
     # -- CLI: --show-context pokazuje licznik -----------------------------------
     def test_show_context_prints_routing_and_usage(self):
         proc = run_host(["-w", str(self.ws), "--show-context", "read a.txt"])
@@ -287,6 +316,17 @@ class RoutingTest(WorkspaceCase):
             ["-w", str(self.ws), "--routing-file", str(bad), "--show-context", "read a.txt"]
         )
         self.assertEqual(proc.returncode, 2)
+
+    def test_review_accept_uses_routing_file(self):
+        bad = self.ws / "bad-routing.json"
+        bad.write_text("{nie json", encoding="utf-8")
+        # Zły konfig wychodzi PRZED spawnem perimetru: exit 2 bez binarki.
+        proc = run_host(
+            ["-w", str(self.ws), "--routing-file", str(bad),
+             "--review-accept", "r-nieistnieje"]
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("FAILED routing", proc.stderr)
 
 
 if __name__ == "__main__":

@@ -1284,18 +1284,21 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   STATUS.md=99349dc068e4e2cd7c91b915a0c3d414147fe749efa19acc5061e0028fe8e443.
 - [x] G60: tiered routing i budżet sesji (T18, #23)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: Rust bez zmian (331 unit + 43 integration, 0 failed); host 399
-          (skip 1, live; +16 w `test_routing.py` na stubie providera, zero
+  EXPECT: Rust bez zmian (331 unit + 43 integration, 0 failed); host 401
+          (skip 1, live; +18 w `test_routing.py` na stubie providera, zero
           sieci): read-plan → `read`/cheap, write-plan → `write`/default,
           criterion → `critical`/strong, brak konfigu = default bez cięć,
           zły JSON/zły kształt i zły plik w CLI → `RoutingError`/exit 2,
           budżet 150 przy 2×100 → `FAILED_BUDGET` z wpisem
           `budget_exceeded` i 1 wykonanym krokiem, fallback RAZ (sukces po
-          retry / `FAILED` z powodem obu prób, zero pętli), trasa w
+          retry / `FAILED` z powodem obu prób, zero pętli), fallback
+          per-decyzja (2 decyzje → 2×(1+1) wywołań, `retries` rośnie,
+          `route` primary spójne w każdej `provider_decision`), trasa w
           `task_start` i `provider_decision` + usage w `task_end`,
-          review-accept loguje `critical`, mock fallback offline bez klucza,
-          `--show-context` drukuje `ROUTING`/`USAGE`; `make verify-full`
-          zielone, zero nowych zależności.
+          review-accept loguje `critical` i honoruje `--routing-file`
+          (zły plik → exit 2 przed spawnem), mock fallback offline bez
+          klucza, `--show-context` drukuje `ROUTING`/`USAGE`; `make
+          verify-full` zielone, zero nowych zależności.
   CWD: .
   EVIDENCE: 2026-12-10 — `host/ardntai_py/routing.py` (nowy): `READ_TOOLS`,
           `classify_tools` (plan) / `classify_task_text` (heurystyka ścieżki
@@ -1310,14 +1313,19 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
           `provider_fallback` i `budget_exceeded` w transkrypcie, budżet
           sprawdzany po każdej decyzji w `_run_agent`. `review.accept_and_run(
           routing)` loguje trasę `critical` w `review_decision`. `cli`:
-          `--routing-file`, `--budget-tokens` (>= 1), auto-load
-          `.agent/routing.json`, override modelu openai per zadanie,
-          `ROUTING`/`USAGE` w `--show-context`. `host/README.md` (sekcja T18
-          + `routing.py` w układzie), `docs/STATUS.md` (sekcja T18, host 399).
+          `--routing-file` (zaufane wejście jak `--persona-file`: jawna
+          ścieżka bez containmentu; domyślny `.agent/routing.json` w
+          workspace; ścieżka review ładuje tę samą politykę PRZED spawnem),
+          `--budget-tokens` (>= 1), auto-load `.agent/routing.json`,
+          override modelu openai per zadanie, `ROUTING`/`USAGE` w
+          `--show-context`. Retry per-decyzja: każda decyzja `chat()` znów
+          próbuje primary (historia może mieszać modele, `retries` rośnie),
+          ślad `route` zawsze primary. `host/README.md` (sekcja T18
+          + `routing.py` w układzie), `docs/STATUS.md` (sekcja T18, host 401).
   sha256: routing.py=c00938abebf197b2eb6471044d0c4a75ad214fb0134b614b2a72179f5848a33f,
           loop.py=87fb999a640430cacecb7cbf9fed66cd1edb8de8829978301219f64158dea42e,
-          cli.py=389fb0b57e477e7e5ff6dcddeb8c3500526ad3b8e969c0dbe64569c16e9cd9fa,
+          cli.py=75f74256d7db2e934f072c649edc99cc79c7dee335798bbb5c58e969c4a16632,
           review.py=1da97dbba7ce86e804119d640f6ad603cfa59cc92ab2dce29faca3b62bc69d09,
-          test_routing.py=24e2101143494eb3cf9002eb2110544da44d78ff0965db5764640fe2158ff595,
-          README.md=4cc10778428d2193ca27dd1cb9eccf65909e6cda6b0f319a8a24148f15c88b6b,
-          STATUS.md=23f4d5e805a491cf2808ddfa22ec10c0bf12e49511775159eacdc0ea5634c374.
+          test_routing.py=d4e0fb942e3769d7a9684e8e2a531cc8b5673f9ee67870b32a484a94e5b608ac,
+          README.md=b38fa7ce31f320c427b635ca20f4418d187ea0adecf1c713e2692b20754f4057,
+          STATUS.md=72194e43424af9e3cf99336622c93b251f0af71c84f1ea8f7a8a1b42ec2ce3cd.

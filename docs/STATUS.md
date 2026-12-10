@@ -456,7 +456,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G59, G61–G66. Host: 415 testów.
+   G39, G41–G56, G59, G61–G66, G71. Host: 415 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst
@@ -606,3 +606,27 @@ Perimetr bez schematów nie startuje — to świadome fail-closed: awaria
 `FAILED_ERROR`, bez żadnego efektu. Kontrakt v0.3 (T3); negocjacja wersji:
 ten sam major i minor serwera ≤ minor klienta (serwer 0.1 akceptowany,
 1.0 odrzucany).
+
+## Vendoring grok-build: klocki markdown/TUI (2026-12-10, G71)
+
+`third_party/` — 4 crate'y z mirroru `/home/karndt/projects/_refs/grok-build`
+(`SOURCE_REV 559751fdcec02d413e4c57c8832ab275e4f44980`, stan 2026-11-14),
+Apache-2.0 (SpaceXAI): `markdown-core/`, `markdown/`, `ratatui-inline/`,
+`ratatui-textarea/` (oryginalne nazwy pakietów `xai-grok-*`, `src/`
+identyczne z mirroru — `diff -r` czysty; pominięte `target/.git/fuzz/benches/bin`).
+Celowo poza zakresem: `pager-render` (runtime tokio), `shared` (hub),
+`config` (crypto) — decyzja S800 VENDOR-CZĘŚĆ.
+Podpięcie: path-dependencies w `app/Cargo.toml` (`default-features = false`,
+`markdown` bez `playground`); `rust-version` 1.80 → **1.94** (= pin mirroru
+`rust-toolchain.toml`; minimum edition 2024 to 1.85, ale niższych wersji nie
+zweryfikowano). Atrybucja: `third_party/README.md`, `LICENSE.grok-build`,
+`NOTICE.ratatui-inline/textrea`, `THIRD-PARTY-NOTICES.vendored` (91 wpisów
+z mirroru; brak tylko 4 klocków first-party).
+Dowód: `app/tests/vendor_markdown_smoke.rs` (nagłówek/kod/tabela/link przez
+`render_markdown_ratatui_full`, bez TUI). Stan: 331 unit + 43 integration
++ 1 smoke (0 failed); host 395 (skip 1); `make verify` zielone.
+`make verify-full`: fmt czyste, clippy CZERWONE na 2 pre-existing lintach
+(`tui.rs:3987`, `markdown/tests.rs:558` — pliki spoza tego ticketa, nowe
+linty toolchainu 1.99.1; repo nie ma pinu toolchainu). Build: 12,5 s
+przed → 15,9 s pierwszy po (warm no-op 0,07 s); `cargo build --offline`
+bez sieci, `Cargo.lock` zero źródeł `git` (tylko crates.io + path).

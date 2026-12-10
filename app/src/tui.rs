@@ -3984,7 +3984,7 @@ impl App {
         };
         let offset = cur_row.saturating_sub(visible.saturating_sub(1));
         let fg_style = Style::default().fg(FG).bg(BG);
-        let blink_on = (self.tick_count / 10) % 2 == 0;
+        let blink_on = (self.tick_count / 10).is_multiple_of(2);
         let cursor_style = if focused && blink_on {
             Style::default().fg(BG).bg(FG_DARK)
         } else {

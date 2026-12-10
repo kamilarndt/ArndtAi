@@ -1,0 +1,42 @@
+[package]
+name = "xai-ratatui-inline"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "Apache-2.0"
+authors = ["xAI"]
+
+# Vendored: wlasny root workspace + jawne wersje z roota mirroru.
+# [[bench]] usuniety mechanicznie (benches/ wykluczone z vendoringu);
+# kod src/ nietkniety.
+[workspace]
+
+[dependencies]
+# ANSI escape parsing for the line splitter (production). Same VTE-style
+# state machine family as the prior termwiz-based parser; already present in
+# the shipped dependency tree via anstream/clap.
+anstyle-parse = "0.2"
+crossterm = "0.28"
+ratatui = "0.29"
+unicode-width = "0.2"
+
+[dev-dependencies]
+ansi-width = "0.1"
+anyhow = "1"
+colored_json = "5"
+criterion = "0.6"
+lipsum = "0.9"
+serde_json = "1"
+# Dev-only reference implementation for tests/segment_differential.rs.
+# Not linked into shipped binaries.
+termwiz = { version = "0.23", default-features = false }
+
+[features]
+scrolling-regions = [
+    "ratatui/scrolling-regions",
+] # required for terminal fork only
+# Exposes frame-inspection helpers (`Terminal::completed_buffer`) to downstream crates' test builds.
+test-support = []
+# CI builds a single shared rlib variant per crate, so the pager's CI test target links the same
+# lib as production; the helper is read-only and inert unless called.
+default-bazel = ["test-support"]

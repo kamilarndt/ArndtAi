@@ -1833,3 +1833,54 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
           mcp.md=7a658aea1869d0b2d194741ea5abcda720aca86aef7205126909410414cec195,
           README.md=a728013be2d3064aaae0099db755876c552542af380f7fa10bf0d9a25106ac1b,
           STATUS.md=76377507f3382063a441ed09d2457e697e4b7259bff4c58818e1cba05df253da.
+- [x] G75: input na zwendoriowanych widgetach + DNS-timeout i chunked (T33, #37; follow-up T27)
+  CHECK: cd app && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: Rust 379 unit + 43 integration + 1 smoke (0 failed; +8 TUI, +2
+           webfetch, +1 markdown); host 595 (skip 1, bez zmian); `make
+           verify-full` zielone, zero nowych zaleznosci (tylko
+           `xai-ratatui-textarea` i `unicode-width` z Cargo.toml, obie juz
+           zwendoriowane/w repo); kontrakt wizualny bez zmian (5 zrzutow
+           960x608: 0 px diff vs main).
+  CWD: .
+  EVIDENCE: 2026-12-10 — `app/src/tui.rs`: bufor composera to
+           `xai-ratatui-textarea` (tekst/kursor Bajty/undo w widgecie;
+           klawiszologia bez zmian; `draw_prompt` bez zmian);
+           `EnableBracketedPaste` + `Event::Paste` → `on_paste` (paste ≠
+           Enter; modal zjada wklejke); `submit_text` spłaszcza `\n` do
+           spacji; `composer_grid`/`composer_cursor_row_col`/`put_text_w`/
+           `truncate_w` licza kolumny ekranowe (CJK = 2); `finish_host_turn`
+           → `request_refresh` (watek roboczy) + `poll_refresh` w `poll`;
+           `search_hits_in`/`apply_search_jump` (1 przebudowa na klawisz);
+           `draw_scrollback` zwraca wiersze kadru (`draw_search`/
+           `draw_search_bar` bez wlasnej przebudowy); licznik `rows_builds`.
+           `app/src/markdown.rs`: `Cache` LRU (`order: VecDeque`, limit
+           `CACHE_MAX_BLOCKS` = 256, dotkniecie odswieza pozycje) zamiast
+           clear-all przy 64. `app/src/webfetch.rs`: `resolve_under_deadline`
+           (watek + `recv_timeout(remaining)`; blad = DENIED, termin =
+           TIMEOUT) + connect na resztce deadlinu; testy: `chunked_body_
+           is_passed_through_raw_without_decoding` (ramki w tresci),
+           `hanging_dns_does_not_escape_timeout_ms` (`.invalid`, 1500 ms).
+           Pomiary (bench 30× recompute+kadr, 200 blokow Thought; maszyna
+           dev): start `App::new` 0.4 ms (bez zmian); klawisz szukania 31.5
+           ms → 6.4 ms (~5x); przebudowy `rows()` 4→2 na klawisz, 5→2 na
+           `n`/`N` (test `search_keystroke_rebuilds_rows_once`); w stanie
+           ustalonym 0 parsowan markdown na klawisz (LRU trzyma 200 < 256;
+           przedtem clear-all wymuszal reparse). Koniec tury hosta:
+           `--list-sessions` 154 ms + `--since-checkin` 92 ms na watku UI →
+           0 ms blokady (test: `finish_host_turn` + `poll` < 1 s przy 3 s
+           spiacym hoscie, wynik dowieziony w tle). Zrzuty session/list/
+           search/hints/welcome: 0 px diff vs main 43cc5c2 z tego samego
+           katalogu (z roznych katalogow: falszywe diffy — shoty biora
+           workspace z CWD; main-vs-main z tego samego katalogu: 0 px).
+           Naprawione przy okazji: Enter z tekstem na dashboardzie otwiera
+           sesje Z zadaniem (przedtem tekst ginal; docs mowily inaczej).
+           `docs/TUI.md` (sekcje paste/composer/tlo), `docs/STATUS.md`
+           (wpis T33).
+  sha256: tui.rs=9ea46c89e894cbd90e918727bf504c32931eecc660ee0a341c25b22ab7126296,
+          markdown.rs=b22c03761150232a41113287741855f373e4a575bb6417427da40a8d8c1157d8,
+          webfetch.rs=b4cdc089a23ce99899a90608ca696da76e1e557a4cba00097034e6ba7d473911,
+          TUI.md=b8c3ac28b1ef5d4614e5b6c66e76c72c5689a9c8fa24ec7ec97a87c8f0b6caf8,
+          STATUS.md=af58dd4ef28d5da0bad6df54791130aa1672177da9ccd67f2ac9323776ca1fc4,
+          tests.rs=f88e96fe5d73477ebb7aeaa118e035cb0f746bb740c093405fc1a3812d6627ef.
+  NOTE: hashe liczone przed dopisaniem G75 do `GATES.md` (sam wpis zmienia
+  hash bramki, jak w G56/G63/G71/G72/G73/G74).

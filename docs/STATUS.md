@@ -1,5 +1,37 @@
 # Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
+## 2026-12-10 — T33: input na zwendoriowanych widgetach (app, #37)
+
+- Bufor composera to `xai-ratatui-textarea` (path-dep już był w `Cargo.toml`,
+  jak markdown w T30): tekst + kursor + undo należą do widgetu; klawiszologia
+  bez zmian (Enter submit, Ctrl+C/Ctrl+D, historia, `/` komendy), rysowanie
+  starym `draw_prompt`. Bracketed paste (`EnableBracketedPaste` +
+  `Event::Paste`): wklejka wielolinijkowa trafia do bufora jako tekst
+  (`\n` ≠ Enter, zero submitów); wysyłka spłaszcza nowe linie do spacji
+  (stdin hosta i rejestr są liniowe). CJK/emoji w inpucie liczone szerokością
+  ekranową (`unicode-width`), jak scrollback.
+- Koniec tury hosta nie spawnuje synchronicznie na wątku UI (`--list-sessions`
+  ~154 ms + `--since-checkin` ~92 ms): `finish_host_turn` podnosi flagę, `poll`
+  startuje wątek roboczy i odbiera wynik kanałem. Klawisz szukania rebuilduje
+  `rows()` 1× zamiast 2× (kadr dokłada 1× ze scrollbacku zamiast 2×: 4→2 na
+  klawisz, 5→2 na `n`/`N`); cache markdown to LRU 256 zamiast clear-all przy
+  64 (gorący Thought przeżywa). Przy 200 blokach markdown klawisz szukania
+  (recompute + kadr): 31.5 ms → 6.4 ms.
+- Follow-up T27 w tym samym branchu: DNS idzie pod deadline (`timeout_ms`,
+  wątek roboczy + `recv_timeout`; wiszący resolver daje TIMEOUT, nie
+  wielosekundowy blok) + test, że `chunked` leci surowo (ramki w treści, v1
+  nie dekoduje — udokumentowane).
+- Dowód: Rust **379 unit + 43 integration** (+8 TUI: paste wielolinijkowy,
+  `/quit` w paste, modal zjada wklejkę, CJK, spłaszczanie, historia, 1×
+  rebuild, tło bez blokady; +2 webfetch: DNS-timeout, chunked; +1 markdown
+  LRU); host bez zmian; `make verify-full` zielone (fmt + clippy
+  `-D warnings`); zero zależności spoza third_party. Zrzuty session/list/
+  search/hints/welcome 960×608: 0 px diff vs main z tego samego katalogu
+  (pomiar z różnych katalogów dawał fałszywe diffy — shoty biorą workspace
+  z CWD).
+- Naprawione przy okazji: Enter z tekstem na dashboardzie otwiera sesję z tym
+  zadaniem (przedtem tekst ginął po cichu, wbrew docs).
+
 ## 2026-12-10 — T30: markdown na zwendoriowanym pipeline (app, #35)
 
 - `app/src/markdown.rs` nie parsuje już ręcznie: strukturę dokumentu daje

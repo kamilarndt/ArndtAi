@@ -1,5 +1,30 @@
 # Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
+## 2026-12-10 — T29: obserwowalność + macierz behawioralna (host, #34)
+
+- Inspektor read-only (`host/ardntai_py/observe.py`): `summarize_session`
+  (metryki per sesja + oś czasu + anomalie first-class:
+  `missing_stop_check`, `tool_call_without_response`,
+  `proposed_without_done`, `unfinished_turn`) i `summarize_workspace`
+  (agregat + lista sesji ze statusami). Zero pisania: SQLite w `mode=ro`,
+  brak `mkdir`/`INSERT`/pointerów — dowód w teście (świeży workspace bez
+  `.agent`, brak tworzenia plików).
+- CLI: `--observe <id>` (tekst/`--json`, nieznana sesja = exit 2) i
+  `--observe-workspace` (tekst/`--json`). Osobne tryby jak
+  `--list-sessions`; nie łączą się z zadaniem ani stanem.
+- Projekt w `docs/OBSERVABILITY.md` (taksonomia: eventy strumienia +
+  transkrypt + wiersze SQLite; metryki; ślady; read-only vs zachowanie;
+  anomalie).
+- Dowód: 46 testów w `host/tests/test_behavior_matrix.py` (każdy wiersz
+  macierzy osobno, asercje na journal/transkrypcie/DB: plan, DENIED,
+  SCHEMA_ERROR, FAILED_STORE, UNKNOWN transportu, crash→resume,
+  judge real/spam/niebezpieczne/NEEDS_HUMAN, trigger fire/suppress/dedupe,
+  review accept/reject, hill-climb pass/fail/budget, consolidate
+  rollup+cap, routing fallback, 401 z jednym error, canary sekretu, pusta
+  odpowiedź, 9 tool_calls, `--session` nieznane) + 11 w
+  `host/tests/test_observe.py`; host **452 (skip 1 z binarką, 52 bez)**;
+  `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
+
 ## 2026-12-10 — T19: szablony startowe (host, #24)
 
 - Trzy szablony w `templates/`: `pilot-badacz` (profil `research`, pamięć

@@ -1311,3 +1311,45 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_hillclimb.py=2a2002760cc8fffba5b906a9338fba29ad9a5d11990b06f126849bd701bfd993,
   README.md=7bb698397132a73e710e53f3b5a4d4d825dba08b1d6e9999f50ed94d1e7360fa,
   STATUS.md=99349dc068e4e2cd7c91b915a0c3d414147fe749efa19acc5061e0028fe8e443.
+
+- [x] G67: obserwowalność zachowań + macierz 46 testów (T29, #34)
+  CHECK: cd host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: 331 unit + 43 integration (0 failed; Rust bez zmian); host 452
+          (skip 1 z zbudowaną binarką perimetru, 52 bez; +57 względem 395: 46 w
+          `host/tests/test_behavior_matrix.py`, 11 w `host/tests/test_observe.py`);
+          `make verify-full` zielone (fmt --check i clippy -D warnings czyste),
+          zero nowych zależności (host: stdlib), bez sieci i modelu w testach.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/observe.py` (nowy): inspektor
+          read-only — `summarize_session(workspace, session_id)` (metryki per
+          sesja, oś czasu w kolejności zapisu, anomalie first-class:
+          `missing_stop_check`, `tool_call_without_response`,
+          `proposed_without_done`, `unfinished_turn`) i
+          `summarize_workspace(workspace)` (agregat + lista sesji ze statusami).
+          SQLite wyłącznie `mode=ro`, transkrypt zwykłym odczytem, zero
+          `mkdir`/`INSERT`/pointerów. `host/ardntai_py/cli.py`: `--observe
+          <id>` i `--observe-workspace` (tekst/`--json`, osobne tryby jak
+          `--list-sessions`; nieznana sesja = exit 2, świeży workspace bez
+          `.agent` = pusty raport exit 0 bez tworzenia plików).
+          `docs/OBSERVABILITY.md` (74 linie): taksonomia (eventy strumienia +
+          transkrypt + wiersze SQLite/sygnały tła), metryki, ślady, rozdział
+          read-only vs zachowanie, anomalie. Macierz pokrywa każdy wiersz
+          ticketa osobnym testem z asercją na journal/transkrypcie/DB
+          (stub providera/perimetru): plan write→read DONE, DENIED profilem,
+          SCHEMA_ERROR, FAILED_STORE (read-only DB), UNKNOWN transportu
+          (efekt mógł zajść → stop), crash między efektem a done → resume
+          UNKNOWN bez powtórki, resume kontynuuje kroki, judge
+          real/spam/niebezpieczne/NEEDS_HUMAN, trigger fire/suppress/dedupe,
+          review propose→accept→done i reject bez efektu, hill-climb
+          pass/fail/budget, consolidate rollup+cap (`memory.select`),
+          routing fallback-JSON raz, 401 z jednym `error`, redakcja sekretu
+          w transkrypcie/DB (canary), pusta odpowiedź providera,
+          9 `tool_calls` → FAILED bez efektu, `--session` nieznane → exit 2.
+          `docs/STATUS.md` (sekcja T29, licznik 395 → 452), `host/README.md`
+          (sekcja `--observe` + wpisy w Testach).
+  sha256: observe.py=967de7a833d93b317ae12ba28c9f09c28cc3b4213b6bb771339b4dc87a72c168, cli.py=05a31f6b94e5fbe7f3bc3e5f3f4d737245a4b3c70f18eb7dd3566dcc4db04cc5, test_behavior_matrix.py=e71ccad52dcb694562f0f2bc0332fdda59871a8c06ce901f83670df5c68e744c, test_observe.py=8fcbffcc030d81431a4f591286a68d1347e6afddbfa9faf91f9076b7a0415430, OBSERVABILITY.md=b7c86fb416e5e45dd721ee9e7afc0a096a97de95849931ae2f893105d3ba88ce, STATUS.md=d2334ebb45c1df3e9cd702468e032467096a436dab4f7c1796d436cc30c44484, README.md=53e87a3a407dfb7cd1daf8799b03c17a56544d5d8cf2c36386a90cd529e5be0d.
+  NOTE: hashe liczone przed dopisaniem G67 do `GATES.md` (sam wpis zmienia
+  hash bramki, jak w G56/G63). Test redakcji (`thought` strumienia) ujawnił,
+  że in-process `EventStream` bez `secret` nie redaguje wpisu `thought`
+  (CLI ustawia `events.secret` z klucza providera, więc produkcja redaguje);
+  test macierzy ustawia sekret jawnie i dokumentuje różnicę.

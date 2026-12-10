@@ -93,6 +93,35 @@ w #10 zostaje podłączenie listy sesji hosta.
   12 komend). Review: pointer z mikrosekundami (koniec dubla granicy),
   odczyt strumieniowy, spawn raportu ~0,1 s (synchronicznie, jak T8c).
   Bramka G66; `make verify-full` zielone, zero nowych zależności.
+(TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog) i T14
+(sekwencyjne `tool_calls` w jednej decyzji); w #10 zostaje podłączenie listy
+sesji hosta. T23 (#28) dodaje ograniczony hill-climb do progu (kryterium
+jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
+
+## 2026-12-10 — T23: ograniczony hill-climb do progu (host, #28)
+
+- Nowy moduł `host/ardntai_py/hillclimb.py` (stdlib): pętla
+  `run(criterion, attempt_fn, max_attempts)` — próba, ocena (score 0..1 +
+  pass), stop na pass albo wyczerpaniu N. Kryteria wbudowane:
+  `file_contains(path, text)`, `file_matches(path, regex)`, `all(...)`
+  (score = średnia) / `any(...)` (score = max); wiele flag `--criterion`
+  łączy się koniunkcją.
+- Podpięcie w CLI: `--criterion SPEC` (powtarzalna) + `--max-attempts N`
+  (domyślnie 3); zły spec/regex/N < 1 to exit 2 przed efektem. Bez kryterium
+  jedna próba jak dawniej. Próba = normalna tura z pełnym journalem
+  (at-most-once per próba, kroki numerują dalej); nieudane próby nie kasują
+  plików. Każda próba zapisuje `hillclimb_attempt` (`attempt`/`score`) w
+  transkrypcie i strumieniu. `--max-steps` liczy kroki łącznie przez próby.
+- Dowód: 30 nowych testów w `host/tests/test_hillclimb.py` (jednostki `run` /
+  kryteria / parser + integracja pętli i CLI, bez sieci i modelu —
+  `attempt_fn` to stub); host **300 testów (skip 1 z binarką)**;
+  `make verify-full` zielone, zero nowych zależności i zero zmian w `app/`.
+- Poprawki po review: containment ścieżek (absolutne i `..` poza workspace
+  to `CriterionError`/exit 2 przed czytaniem i przed `.agent`); cap oceny
+  1 MB i limit regexu 200 znaków + odrzut zagnieżdżonych kwantyfikatorów
+  (ReDoS); split `all()/any()` liczy nawiasy, `\;` to średnik treści;
+  twardy błąd planu sprawdzany przed oceną (pass nie maskuje błędu);
+  `hillclimb_attempt` tylko strumieniem (transkrypt przez bindowanie).
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 
@@ -345,7 +374,7 @@ w #10 zostaje podłączenie listy sesji hosta.
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G62, G64, G66. Host: 334 testów.
+   G39, G41–G56, G62, G64–G66. Host: 364 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

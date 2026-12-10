@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from . import events as events_mod
+from . import hillclimb as hillclimb_mod
 from . import loop as loop_mod
 from . import memory as memory_mod
 from . import persona as persona_mod
@@ -221,6 +222,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--once",
         action="store_true",
         help="jedno zadanie z argv i wyjdz; nie czyta stdin (domyslne)",
+    )
+    parser.add_argument(
+        "--criterion",
+        action="append",
+        default=None,
+        metavar="SPEC",
+        help="jawne kryterium progu (T23): file_contains:<sciezka>:<tekst> |"
+        " file_matches:<sciezka>:<regex> | all(<spec>;...) | any(<spec>;...);"
+        " wiele flag laczy sie koniunkcja; bez kryterium jedna proba",
+    )
+    parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=None,
+        metavar="N",
+        help="maks. liczba prob hill-climb (domyslnie 3); bez --criterion bez efektu",
     )
     parser.add_argument("--quiet", action="store_true", help="bez linii postepu (zostaje raport koncowy)")
     parser.add_argument("task", nargs="*", help="zadanie (gramatyka planu offline)")
@@ -451,6 +468,8 @@ def main(argv: list[str] | None = None) -> int:
             ("--json", args.json),
             ("--json-events", args.json_events),
             ("--once", args.once),
+            ("--criterion", bool(args.criterion)),
+            ("--max-attempts", args.max_attempts is not None),
         ):
             if given:
                 parser.error("--tick nie laczy sie z {}".format(flag))
@@ -606,6 +625,25 @@ def main(argv: list[str] | None = None) -> int:
         events.failure(message)
         return 2
 
+    # Kryterium progu (T23): jawne w zadaniu, nigdy zgadywane. Parsowanie jest
+    # bez efektow (tylko skladnia + kompilacja regexu); ocena czyta pliki
+    # workspace po kazdej probie. Bez `--criterion` jedna proba jak dawniej.
+    if args.max_attempts is not None and args.max_attempts < 1:
+        message = "criterion: --max-attempts musi byc >= 1"
+        print("FAILED {}".format(message), file=sys.stderr)
+        events.failure(message)
+        return 2
+    max_attempts = args.max_attempts if args.max_attempts is not None else 3
+    criterion = None
+    if args.criterion:
+        try:
+            criterion = hillclimb_mod.parse_criteria(args.criterion, workspace)
+        except hillclimb_mod.CriterionError as exc:
+            message = "criterion: {}".format(exc)
+            print("FAILED {}".format(message), file=sys.stderr)
+            events.failure(message)
+            return 2
+
     # Kontynuacja sesji: nieznane `id` to błąd użycia (exit 2), zero efektu.
     # Historię odtwarzamy na starcie i po każdej turze (`load_history`), bo
     # transkrypt jest jedynym źródłem kontekstu dla kolejnej linii stdin.
@@ -657,6 +695,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.quiet:
             # W trybie eventow stdout jest zarezerwowany na JSON; logi na stderr.
             print(line, file=sys.stderr if args.json_events else sys.stdout, flush=True)
+
+    if criterion is not None:
+        emit("CRITERION {} max_attempts={}".format(criterion.name, max_attempts))
 
     try:
         if args.profile_file:
@@ -887,6 +928,8 @@ def main(argv: list[str] | None = None) -> int:
                     history=current_history,
                     continue_session=continue_session,
                     judge_threshold=args.judge_threshold,
+                    criterion=criterion,
+                    max_attempts=max_attempts,
                 )
             except loop_mod.PlanError as exc:
                 print("FAILED plan: {}".format(exc), file=sys.stderr)

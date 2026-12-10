@@ -678,6 +678,42 @@ python3 host/run.py -w /tmp/ws --events --run --watch app.log --match ERROR
 Ograniczenia v1: tylko `--provider mock` (zdarzenie to tekst planu, nie
 decyzja modelu), brak `--profile`/`--persona` (osobny ticket), jeden hash =
 jeden `task` (payload inboxu to jego `task`).
+
+## Scheduler: `--schedule-*` i `--serve` (T15, #20)
+
+Tick bez zewnętrznego crona — agent sam się budzi. Harmonogramy żyją
+w SQLite (`.agent/state.db`, tabele `schedules` i `schedule_runs`):
+
+```sh
+python3 host/run.py -w /tmp/ws --schedule-add poranny --every 3600 -- "write a.txt :: alfa"
+python3 host/run.py -w /tmp/ws --schedule-add raport --at 08:00 -- "read a.txt"
+python3 host/run.py -w /tmp/ws --schedule-list [--json]
+python3 host/run.py -w /tmp/ws --schedule-rm poranny
+python3 host/run.py -w /tmp/ws --schedule-off poranny | --schedule-on poranny
+python3 host/run.py -w /tmp/ws --schedule-off all   # wylacza wszystkie, zatrzymuje --serve
+python3 host/run.py -w /tmp/ws --serve               # petla foreground, poll co 30 s
+```
+
+- **Semantyka**: `every` = należny, gdy `now - last_run >= sekundy`
+  (pierwsze odpalenie od razu); `at` = dzisiejsze `HH:MM` lokalnie już
+  minęło, a `last_run` jest starsze (max jedno odpalenie dziennie).
+  Każdy wpis daje max 1 sesję na okno (`sched-<nazwa>-<epoch>-<pid>`,
+  `last_run` zapisywane przy odpaleniu — także przy błędzie, więc crash
+  nie odpala drugi raz w tym samym oknie).
+- **Odpalenie** idzie przez ten sam `run_task` (plan deterministyczny,
+  bramki, `proposed` → `done`, wpis `trigger` z `source: schedule:<nazwa>`
+  w transkrypcie). Zadanie `--tick` nie idzie przez plan, tylko woła
+  `proactive.tick --run` (te same reguły, cooldown i lock).
+- **Strażniki**: kill-switch to plik `.agent/STOP` albo `--schedule-off all`
+  (pętla kończy z exit 0); limit **max 10 odpaleń/h** globalnie, trwały
+  (`schedule_runs`, jak T20) — przekroczenie tłumi batch (`SUPPRESS`,
+  zero spawnów). Worker (`ARNDTAI_WORKER=1`) nie serwuje.
+- **Fail-closed**: zły spec (`--every 0`/tekst, `--at 25:00`, oba albo
+  żadne, duplikat, nieznana nazwa, pusty task) to exit 2 i zero zapisu.
+  `--schedule-list` na świeżym workspace nie tworzy `.agent`.
+- Ograniczenia v1: profil tylko `--profile` z `--schedule-add`
+  (walidowany przy dodaniu i przy odpaleniu); `--serve` nie łączy się
+  z trybami zadania/tick/events/review.
 ## Raport „praca przede mną”: `--since-checkin` / `--checkin` (T24, #29)
 
 Miara z filmu 52JX83rGPLc [00:21:00–00:21:15]: użyteczna praca wykonana bez
@@ -841,6 +877,7 @@ host/
     proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
     triggers.py       # event-trigger: inbox, watch, dedupe, limit 20/min
     review.py         # kolejka review: propose/decide/accept-reject (T21, #26)
+    schedules.py      # scheduler: harmonogramy every/at i petla --serve (T15, #20)
     cli.py            # argumenty, kody wyjścia, raport
   examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)
   tests/              # unittest (stdlib)

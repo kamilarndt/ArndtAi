@@ -1024,6 +1024,49 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_sessions.py=3a8c97b82ed74a8b800b414889941825c74e5272b1f508b6698d216764126be9,
   README.md=f33c0a16ebb4a52d15acc24471f7eb6638b7bbcc5f7c50590d55929ee9ded808.
 
+- [x] G57: wbudowany scheduler — tick bez zewnętrznego crona (T15, #20)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: 328 unit + 43 integration (0 failed; `app/` nietknięte); host 405
+           (skip 1 z zbudowaną binarką perimetru; +22 w `test_schedules.py`:
+           add every/at, list/JSON, rm, on/off, off-all, zły spec
+           (`--every 0`/tekst, `--at 25:00`, oba/żadne flaga+exit 2),
+           duplikat, list bez `.agent`, due/not-due `every`/`at`
+           ze wstrzykniętym zegarem, jedna sesja na okno, limit 10/h,
+           STOP, `--tick` woła tick, `--serve` odrzuca task);
+           `make verify-full` zielone, zero nowych zależności, bez sieci.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/schedules.py` (nowy): tabela
+           `schedules` (`name` PK, `kind` `every`/`at`, `spec`, `task`,
+           `profile`, `enabled`, `last_run`) + `schedule_runs` (`at`) w
+           `.agent/state.db` (ten sam kształt też w `store.py::SCHEMA`,
+           żeby `store.init()` zakładał je przy starcie `run_task`).
+           `parse_spec` fail-closed (zły spec = `ScheduleError` PRZED
+           pierwszym zapisem; CLI: exit 2); odczyty (`list`) otwierają bazę
+           `mode=ro` i nie tworzą `.agent` (brak pliku = `[]`).
+           Należność: `every` gdy `now - last_run >= sekundy`, `at` gdy
+           dzisiejsze `HH:MM` lokalnie minęło, a `last_run` jest starsze
+           (max jedno odpalenie dziennie; wyłączony nigdy).
+           `serve_once` (jedna iteracja, wstrzykiwany `now`/`run_fn`):
+           `mark_fired` (`last_run = now` + wpis w `schedule_runs` + prune)
+           PRZED efektem — jedna sesja na okno także przy crashu; limit
+           trwały max 10/h (jak T20): przekroczenie → `SUPPRESS` całego
+           batcha, zero spawnów. `serve_forever`: poll co 30 s, lazy spawn
+           perimetru (wpisy `--tick` nie potrzebują binarki), kill-switch
+           `.agent/STOP` albo zero włączonych (po `--schedule-off all`) →
+           exit 0; worker nie serwuje. Odpalenie to ten sam `run_task`
+           (bramki, journal, wpis `trigger` `source: schedule:<nazwa>`);
+           task `--tick` woła `proactive.tick(run=True)` z tymi samymi
+           regułami/cooldownem/lockiem. CLI (`cli.py`): `--schedule-add`
+           (task po `--`, profil z `--profile`), `--schedule-list [--json]`,
+           `--schedule-rm`, `--schedule-on/off` (`all` = wszystkie),
+           `--serve`; nie łączą się z trybami zadania/tick/events/review.
+           `host/README.md` (semantyka, strażnicy, limity) i `docs/STATUS.md`.
+  sha256: schedules.py=64a4b4b6f78d, cli.py=028cb486b403, store.py=464d5a82087e,
+           test_schedules.py=9818b16c5e8c, README.md=755bf72e4425,
+           STATUS.md=ffe70ca77547.
+  NOTE: hashe liczone przed dopisaniem G57 do `GATES.md` (sam wpis zmienia
+        hash bramki, jak w G56/G63).
+
 - [x] G63: ask → apply → verify → save po `accept` (T21, #26)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
   (w tym e2e `--review-accept` na realnej zbudowanej binarce — `require_binary`, skip bez binarki)

@@ -1,5 +1,30 @@
 # Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
+## 2026-12-10 — T17: konfiguracja agenta (host, #22)
+
+- `config.describe` (klasa `read`, read-only) zwraca to, co dotąd było
+  rozproszone: model, toolset z allowlisty, progi pamięci/judge/hill-climb,
+  profil aktywny. `config.propose` (klasa `non_idempotent`) zapisuje
+  propozycję jako wpis `pending` do kolejki review (T21) zamiast
+  wykonywać — jedyny zapis to `.agent/review.jsonl`, pliki
+  konfiguracji są nietknięte.
+- Oba narzędzia są lokalne w hoście (`StepRunner` wykonuje je
+  bez `tools/call`, perimetr nietknięty), z tymi samymi bramkami:
+  profil → allowlista (doklejona do `tools/list`) → schemat →
+  judge → `proposed` → `done`. Na allowliście profilu
+  `research` i domyślnie; `target` poza workspace (traversal, absolut,
+  `.agent`) odrzuca judge, zły kształt walidacja przed `proposed`
+  (`CONFIG_ERROR`).
+- `--review-accept` wpisu `config.propose` nie wykonuje efektu: weryfikuje,
+  czy człowiek zastosował zmianę ręcznie (`done` przy
+  zgodności, `failed_verify` z instrukcją w przeciwnym razie).
+  Sekrety (klucz providera, hasła SMTP z `notify.json`) redagowane do
+  `[REDACTED]` u źródła; args propozycji w
+  strumieniu/transkrypcie też zredagowane.
+- Dowód: 16 testów (`host/tests/test_config.py`), host **399**;
+  `make verify-full` zielone, zero nowych zależności, `app/`
+  nietknięte.
+
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
 - `--events` (dry-run: `HIT`/`SKIP`/`SUPPRESS`, nic nie zapisuje, brak

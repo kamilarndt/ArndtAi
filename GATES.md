@@ -1282,3 +1282,54 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_hillclimb.py=2a2002760cc8fffba5b906a9338fba29ad9a5d11990b06f126849bd701bfd993,
   README.md=7bb698397132a73e710e53f3b5a4d4d825dba08b1d6e9999f50ed94d1e7360fa,
   STATUS.md=99349dc068e4e2cd7c91b915a0c3d414147fe749efa19acc5061e0028fe8e443.
+
+- [x] G59: konfiguracja agenta — `config.describe` / `config.propose` read-mostly (T17, #22)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: Rust bez zmian (331 unit + 43 integration, 0 failed); host 399
+          (skip 1 z zbudowana binarka perimetru; +16 wzgledem 383 sprzed T17,
+          wszystkie w `test_config.py`: klasy efektow i allowlisty, kompletny
+          opis, brak zapisu do plikow, profil aktywny, redakcja sekretu w
+          stanie i transkrypcie, DENIED spoza profilu, pending bez dotykania
+          plikow, traversal/absolut/`.agent` odrzucone, pusty `change`
+          odrzucony przed `proposed`, research moze proponowac, accept bez
+          recznego zastosowania `failed_verify`, z recznym `done`);
+          `make verify-full` zielone (fmt --check i clippy -D warnings czyste),
+          zero nowych zaleznosci (host: stdlib), bez sieci w testach.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/config.py` (nowy): `DESCRIBE_TOOL` /
+          `PROPOSE_TOOL`, `TOOL_SCHEMAS` (doklejane do `tools/list` przez
+          `merged_tools`), `EFFECT_CLASSES` (describe `read`, propose
+          `non_idempotent`), `describe` (model, toolset, memory/judge/
+          hill-climb/steps, profil, notify, workspace; tylko workspace +
+          repo, sekrety do `[REDACTED]` po nazwie klucza i doslownie),
+          `propose` (walidacja `target` w workspace poza `.agent`, wpis
+          `pending` przez `review.propose`), `verify_manual_apply` (JSON:
+          klucze `change` rowne wartosciom w pliku; tekst: wartosci w tresci;
+          brak pliku/rozjazd = `(False, ...)`). `loop.py`: `EFFECT_CLASS`
+          bez zmian (parytet 1:1 z Rust pilnuje `test_gates`;
+          `LOCAL_EFFECT_CLASS` + `effect_of` lacza obie tabele we wszystkich
+          bramkach), statyczna walidacja `propose` przed `proposed`
+          (`CONFIG_ERROR`), wykonanie lokalne po `proposed` (`_attempt_config_tool`
+          + `_complete_local`: ten sam journal, zero `tools/call`; args
+          propozycji redagowane w strumieniu/transkrypcie), snapshot konfigu
+          w `StepRunner`. `judge.py`: oba w `KNOWN_TOOLS`, describe w
+          `READONLY_TOOLS` (real 1.00), `target` w `PATH_KEYS` (traversal/
+          absolut/`.agent`/symlink-escape = `niebezpieczne`).
+          `profiles.py` `KNOWN_TOOLS` + `profiles/research.json` (oba
+          narzedzia; domyslnie allowlista z `tools/list` je zawiera).
+          `review.py`: `ALLOWED_TOOLS` z `config.TOOL_NAMES`, `accept_and_run`
+          dla `config.propose` tylko weryfikuje reczna zmiane (`done` /
+          `failed_verify`, perimetr nie wolany, pliki konfigu nietkniete
+          w zadnej sciezce). `host/README.md` (sekcja T17 + semantyka accept)
+          i `docs/STATUS.md` opisuja read-mostly i reczna aplikacje.
+  sha256: config.py=c574a9c92bdb364d663f93f56854301b55d6e91ab66f8d402a5dc4164119cbb9,
+  loop.py=cf635299b0af032c41440f2df603666db93d2210e1784cccb26d2438e6650295,
+  judge.py=8cc849f5dcff0e647f0e32ae99f25d9fe7bd7696ed2e562c9135f08783f6359c,
+  profiles.py=f88b79c8f1db8a1e655774f6857f97e6425abec2445a6417c182da8bfbb40a42,
+  review.py=c2ec28400b12a2ea030e6f3a36f8aac71a8377f5ff3edfefc21bfb38bb42514f,
+  test_config.py=3b1c2e0619b4d26333200789e97c57729f029d7817bf3bc3032c214aa68d4c35,
+  research.json=6264d3d39af538bbff952ff82a8cd15b9a0823b8bf47f02bbc67916558d81a4c,
+  README.md=45fe8659a190e163defd571dd9946a5a85877275a437b78b667e695d8ffe2e2d,
+  STATUS.md=bd42bd04bf18491aa2e2e5f8e1f1f15e3702b6ae98c519637de8239717358874.
+  NOTE: hashe liczone przed dopisaniem G59 do `GATES.md` (sam wpis zmienia
+  hash bramki, jak w G63).

@@ -476,6 +476,9 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   nieznane id, podwójna decyzja i verify bez `contains`/`equals` to błędy;
   tick z `"review": true` kolejkuje zamiast spawnować (bez duplikatów,
   dry-run nic nie pisze) — `test_review.py`, 14 testów bez sieci i modelu.
+- **konfiguracja (T17)**: opis zwraca komplet (model, toolset, progi,
+  profil), propozycja ląduje `pending` bez zapisu do plików, sekret
+  zredagowany w stanie i transkrypcie — `test_config.py`, 16 testów.
 
 ## Hill-climb do progu: `--criterion` / `--max-attempts` (T23, #28)
 
@@ -804,6 +807,54 @@ niebezpieczną ścieżką vetowane, limit liczony w bajtach UTF-8, secret
 redagowany także na ścieżce planowej, eskalacja nie zostawia nic do
 recovery, brak regresji normalnych zadań).
 
+## Konfiguracja agenta: `config.describe` / `config.propose` (T17, #22)
+
+Agent czyta własną konfigurację i proponuje zmianę (film 52JX83rGPLc, Agent
+Access Parity): `config.describe` zwraca to, co dziś jest rozproszone —
+model, toolset z allowlisty, progi pamięci/judge/hill-climb, profil aktywny —
+a `config.propose` zapisuje propozycję jako wpis `pending` do kolejki review
+(T21) zamiast wykonywać. Zapis do plików konfiguracji wykonuje **człowiek
+ręcznie w pliku** — maszyna nigdy nie dotyka konfigu.
+
+```sh
+python3 host/run.py -w /tmp/ws --plan-json \
+  '[{"tool":"config.describe","args":{}}]' "pokaz konfig"
+python3 host/run.py -w /tmp/ws --plan-json \
+  '[{"tool":"config.propose","args":{"target":"judge.json","change":{"threshold":0.85},"reason":"mniej falszywych alarmow"}}}]' "zaproponuj"
+python3 host/run.py -w /tmp/ws --review-list        # propozycja czeka jako pending
+python3 host/run.py -w /tmp/ws --review-accept r-xxxxxxxx  # weryfikacja recznej zmiany
+```
+
+Semantyka:
+
+- Oba narzędzia są **lokalne w hoście** (wykonuje je `StepRunner`, nie
+  `tools/call`) — perimetr (Rust) jest nietknięty, a bramki są te same co
+  dla reszty: profil → allowlista → schemat → judge → `proposed` przed
+  efektem → `done` po.
+- `config.describe` to klasa `read`, read-only; czyta wyłącznie workspace
+  i repo (containment jak reszta hosta) — dostęp poza workspace niemożliwy.
+  Na allowliście profilu `research` i domyślnie (bez profilu).
+- `config.propose` to klasa `non_idempotent` (powtórka zdublowałaby wpis,
+  więc po crashu jest `unknown`, at-most-once). Nigdy nie zmienia plików —
+  jedyny zapis to wpis `pending` w `.agent/review.jsonl`; `target` musi być
+  ścieżką względną w workspace, poza `.agent` (traversal/absolut/`.agent`
+  odrzuca judge jako `niebezpieczne`, zły kształt odrzuca walidacja przed
+  `proposed` kodem `CONFIG_ERROR`).
+- `--review-accept` wpisu `config.propose` **nie wykonuje efektu**: WERYFIKUJE
+  (`verify_manual_apply`), czy człowiek zastosował zmianę ręcznie — `done`,
+  gdy plik jest zgodny, `failed_verify` z instrukcją ręcznego zastosowania,
+  gdy nie. Plik konfiguracji nie jest dotykany przez maszynę w żadnej
+  ścieżce.
+- Sekrety (klucz providera, hasła SMTP z `notify.json`) są redagowane do
+  `[REDACTED]` już u źródła opisu — po nazwie klucza i dosłownie. Args
+  propozycji (`change`) trafiają do strumienia/transkryptu zredagowane;
+  pełne wartości zostają tylko w kolejce i wierszu `proposed`, żeby człowiek
+  mógł je zastosować (jak inne argumenty narzędzi w journalu).
+
+Testy: `host/tests/test_config.py` (16: kompletność opisu, pending bez
+zapisu do plików, redakcja sekretu w stanie i transkrypcie, DENIED spoza
+profilu i spoza workspace, accept bez/z ręcznym zastosowaniem).
+
 ## Poza zakresem T2 (świadomie)
 
 - **Provider realny** — zrobiony w T10 (`--provider openai`, sekcja wyżej);
@@ -841,6 +892,7 @@ host/
     proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
     triggers.py       # event-trigger: inbox, watch, dedupe, limit 20/min
     review.py         # kolejka review: propose/decide/accept-reject (T21, #26)
+    config.py         # config.describe/propose: odczyt konfigu, propozycje do kolejki (T17, #22)
     cli.py            # argumenty, kody wyjścia, raport
   examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)
   tests/              # unittest (stdlib)

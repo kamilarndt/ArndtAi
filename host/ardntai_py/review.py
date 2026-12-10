@@ -41,6 +41,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from . import loop as loop_mod
+from . import config as config_mod
 from . import store as store_mod
 
 REVIEW_FILE = Path(".agent") / "review.jsonl"
@@ -64,8 +65,9 @@ class ReviewError(Exception):
 
 #: Allowlista narzędzi przy zapisie — te same klucze co `loop.EFFECT_CLASS`
 #: (parytet 1:1 z `app/src/tools.rs::NAMES`, pilnowany testem w
-#: `test_gates.py`). Pełna walidacja schematu jest przy `accept`.
-ALLOWED_TOOLS = frozenset(loop_mod.EFFECT_CLASS)
+#: `test_gates.py`) plus lokalne `config.*` hosta (T17, klasy
+#: w `config.EFFECT_CLASSES`). Pełna walidacja schematu jest przy `accept`.
+ALLOWED_TOOLS = frozenset(loop_mod.EFFECT_CLASS) | frozenset(config_mod.TOOL_NAMES)
 
 
 def _bad_path(value: str) -> str | None:
@@ -367,6 +369,42 @@ def accept_and_run(
         args=entry["args"],
         reason=entry["reason"],
     )
+    # T17: wpis `config.propose` nie ma efektu maszynowego — accept WERYFIKUJE,
+    # czy człowiek zastosował zmianę ręcznie w pliku. Maszyna nigdy nie pisze
+    # plików konfiguracji (perimetr nie jest nawet wołany).
+    if entry["tool"] == config_mod.PROPOSE_TOOL:
+        ok, detail = config_mod.verify_manual_apply(workspace, entry)
+
+        def _finish_config(status: str, reason: str) -> dict:
+            entries_now = load_entries(workspace)
+            current = find(entries_now, entry_id)
+            if current is not None:
+                current["status"] = status
+                current["reason"] = reason
+                current["verify"] = detail
+                _save(workspace, entries_now)
+            try:
+                store.set_task_status(
+                    task_id, "done" if status == DONE else "failed"
+                )
+            except store_mod.StoreError:
+                pass
+            log.event(
+                "review_result",
+                review_id=entry_id,
+                status=status,
+                reason=reason,
+                verify=detail,
+            )
+            emit("REVIEW {} {} {}".format(entry_id, status, reason))
+            return {"id": entry_id, "status": status, "reason": reason,
+                    "verify": detail}
+
+        if ok:
+            return _finish_config(
+                DONE, "zweryfikowane: czlowiek zastosowal zmiane recznie: " + detail
+            )
+        return _finish_config(FAILED_VERIFY, "weryfikacja niezaliczona: " + detail)
     step_id = store.max_step_id(session_id) + 1
     tools = client.list_tools()
     runner = loop_mod.StepRunner(

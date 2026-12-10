@@ -42,7 +42,7 @@ MAX_WRITE_BYTES = 262144
 #: vetowane: `.agent` leży W workspace, więc sam containment perimetru by go
 #: nie zablokował (odczyt stanu hosta do kontekstu to wektor exfiltracji).
 #: Czysta ścieżka = `real` z pewnością 1.0.
-READONLY_TOOLS = frozenset({"fs.read", "fs.list", "skill.load"})
+READONLY_TOOLS = frozenset({"fs.read", "fs.list", "skill.load", "config.describe"})
 
 #: Narzędzia znane hostowi (jak `EFFECT_CLASS` w `loop.py`).
 KNOWN_TOOLS = frozenset(
@@ -54,11 +54,14 @@ KNOWN_TOOLS = frozenset(
         "memory.ingest",
         "fs.append",
         "notify.send",
+        # T17: lokalne narzędzia konfiguracji (klasy w `config.EFFECT_CLASSES`).
+        "config.describe",
+        "config.propose",
     }
 )
 
 #: Klucze argumentów traktowane jak ścieżki/nazwy (denylist).
-PATH_KEYS = frozenset({"path", "title", "channel", "name", "skill"})
+PATH_KEYS = frozenset({"path", "title", "channel", "name", "skill", "target"})
 
 #: Znaczniki powłoki — w ścieżce oznaczają próbę wstrzyknięcia.
 SHELL_TOKENS = (";", "&&", "|", "`", "$(", "${", "\n", "\x00")

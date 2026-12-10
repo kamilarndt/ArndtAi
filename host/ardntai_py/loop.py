@@ -34,6 +34,7 @@ from . import hillclimb as hillclimb_mod
 from . import memory as memory_mod
 from . import judge as judge_mod
 from . import provider as provider_mod
+from . import routing as routing_mod
 from . import sessions as sessions_mod
 from . import store as store_mod
 from .mcp import ToolResult, validate_arguments
@@ -889,12 +890,20 @@ def _run_agent(
     history: list[dict] | None = None,
     step_base: int = 0,
     judge_threshold: float = judge_mod.DEFAULT_THRESHOLD,
+    ledger=None,
+    budget_tokens: int | None = None,
+    route=None,
 ) -> Outcome:
     """Pętla decyzji: model → bramki → `tools/call` → observation → model.
 
     `history` to messages poprzednich tur tej samej sesji (T8c) — model
     dostaje rozmowę, zanim zobaczy nowe zadanie. `step_base` przesuwa
     numerację kroków, żeby kontynuacja nie kolidowała z zapisanymi wierszami.
+
+    `ledger` liczy tokeny/koszt z `usage` (T18); przekroczenie
+    `budget_tokens` zatrzymuje turę jako `FAILED_BUDGET` z wpisem
+    `budget_exceeded` w transkrypcie (stop, nie ciche cięcie).
+    `route` to wybrana trasa (ślad w `provider_decision`).
     """
     secret = getattr(getattr(provider, "config", None), "api_key", None)
     try:
@@ -983,6 +992,16 @@ def _run_agent(
         for key, value in usage.items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 usage_total[key] = usage_total.get(key, 0) + value
+        if ledger is not None:
+            ledger.add(usage, model=(route.model if route is not None else None))
+            if ledger.over_budget(budget_tokens):
+                status = FAILED_BUDGET
+                reason = "budzet tokenow {} przekroczony (zuzyto {})".format(
+                    budget_tokens, ledger.total_tokens
+                )
+                out("GATE BUDGET {}".format(reason))
+                log.event("budget_exceeded", **ledger.as_dict(budget_tokens))
+                break
         # T14: decyzja niesie listę wywołań; `tool`/`args` to pierwsze z nich
         # (fallback JSON i decyzje budowane ręcznie mają tylko tę parę).
         calls = list(decision.tool_calls or ())
@@ -1001,6 +1020,7 @@ def _run_agent(
             finish=decision.finish,
             thought=provider_mod.redact(decision.thought, secret),
             usage=usage,
+            route=route.as_dict() if route is not None else {},
             calls=[
                 {
                     "name": provider_mod.redact(str(call.name or ""), secret),
@@ -1219,6 +1239,10 @@ def run_task(
     trigger: dict | None = None,
     criterion: hillclimb_mod.Criterion | None = None,
     max_attempts: int = 3,
+    routing=None,
+    budget_tokens: int | None = None,
+    route=None,
+    fallback_provider=None,
 ) -> Outcome:
     """Wykonuje zadanie. Wołający odpowiada za `client.shutdown()`.
 
@@ -1334,12 +1358,38 @@ def run_task(
     store.create_session(session, task)
     store.create_task(task_id, session, task, "running")
     _write_resume_pointer(workspace, session)
+    # Trasa T18: plan (gdy znany) > heurystyka tekstu; hill-climb to zawsze
+    # `critical`. Brak konfigu = dzisiejsze zachowanie (powód `default`).
+    policy = routing if routing is not None else routing_mod.RoutingPolicy()
+    if route is None:
+        route = routing_mod.resolve_for_task(
+            policy, task, plan, critical=criterion is not None
+        )
+    ledger = routing_mod.UsageLedger()
+    budget = budget_tokens if budget_tokens is not None else policy.budget_tokens
+    if route.max_steps is not None:
+        max_steps = route.max_steps
+    if provider is not None and fallback_provider is not None:
+        def _note_retry(first, _log=log, _events=events):
+            _log.event(
+                "provider_fallback",
+                step=step_base + 1,
+                reason=provider_mod.redact(
+                    str(first), getattr(_events, "secret", None)
+                ),
+                route=route.as_dict(),
+            )
+        provider = routing_mod.wrap_with_fallback(
+            provider, fallback_provider, on_retry=_note_retry
+        )
     log.event(
         "task_start",
         task=task,
         resume=continued,
         step_base=step_base,
         turn=turn + 1,
+        route=route.as_dict(),
+        budget_tokens=budget,
     )
     # T20: zdarzenie, które odpaliło tę sesję — źródło, payload po redakcji
     # (`SessionLog.event` redaguje) i decyzja. Wpis tylko dla sesji ze źródła
@@ -1430,6 +1480,9 @@ def run_task(
                 history=history,
                 step_base=step_base,
                 judge_threshold=threshold,
+                ledger=ledger,
+                budget_tokens=budget,
+                route=route,
             )
             return outcome
         # Hill-climb z modelem (T23): kazda proba to pelna tura `_run_agent`
@@ -1478,6 +1531,9 @@ def run_task(
                 history=turn_history,
                 step_base=base,
                 judge_threshold=threshold,
+                ledger=ledger,
+                budget_tokens=budget,
+                route=route,
             )
             combined.extend(turn.steps)
             for key, value in turn.usage.items():

@@ -327,6 +327,7 @@ def accept_and_run(
     profile=None,
     out: Callable[[str], None] | None = None,
     reason: str = "",
+    routing=None,
 ) -> dict:
     """ask → apply → verify → save w jednym wywołaniu.
 
@@ -359,6 +360,10 @@ def accept_and_run(
     store.create_session(session_id, "review {}".format(entry["id"]))
     store.create_task(task_id, session_id, "review {}".format(entry["id"]), "running")
     log = loop_mod.SessionLog(workspace, session_id)
+    from . import routing as routing_mod
+
+    policy = routing if routing is not None else routing_mod.RoutingPolicy()
+    accept_route = policy.route_for("critical")
     log.event(
         "review_decision",
         review_id=entry["id"],
@@ -366,6 +371,7 @@ def accept_and_run(
         tool=entry["tool"],
         args=entry["args"],
         reason=entry["reason"],
+        route=accept_route.as_dict(),
     )
     step_id = store.max_step_id(session_id) + 1
     tools = client.list_tools()

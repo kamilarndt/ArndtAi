@@ -804,6 +804,40 @@ niebezpieczną ścieżką vetowane, limit liczony w bajtach UTF-8, secret
 redagowany także na ścieżce planowej, eskalacja nie zostawia nic do
 recovery, brak regresji normalnych zadań).
 
+## Tiered routing + budżet sesji (T18, #23)
+
+Tanie/szybkie vs mocne per zadanie (film 52JX83rGPLc [00:17:05–00:17:12]),
+wybór jawny, budżet pod kontrolą:
+
+| zadanie | trasa |
+|---|---|
+| tylko odczyt (`fs.read`, `fs.list`, `skill.load`) | `read` — tani/szybki |
+| jakikolwiek zapis | `write` — domyślny |
+| hill-climb (`--criterion`) / review-accept | `critical` — mocny |
+
+Konfig: `<ws>/.agent/routing.json` (reguły `{read, write, critical}` po
+`{provider, model, max_steps}`, `budget_tokens`, `fallback`) albo sekcja
+`routing` w profilu; `--routing-file` wskazuje jawny plik, a
+`--budget-tokens` przebija budżet z konfigu. **Brak konfigu = dzisiejsze
+zachowanie.** Zły JSON albo zły kształt to `RoutingError` (exit 2, zero
+efektu).
+
+Licznik: `usage` providera jest sumowane w `UsageLedger` (tokeny +
+szacunkowy koszt); przebicie `budget_tokens` zatrzymuje turę jako
+`FAILED_BUDGET` z wpisem `budget_exceeded` w transkrypcie (stop, nie ciche
+cięcie). Fallback: błąd providera (timeout / 5xx / auth / zły JSON) → RAZ
+retry na tańszym (mock zawsze dostępny offline), potem `FAILED` z powodem
+obu prób (bez pętli). Ślad: wybrana trasa (`provider`/`model`/`powód`)
+w `task_start` i `provider_decision` (`route`), `--show-context` drukuje
+`ROUTING` i `USAGE`. Trasa `critical` jest też logowana przy
+`--review-accept` (`route` we wpisie `review_decision`).
+
+Testy: `host/tests/test_routing.py` (16, stub providera, zero sieci: read
+vs write, critical przy kryterium, default bez konfigu, fail-closed,
+budżet stop z wpisem, fallback raz + `FAILED` z powodem, licznik
+w transkrypcie, mock offline, review-accept `critical`, `--show-context`,
+zły plik → exit 2).
+
 ## Poza zakresem T2 (świadomie)
 
 - **Provider realny** — zrobiony w T10 (`--provider openai`, sekcja wyżej);
@@ -841,6 +875,7 @@ host/
     proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
     triggers.py       # event-trigger: inbox, watch, dedupe, limit 20/min
     review.py         # kolejka review: propose/decide/accept-reject (T21, #26)
+    routing.py        # tiered routing, budżet sesji, fallback (T18, #23)
     cli.py            # argumenty, kody wyjścia, raport
   examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)
   tests/              # unittest (stdlib)

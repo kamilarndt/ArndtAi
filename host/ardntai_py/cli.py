@@ -206,6 +206,129 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _run_events(workspace, scan, decisions, watch_path, args, now, state) -> int:
+    """Efekty `--events --run` (lock już wzięty, worker wykluczony).
+
+    SUPPRESS dotyczy spawnów — kwarantanna złych plików do `failed/`
+    idzie dalej (zły plik i tak nigdy nie odpala). Offset watcha awansuje
+    zawsze, gdy nie ma suppress (także przy samych skipach), więc drugi
+    skan nie powtarza zużytych linii.
+    """
+    # Kwarantanna z automatu: zły JSON / symlink / brak `task` nigdy nie
+    # odpala, więc sprzątanie nie czeka na bramkę limitu.
+    triggers_mod.consume_bad_files(workspace, scan.bad_files)
+    suppressed = [d for d in decisions if d.verdict == "suppress"]
+    for decision in decisions:
+        if decision.verdict == "skip":
+            print(
+                "SKIP {} {}".format(
+                    decision.candidate.source, decision.reason
+                )
+            )
+            triggers_mod.append_log(
+                workspace,
+                source=decision.candidate.source,
+                decision="skip",
+                reason=decision.reason,
+                digest=triggers_mod.event_hash(
+                    decision.candidate.task, decision.candidate.payload
+                ),
+            )
+    for truncated in scan.truncated:
+        print("SKIP watch:{} truncated (ogon 1 MB)".format(truncated.name))
+        triggers_mod.append_log(
+            workspace,
+            source="watch:{}".format(truncated.name),
+            decision="skip",
+            reason="truncated (ogon 1 MB)",
+        )
+    if suppressed:
+        for decision in suppressed:
+            print(
+                "SUPPRESS {} {}".format(
+                    decision.candidate.source, decision.reason
+                )
+            )
+            triggers_mod.append_log(
+                workspace,
+                source=decision.candidate.source,
+                decision="suppress",
+                reason=decision.reason,
+                digest=triggers_mod.event_hash(
+                    decision.candidate.task, decision.candidate.payload
+                ),
+            )
+        # Suppress to zero spawnów: offset stoi, pliki inboxu zostają —
+        # kolejna minuta decyduje od nowa.
+        return 0
+    # Linie zużyte (fire/skip/zły plan/truncated) nie wracają w drugim skanie.
+    if watch_path is not None:
+        triggers_mod.advance_watch_offset(workspace, watch_path)
+    fired = [d for d in decisions if d.verdict == "fire"]
+    if not fired:
+        if not scan.bad_files and not scan.truncated:
+            print("brak zdarzen")
+        return 0
+    try:
+        client = McpClient.spawn(workspace, Path(args.bin) if args.bin else None)
+    except McpError as exc:
+        message = "{}: {}".format(exc.code, exc.message)
+        print("FAILED {}".format(message), file=sys.stderr)
+        return 4
+    exit_code = 0
+    try:
+        for decision in fired:
+            candidate = decision.candidate
+            digest = triggers_mod.event_hash(candidate.task, candidate.payload)
+            try:
+                plan = loop_mod.compile_plan(candidate.task)
+            except loop_mod.PlanError as exc:
+                print(
+                    "SKIP {} zly plan: {}".format(candidate.source, exc),
+                    file=sys.stderr,
+                )
+                triggers_mod.consume_candidate(workspace, candidate, digest)
+                triggers_mod.append_log(
+                    workspace, source=candidate.source, decision="skip",
+                    reason="zly plan: {}".format(exc), digest=digest,
+                )
+                continue
+            session_id = "event-{}-{}".format(digest[:8], now)
+            try:
+                outcome = loop_mod.run_task(
+                    candidate.task,
+                    workspace,
+                    client=client,
+                    plan=plan,
+                    max_steps=args.max_steps,
+                    out=lambda line: print(line, flush=True),
+                    session_id=session_id,
+                    trigger=triggers_mod.trigger_entry(candidate),
+                )
+            except (loop_mod.PlanError, StoreError, McpError) as exc:
+                print("FAILED {}: {}".format(candidate.source, exc), file=sys.stderr)
+                exit_code = 4
+                continue
+            triggers_mod.consume_candidate(workspace, candidate, digest)
+            state = triggers_mod.mark_fired(state, digest, now)
+            try:
+                triggers_mod._save_state(workspace, state)
+            except OSError as exc:
+                print("FAILED events: nie zapisano stanu: {}".format(exc),
+                      file=sys.stderr)
+                exit_code = 4
+            triggers_mod.append_log(
+                workspace, source=candidate.source, decision="fire",
+                session=session_id, digest=digest,
+            )
+            print("FIRE {} session={}".format(candidate.source, session_id))
+            if outcome.exit_code != 0:
+                exit_code = outcome.exit_code
+    finally:
+        client.shutdown()
+    return exit_code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     argv = normalize_argv(list(argv) if argv is not None else sys.argv[1:])
@@ -314,15 +437,24 @@ def main(argv: list[str] | None = None) -> int:
         if not workspace.is_dir():
             print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
             return 2
-        if args.watch is not None and not Path(args.watch).is_file():
-            print("blad: watch nie istnieje: {}".format(args.watch), file=sys.stderr)
-            return 2
+        watch_path = None
+        if args.watch is not None:
+            # Containment: watch poza workspace to blad uzycia (exit 2),
+            # zanim cokolwiek zostanie odczytane.
+            try:
+                watch_path = triggers_mod.resolve_watch(workspace, args.watch)
+            except ValueError as exc:
+                print("FAILED events: {}".format(exc), file=sys.stderr)
+                return 2
+            if not watch_path.is_file():
+                print("blad: watch nie istnieje: {}".format(args.watch), file=sys.stderr)
+                return 2
         if not triggers_mod.has_sources(workspace, watch=args.watch):
             print("brak zrodel (inbox ani watch)")
             return 0
         try:
             scan = triggers_mod.collect(
-                workspace, watch=args.watch, match=args.match
+                workspace, watch=watch_path, match=args.match
             )
         except ValueError as exc:
             print("FAILED events: {}".format(exc), file=sys.stderr)
@@ -332,11 +464,20 @@ def main(argv: list[str] | None = None) -> int:
         now = int(_time.time())
         state = triggers_mod.load_state(workspace)
         decisions = triggers_mod.decide(scan.candidates, state, now)
+
+        def _report_truncated() -> None:
+            for truncated in scan.truncated:
+                print(
+                    "SKIP watch:{} truncated (ogon 1 MB)".format(truncated.name)
+                )
+
         if not args.run:
-            # Dry-run: tylko wydruk, zero zapisu (nawet `.agent` nie powstaje).
+            # Dry-run: tylko wydruk, zero zapisu (nawet `.agent` nie powstaje;
+            # licznik limitu tez nie rosnie, wiec powtorka daje ten sam wynik).
             for path, reason in scan.bad_files:
                 print("BAD {} {}".format(path.name, reason))
-            if not decisions and not scan.bad_files:
+            _report_truncated()
+            if not decisions and not scan.bad_files and not scan.truncated:
                 print("brak zdarzen")
             for decision in decisions:
                 if decision.verdict == "fire":
@@ -362,106 +503,17 @@ def main(argv: list[str] | None = None) -> int:
         if os.environ.get(proactive_mod.WORKER_ENV) == "1":
             print("events: pominiete (worker, zero spawnow)")
             return 0
-        triggers_mod.consume_bad_files(workspace, scan.bad_files)
-        suppressed = [d for d in decisions if d.verdict == "suppress"]
-        for decision in decisions:
-            if decision.verdict == "skip":
-                print(
-                    "SKIP {} {}".format(
-                        decision.candidate.source, decision.reason
-                    )
-                )
-                triggers_mod.append_log(
-                    workspace,
-                    source=decision.candidate.source,
-                    decision="skip",
-                    reason=decision.reason,
-                    digest=triggers_mod.event_hash(
-                        decision.candidate.task, decision.candidate.payload
-                    ),
-                )
-        if suppressed:
-            for decision in suppressed:
-                print(
-                    "SUPPRESS {} {}".format(
-                        decision.candidate.source, decision.reason
-                    )
-                )
-                triggers_mod.append_log(
-                    workspace,
-                    source=decision.candidate.source,
-                    decision="suppress",
-                    reason=decision.reason,
-                    digest=triggers_mod.event_hash(
-                        decision.candidate.task, decision.candidate.payload
-                    ),
-                )
-            return 0
-        fired = [d for d in decisions if d.verdict == "fire"]
-        if not fired:
-            if not scan.bad_files:
-                print("brak zdarzen")
+        # Lock wspolbieznych przebiegow (jak proactive.lock w T13a): drugi
+        # `--events --run` widzi `locked` i konczy z zerem spawnow.
+        if not triggers_mod.acquire_lock(workspace):
+            print("events: locked (.agent/events.lock, zero spawnow)")
             return 0
         try:
-            client = McpClient.spawn(workspace, Path(args.bin) if args.bin else None)
-        except McpError as exc:
-            message = "{}: {}".format(exc.code, exc.message)
-            print("FAILED {}".format(message), file=sys.stderr)
-            return 4
-        exit_code = 0
-        try:
-            for decision in fired:
-                candidate = decision.candidate
-                digest = triggers_mod.event_hash(candidate.task, candidate.payload)
-                try:
-                    plan = loop_mod.compile_plan(candidate.task)
-                except loop_mod.PlanError as exc:
-                    print(
-                        "SKIP {} zly plan: {}".format(candidate.source, exc),
-                        file=sys.stderr,
-                    )
-                    triggers_mod.consume_candidate(workspace, candidate, digest)
-                    triggers_mod.append_log(
-                        workspace, source=candidate.source, decision="skip",
-                        reason="zly plan: {}".format(exc), digest=digest,
-                    )
-                    continue
-                session_id = "event-{}-{}".format(digest[:8], now)
-                try:
-                    outcome = loop_mod.run_task(
-                        candidate.task,
-                        workspace,
-                        client=client,
-                        plan=plan,
-                        max_steps=args.max_steps,
-                        out=lambda line: print(line, flush=True),
-                        session_id=session_id,
-                        trigger=triggers_mod.trigger_entry(candidate),
-                    )
-                except (loop_mod.PlanError, StoreError, McpError) as exc:
-                    print("FAILED {}: {}".format(candidate.source, exc), file=sys.stderr)
-                    exit_code = 4
-                    continue
-                triggers_mod.consume_candidate(workspace, candidate, digest)
-                state = triggers_mod.mark_fired(state, digest, now)
-                try:
-                    triggers_mod._save_state(workspace, state)
-                except OSError as exc:
-                    print("FAILED events: nie zapisano stanu: {}".format(exc),
-                          file=sys.stderr)
-                    exit_code = 4
-                triggers_mod.append_log(
-                    workspace, source=candidate.source, decision="fire",
-                    session=session_id, digest=digest,
-                )
-                print("FIRE {} session={}".format(candidate.source, session_id))
-                if outcome.exit_code != 0:
-                    exit_code = outcome.exit_code
+            return _run_events(
+                workspace, scan, decisions, watch_path, args, now, state
+            )
         finally:
-            client.shutdown()
-        if args.watch is not None:
-            triggers_mod.advance_watch_offset(workspace, Path(args.watch).resolve())
-        return exit_code
+            triggers_mod.release_lock(workspace)
 
     if not task and not args.resume and not args.show_context and not args.stdin_tasks:
         parser.error("podaj zadanie, --stdin-tasks albo --resume")

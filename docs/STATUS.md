@@ -14,8 +14,14 @@
   po redakcji, `decision: "fire"`); pominięcia lądują w `events.log`.
 - Strażnik: dedupe `sha256(task + NUL + payload)` (10 min) + limit 20/min
   (stan `.agent/events.json`); przekroczenie → `SUPPRESS`, zero spawnów,
-  pliki i offset nietknięte. Worker (`ARNDTAI_WORKER=1`) nie odpala.
-- Dowód: 14 nowych testów (`test_triggers.py`), host **284 (skip 1)**;
+  pliki i offset nietknięte (SUPPRESS dotyczy spawnów — kwarantanna złych
+  plików do `failed/` idzie dalej). Worker (`ARNDTAI_WORKER=1`) nie odpala.
+- Review bezpieczeństwa: containment watcha w workspace (`resolve()`,
+  poza → exit 2, zero odczytu), symlink w inboxie → `failed/` bez czytania,
+  cap 1 MB ogona na skan (`SKIP truncated`), regex max 200 znaków,
+  lock `.agent/events.lock` (`locked` → zero spawnów), offset awansuje też
+  przy samych skipach/złych planach.
+- Dowód: 24 testy (`test_triggers.py`), host **294 (skip 1)**;
   `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)

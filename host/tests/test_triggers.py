@@ -108,6 +108,161 @@ class DryRunCliTest(WorkspaceCase):
         self.assertEqual(proc.returncode, 2, proc.stderr)
 
 
+class SecurityTest(WorkspaceCase):
+    def test_watch_outside_workspace_is_rejected(self) -> None:
+        outside = Path("/tmp/poza-ws-t20.log")
+        outside.write_text("write a.txt :: alfa\n", encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        for target in (str(outside), "/etc/hostname"):
+            proc = run_host(
+                ["-w", str(self.ws), "--events",
+                 "--watch", target, "--match", ".*"]
+            )
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+        # Zero odczytu: brak sesji, brak logu, brak stanu.
+        self.assertFalse((self.ws / ".agent" / "state.db").exists())
+        self.assertFalse((self.ws / ".agent" / "events.log").exists())
+
+    def test_watch_dotdot_escape_is_rejected(self) -> None:
+        evil = self.ws.parent / "evil-t20.log"
+        evil.write_text("write a.txt :: alfa\n", encoding="utf-8")
+        self.addCleanup(lambda: evil.unlink(missing_ok=True))
+        proc = run_host(
+            ["-w", str(self.ws), "--events",
+             "--watch", "../evil-t20.log", "--match", ".*"]
+        )
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertFalse((self.ws / "a.txt").exists())
+
+    def test_scan_cap_truncates_big_file(self) -> None:
+        require_binary(self)
+        log = self.ws / "big.log"
+        with open(log, "wb") as handle:
+            handle.truncate(5 * 1024 * 1024)
+            handle.seek(5 * 1024 * 1024 - 100)
+            handle.write(b"write big.txt :: alarm\n")
+        proc = run_host(
+            ["-w", str(self.ws), "--events", "--run",
+             "--watch", str(log), "--match", "alarm"],
+            env=host_env(),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("truncated", proc.stdout)
+        self.assertIn("FIRE watch:big.log", proc.stdout)
+        self.assertEqual((self.ws / "big.txt").read_text(encoding="utf-8"), "alarm")
+
+    def test_long_pattern_is_rejected_and_evil_pattern_completes(self) -> None:
+        log = self.ws / "app.log"
+        log.write_text("aaa\n", encoding="utf-8")
+        proc = run_host(
+            ["-w", str(self.ws), "--events",
+             "--watch", str(log), "--match", "x" * 201]
+        )
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        # `(a+)+$` na krotkich liniach nie wiesza skanu (limit czasu w run_host).
+        proc = run_host(
+            ["-w", str(self.ws), "--events",
+             "--watch", str(log), "--match", "(a+)+$"]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_lock_second_run_is_locked(self) -> None:
+        self.assertTrue(triggers_mod.acquire_lock(self.ws))
+        try:
+            self.assertFalse(triggers_mod.acquire_lock(self.ws))
+        finally:
+            triggers_mod.release_lock(self.ws)
+        self.assertTrue(triggers_mod.acquire_lock(self.ws))
+        triggers_mod.release_lock(self.ws)
+        # CLI: zastany lock z zywym pidem → zero spawnów.
+        _inbox(self.ws, "a.json", {"task": "write a.txt :: alfa"})
+        (self.ws / ".agent" / "events.lock").write_text(
+            str(os.getpid()), encoding="utf-8"
+        )
+        proc = run_host(
+            ["-w", str(self.ws), "--events", "--run"], env=host_env()
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("locked", proc.stdout)
+        self.assertTrue((self.ws / ".agent" / "inbox" / "a.json").is_file())
+        self.assertFalse((self.ws / ".agent" / "state.db").exists())
+
+    def test_inbox_symlink_is_rejected(self) -> None:
+        require_binary(self)
+        outside = self.ws.parent / "sekret-t20.txt"
+        outside.write_text("sekret", encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        link = self.ws / ".agent" / "inbox"
+        link.mkdir(parents=True, exist_ok=True)
+        os.symlink(outside, link / "link.json")
+        proc = run_host(
+            ["-w", str(self.ws), "--events", "--run"], env=host_env()
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(
+            (self.ws / ".agent" / "inbox" / "failed" / "link.json").is_symlink()
+        )
+        log = (self.ws / ".agent" / "events.log").read_text(encoding="utf-8")
+        self.assertIn("symlink", log)
+        self.assertFalse((self.ws / ".agent" / "state.db").exists())
+        self.assertEqual(outside.read_text(encoding="utf-8"), "sekret")
+
+    def test_inbox_subdir_is_ignored(self) -> None:
+        sub = self.ws / ".agent" / "inbox" / "sub"
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / "evil.json").write_text(
+            json.dumps({"task": "write evil.txt :: x"}), encoding="utf-8"
+        )
+        proc = run_host(["-w", str(self.ws), "--events"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("brak zdarzen", proc.stdout)
+        self.assertFalse((self.ws / "evil.txt").exists())
+
+    def test_worker_env_spawns_nothing(self) -> None:
+        _inbox(self.ws, "a.json", {"task": "write a.txt :: alfa"})
+        env = host_env(ARNDTAI_WORKER="1")
+        proc = run_host(["-w", str(self.ws), "--events", "--run"], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("pominiete", proc.stdout)
+        self.assertTrue((self.ws / ".agent" / "inbox" / "a.json").is_file())
+        self.assertFalse((self.ws / ".agent" / "state.db").exists())
+
+    def test_dry_run_does_not_feed_rate_limit(self) -> None:
+        require_binary(self)
+        for index in range(20):
+            _inbox(
+                self.ws, "e{:02d}.json".format(index),
+                {"task": "write f{:02d}.txt :: x".format(index)},
+            )
+        dry = run_host(["-w", str(self.ws), "--events"])
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(dry.stdout.count("HIT inbox:"), 20)
+        self.assertFalse((self.ws / ".agent" / "events.json").exists())
+        run = run_host(
+            ["-w", str(self.ws), "--events", "--run"], env=host_env()
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.stdout.count("FIRE inbox:"), 20)
+
+    def test_offset_advances_on_bad_plan(self) -> None:
+        require_binary(self)
+        log = self.ws / "app.log"
+        log.write_text("ALARM: bum\n", encoding="utf-8")
+        first = run_host(
+            ["-w", str(self.ws), "--events", "--run",
+             "--watch", str(log), "--match", "ALARM"],
+            env=host_env(),
+        )
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("zly plan", first.stdout + first.stderr)
+        second = run_host(
+            ["-w", str(self.ws), "--events", "--run",
+             "--watch", str(log), "--match", "ALARM"],
+            env=host_env(),
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("brak zdarzen", second.stdout)
+        self.assertNotIn("SKIP", second.stdout)
 class RunCliTest(WorkspaceCase):
     def test_file_drop_happy_path_moves_to_done(self) -> None:
         require_binary(self)

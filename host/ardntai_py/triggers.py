@@ -15,7 +15,13 @@ Ten moduł zamienia zdarzenia na sesje hosta — jeden przebieg, bez demona:
   pominięte (`skip`/`suppress`) trafiają do `.agent/events.log`,
 - **strażnik anty-pętli**: dedupe po hashu `sha256(task + "\\0" + payload)`
   (okno 10 minut) i limit 20 zdarzeń/min na workspace; przekroczenie limitu
-  → `SUPPRESS` + wpis, zero spawnów w tym przebiegu.
+  → `SUPPRESS` + wpis, zero spawnów w tym przebiegu (SUPPRESS dotyczy
+  spawnów — kwarantanna złych plików do `failed/` idzie dalej),
+- **containment**: `--watch` musi leżeć w workspace (po `resolve()`), symlink
+  w inboxie jest odrzucany do `failed/`; jeden skan czyta max 1 MB ogona
+  pliku (reszta → `SKIP truncated`); regex max 200 znaków (ReDoS);
+- **lock**: `--run` bierze `.agent/events.lock` (`O_CREAT|O_EXCL` + pid, jak
+  `proactive.lock`); drugi przebieg widzi `locked` i kończy z zerem spawnów.
 
 Stan: `.agent/events.json` (`seen: {hash: at}`, `fired: [at, ...]`).
 Dry-run (`--events` bez `--run`) niczego nie zapisuje: nie rusza inboxu,
@@ -41,12 +47,18 @@ INBOX_FAILED = "failed"
 OFFSET_FILE = Path(".agent/watch.offset")
 STATE_FILE = Path(".agent/events.json")
 LOG_FILE = Path(".agent/events.log")
+LOCK_FILE = Path(".agent/events.lock")
 
 #: Okno deduplikacji (ten sam task+payload nie odpala drugi raz).
 DEDUP_WINDOW = 600
 #: Okno i limit strażnika tempa (zdarzenia na workspace).
 RATE_WINDOW = 60
 RATE_MAX = 20
+#: Jeden skan czyta najwyżej tyle bajtów ogona pliku (cap rozmiaru).
+MAX_SCAN_BYTES = 1_048_576
+#: Limit długości regexu `--match` (ReDoS: krótki wzorzec + krótkie linie
+#: z logu nie dają katastrofalnego backtrackingu w praktyce).
+MAX_PATTERN_LEN = 200
 
 
 @dataclass(frozen=True)
@@ -70,6 +82,8 @@ class Decision:
 class ScanResult:
     candidates: list[Candidate] = field(default_factory=list)
     bad_files: list[tuple[Path, str]] = field(default_factory=list)
+    #: Watche, których skan ucięto do ogona (`MAX_SCAN_BYTES`).
+    truncated: list[Path] = field(default_factory=list)
 
 
 def event_hash(task: str, payload: str) -> str:
@@ -99,6 +113,11 @@ def _read_inbox(workspace: Path, result: ScanResult) -> None:
     except OSError:
         return
     for path in files:
+        # Symlink w inboxie to furtka do odczytu spoza workspace (np. link
+        # do /etc/hostname jako `task`): odrzucamy do `failed/`, nie czytamy.
+        if path.is_symlink():
+            result.bad_files.append((path, "symlink odrzucony (event musi byc plikiem)"))
+            continue
         try:
             raw = path.read_text(encoding="utf-8")
         except OSError as exc:
@@ -145,6 +164,25 @@ def _read_offset(workspace: Path, watch: Path) -> int:
     return offset
 
 
+def resolve_watch(workspace: Path, watch: Path | str) -> Path:
+    """Containment watcha: ścieżka po `resolve()` musi leżeć w workspace.
+
+    Poza workspace → `ValueError` (CLI: exit 2), zero odczytu — payload
+    spoza workspace nigdy nie trafia do sesji ani logu.
+    """
+    root = Path(workspace).resolve()
+    target = (Path(watch) if Path(watch).is_absolute() else root / watch).resolve()
+    try:
+        inside = target.is_relative_to(root)
+    except (OSError, ValueError):
+        inside = False
+    if not inside:
+        raise ValueError(
+            "--watch musi lezec w workspace: {}".format(watch)
+        )
+    return target
+
+
 def _read_watch(
     workspace: Path, watch: Path, pattern: "re.Pattern[str]", result: ScanResult
 ) -> None:
@@ -155,14 +193,21 @@ def _read_watch(
     offset = _read_offset(workspace, watch)
     if offset > size:
         offset = 0
+    # Cap rozmiaru: jeden skan czyta max 1 MB ogona (seek od końca).
+    # Większy przyrost → `SKIP truncated`, bez wczytywania całości.
+    if size - offset > MAX_SCAN_BYTES:
+        offset = size - MAX_SCAN_BYTES
+        result.truncated.append(watch)
     try:
         with open(watch, "rb") as handle:
             handle.seek(offset)
-            data = handle.read()
+            data = handle.read(MAX_SCAN_BYTES + 1)
     except OSError:
         return
     for line in data.decode("utf-8", errors="replace").splitlines():
-        text = line.strip()
+        # NUL-e to szum (m.in. ogon pliku sparse po ucięciu capem) — linia
+        # planu ich nie niesie, a `compile_plan` by je odrzucil.
+        text = line.replace("\x00", "").strip()
         if not text:
             continue
         if pattern.search(text):
@@ -176,6 +221,18 @@ def _read_watch(
             )
 
 
+def compile_pattern(match: str) -> "re.Pattern[str]":
+    """Regex `--match` z limitem długości (ReDoS) i czytelnym błędem."""
+    if len(match) > MAX_PATTERN_LEN:
+        raise ValueError(
+            "regex --match dluzszy niz {} znakow".format(MAX_PATTERN_LEN)
+        )
+    try:
+        return re.compile(match)
+    except re.error as exc:
+        raise ValueError("zly regex --match: {}".format(exc)) from exc
+
+
 def collect(
     workspace: Path, *, watch: Path | None = None, match: str | None = None
 ) -> ScanResult:
@@ -183,11 +240,8 @@ def collect(
     result = ScanResult()
     _read_inbox(workspace, result)
     if watch is not None and match is not None:
-        try:
-            pattern = re.compile(match)
-        except re.error as exc:
-            raise ValueError("zly regex --match: {}".format(exc)) from exc
-        _read_watch(Path(workspace).resolve(), Path(watch).resolve(), pattern, result)
+        pattern = compile_pattern(match)
+        _read_watch(Path(workspace).resolve(), resolve_watch(workspace, watch), pattern, result)
     return result
 
 
@@ -360,6 +414,66 @@ def mark_fired(state: dict, digest: str, now: int) -> dict:
     state["seen"][digest] = now
     state["fired"].append(now)
     return state
+
+
+# ---------------------------------------------------------------------------
+# Lock współbieżnych przebiegów (`--run`)
+# ---------------------------------------------------------------------------
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _lock_pid(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def acquire_lock(workspace: Path) -> bool:
+    """`O_CREAT|O_EXCL` + pid (jak `proactive.lock`). Drugi przebieg: `False`.
+
+    Martwy lock po crashu jest usuwany raz; `.agent` powstaje dopiero tutaj,
+    więc dry-run (bez locka) nadal niczego nie tworzy.
+    """
+    path = Path(workspace) / LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            descriptor = os.open(
+                path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+            )
+        except FileExistsError:
+            if _pid_alive(_lock_pid(path)):
+                return False
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            continue
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+        return True
+    return False
+
+
+def release_lock(workspace: Path) -> None:
+    try:
+        (Path(workspace) / LOCK_FILE).unlink()
+    except OSError:
+        pass
 
 
 def trigger_entry(candidate: Candidate, *, secret: str | None = None) -> dict:

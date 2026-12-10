@@ -542,12 +542,28 @@ python3 host/run.py -w /tmp/ws --events --run --watch app.log --match ERROR
   `decision`, `reason`, `session`).
 - **Strażnik anty-pętli**: dedupe po `sha256(task + NUL + payload)` (okno 10
   min) i limit 20 zdarzeń/min na workspace (stan `.agent/events.json`);
-  przekroczenie limitu → `SUPPRESS` + wpis, zero spawnów w tym przebiegu
+  przekroczenie limitu → cały batch `SUPPRESS`, zero spawnów w tym przebiegu
   (pliki inboxu zostają, offset nie rośnie — kolejna minuta decyduje od nowa).
-  W env workera (`ARNDTAI_WORKER=1`) `--run` nie odpala (zero spawnów).
+  **SUPPRESS dotyczy spawnów**: kwarantanna złych plików do `failed/` idzie
+  dalej (zły plik i tak nigdy nie odpala). W env workera
+  (`ARNDTAI_WORKER=1`) `--run` nie odpala (zero spawnów).
+- **Containment i limity (review)**: `--watch` musi leżeć w workspace
+  (po `resolve()`; poza — w tym `../`-escape — to exit 2, zero odczytu,
+  payload spoza workspace nigdy nie trafia do sesji ani logu). Symlink
+  w inboxie jest odrzucany do `failed/` bez czytania (nie śledzimy linków).
+  Jeden skan czyta max **1 MB ogona** pliku (seek od końca; więcej →
+  `SKIP truncated` + wpis, ogon i tak dopala znalezione linie). Regex
+  `--match` max **200 znaków** (krótkie wzorce + krótkie linie logu nie dają
+  katastrofalnego backtrackingu; dłuższy lub niekompilujący się → exit 2).
+- **Lock**: `--run` bierze `.agent/events.lock` (`O_CREAT|O_EXCL` + pid, jak
+  `proactive.lock`); drugi równoległy przebieg widzi `locked`, exit 0,
+  zero spawnów. Martwy lock po crashu jest usuwany raz.
+- **Offset**: awansuje w `--run` zawsze, gdy nie ma suppress — także przy
+  samych skipach i złych planach (drugi skan nie powtarza zużytych linii).
 - **Brak źródeł** (brak katalogu inboxu i brak `--watch`) → `brak źródeł`,
   exit 0, bez tworzenia `.agent`. Dry-run nigdy niczego nie zapisuje
-  (nie rusza inboxu, offsetu ani stanu).
+  (nie rusza inboxu, offsetu ani stanu — licznik limitu też nie rośnie,
+  więc powtórka daje ten sam wynik).
 
 Ograniczenia v1: tylko `--provider mock` (zdarzenie to tekst planu, nie
 decyzja modelu), brak `--profile`/`--persona` (osobny ticket), jeden hash =

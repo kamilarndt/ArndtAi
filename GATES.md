@@ -1699,6 +1699,49 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
           test_sessions.py=3a8c97b82ed74a8b800b414889941825c74e5272b1f508b6698d216764126be9,
           README.md=4448689557014a72c614f7f1c7fd2b89c6b644c222855948fa3ffdd3319f64c5,
           STATUS.md=a2fda337ba172e50b024225bfd0847f2bdb67f552cbbe85413b78040adfb18b6.
+- [x] G69: web.fetch przez trust core — allowlista, SSRF, zero redirectow (T27, #32)
+  CHECK: cd app && cargo test webfetch && cd ../host && python3 -m unittest discover -s tests -p 'test_web.py' && cd .. && make verify-full
+  EXPECT: 13 testow SEC OK w Rust (fake serwer TCP na 127.0.0.1, zero
+           prawdziwej sieci: fetch OK + cap 100 B z truncated + timeout 400 ms,
+           redirect 302 DENIED bez sledzenia, 169.254.169.254 DENIED przed
+           connect takze na allowliscie, localhost->loopback DENIED po DNS,
+           subdomena bez '*.': DENIED, https/userinfo DENIED, limity
+           ponad max: SCHEMA_ERROR, brak konfigu: DENIED, zly JSON: SCHEMA_ERROR)
+           + 8 testow hosta OK (ksztalt konfigu, parytet dopasowania, pre-check)
+           + 1 test judge (nieznana domena = real, DENIED nalezy do perimetru);
+           host 595, Rust 368 + 43 (355 z T25 + 13 web.fetch); `cargo fmt`, `clippy -D warnings`,
+           `make verify-full` zielone, zero nowych zaleznosci (stdlib TcpStream)
+  CWD: .
+  EVIDENCE: 2026-12-10 — T27: `web.fetch` (kontrakt 0.6, klasa `read`):
+  ZALEZNOSC: wymaga T25/0.5 jako bazy (`shell.exec`); ten branch zaklada 0.5,
+  dobija do 0.6 — po rebase na main (T25/G67 zmergowane): unia w jednym drzewie (NAMES 9 nazw,
+  schematy i effect_class rozlaczne, negocjacja ten sam major + minor<=)
+  (rozlaczne wpisy NAMES/schematy, negocjacja ten sam major + minor<=).
+  Decyzje: redirecty max 0 w v1 (`Location` => DENIED), subdomeny tylko jawne
+  `*.sufiks` (bez regexow, gola `*` odrzucana), tylko http:// w v1 (brak TLS
+  w perimetrze), brak dekodowania `chunked`, port z URL honorowany (allowlista
+  kryje host). SSRF: blokada 10/8, 172.16/12, 192.168/16, 127/8, ::1,
+  169.254.169.254, fd00::/8 + link-local/multicast/rezerwowane — po DNS,
+  przed connect; literalne IP na allowliscie = swiadoma zgoda operatora
+  (testy na 127.0.0.1), metadata 169.254.169.254 DENIED zawsze. Granica:
+  nazwa DNS rozwiazujaca sie do prywatnego IP jest DENIED nawet na allowliscie
+  (test: allowlist ["localhost"] + http://localhost/ => DENIED).
+  sha256: webfetch.rs=580e09249c19ac3c58f3c582682ce36bdfd523e2dad00d30afcdcf0a91dfeb13,
+          tools.rs=646e57c4404895f03c3bc22fe48c7dc7de74cca2f88eaabe78bc16aa3f44aca4,
+          mcp.rs=417b199a00d542fccd12704d1b546e6ac1b24a2edcfc5547d785ece479e17dea,
+          main.rs=842c34a93cbfe032836096f75c18b7a6a87d07c8e0cf428507786f1c2dc8f023,
+          web.py=005c44b3ad88dd5e2ce3a97798a8da0a7f08752c1449453e8e50c013b16fc8b7,
+          loop.py=bf0b9dc68608aabf6824b0a82c51b170829212dfd0ad01421c475687787627ed,
+          judge.py=3080aee651fa39e9cf3e94bafb3f4471ea1e36a0de4b340cce389fba6791f32a,
+          profiles.py=65152ae29c6625d83e667e38eed02eaf2b893900ddef9b121aea41c32dec6c19,
+          cli.py=a9d7f1a378fb892025c22cb0a2184bf1122c9d0a326408627d55ebaad153a249,
+          test_web.py=0cc458885feeb6ff5ef3abcd3a8bdfbfb4f1952b73c8c018a1f83b9281860713,
+          test_judge.py=32cb10c8bf1dc28bda4f313c2162ab57f235befd0a50405184dd51ee4d6e57a0,
+          test_gates.py=c878c9db6bbc12caa4cc2bbd7b21316a76dcdbf6f6a2d10aafdf1f75375f7f30,
+          test_mcp.py=ba22eda3932cd0fa90d39c793dcdf2fb9cf1cad96f7fb9c99ed8f03716e14266,
+          mcp.md=17abcdf94cbb930d7a9dc7fbe6bcebd7df242ddb76f7bf81f56aa30d714cfb9d,
+          README.md=12316df6731883a8ebd9748e9850b5207a993d0adce60d95590f2eef23719d76,
+          STATUS.md=800e56db7f54a9410a72c86e3550d33e1ec5f8a6edf194252a723b666020586c.
 - [x] G70: auto-konsolidacja pamieci — rollup transkryptow i cap archiwum (T28, #33)
   CHECK: cd host && python3 -m unittest discover -s tests -p 'test_consolidate.py' && cd .. && make verify-full
   EXPECT: 27 testow OK (rollup DONE/DENIED/FAILED/provider_error, surowe

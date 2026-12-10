@@ -1,11 +1,15 @@
 # MCP Contract — M0
 
-**Wersja:** 0.5 (2026-12-10)  
+**Wersja:** 0.6 (2026-12-10)  
 **Transport:** stdio (JSON-RPC)  
 **Właściciel cyklu życia:** rdzeń (spawn, healthcheck, shutdown)
 
 ## Zmiany
 
+- **0.6 (2026-12-10):** dodano narzędzie `web.fetch` (T27, #32) — kontrolowany
+  odczyt `http://` przez allowlistę `.agent/web.json`, klasa `read`. SSRF po
+  DNS/przed connect, zero redirectów, cap + timeout. Kontrakt wymaga T25/0.5
+  jako bazy (zmergowane w main przed tym rebase; patrz G69).
 - **0.5 (2026-12-10):** dodano narzędzie `shell.exec` (Faza 1, T25, #30):
   sandboxed wykonanie read-only (`ls`, `git status/diff/log`) BEZ powłoki
   (`Command` bezpośrednio na argv[0], brak interpretacji `;|&$`), `cwd`
@@ -43,6 +47,7 @@
 | `skill.load` | Wczytanie treści skilla z listy w promptcie | nie |
 | `memory.ingest` | Kopia pliku workspace do second brainu (`.agent-memory/vault`) + wpis w `index.md` | tak |
 | `shell.exec` | Sandboxowane polecenia read-only bez powłoki (`ls`, `git status/diff/log`) | tak (irreversible — timeout kill, zero retry) |
+| `web.fetch` (0.6) | Pobranie URL przez allowlistę domen | nie |
 
 ## Wspólne zasady
 
@@ -190,7 +195,6 @@ bez ścieżek absolutnych, bez symlinków wychodzących na zewnątrz, limit 1 MB
 W M0 `notify.send` jest zapisywane przez rdzeń do outbox i wykonywane po commit transakcji.
 
 ## shell.exec
-
 **Input:**
 ```json
 {
@@ -247,6 +251,43 @@ Nieistniejący ogon jest legalny (rewizje gita, pathspec).
 kształt argv, pusty argv, timeout/max_bytes poza zakresem), `IO_ERROR`
 (spawn nieudany — m.in. brak binarki; nigdy panika), `TIMEOUT` (kill po
 limicie). Klasa efektu `irreversible` (at-most-once, nigdy retry).
+## web.fetch (0.6)
+
+Kontrolowany odczyt sieci. Klasa efektu `read`, `is_mutating=false`.
+**Input:**
+```json
+{
+  "url": "string (http://, host na allowliscie)",
+  "max_bytes": "integer? (domyslnie 262144, max 1048576)",
+  "timeout_ms": "integer? (domyslnie 15000, max 30000)"
+}
+```
+
+**Output:**
+```json
+{
+  "status": "kod HTTP",
+  "url": "znormalizowany URL",
+  "content": "tresc (do max_bytes)",
+  "bytes": "liczba bajtow",
+  "truncated": "true gdy ucieto do max_bytes"
+}
+```
+
+Polityka (fail-closed, egzekwowana w perimetrze, `app/src/webfetch.rs`):
+- allowlista `<ws>/.agent/web.json` (`{"allow":[...]}`): brak pliku = DENIED
+  wszystkiego, zły JSON/kształt = SCHEMA_ERROR;
+- dopasowanie: dokładny host albo `*.sufiks` (bez regexów, bez gołej `*`);
+- tylko `http://` (perimetr nie negocjuje TLS); `https://` i `userinfo@` = DENIED;
+- SSRF: po DNS, przed connect — zakresy prywatne/link-local/metadata
+  (`10/8`, `172.16/12`, `192.168/16`, `127/8`, `::1`, `169.254.169.254`,
+  `fd00::/8` i pokrewne) to DENIED; literalne IP na allowliście to świadoma
+  zgoda operatora, poza `169.254.169.254` (metadata DENIED zawsze);
+- redirecty: max 0 — `3xx` z `Location` to DENIED, zero podążania;
+- cap: streaming do `max_bytes` (`truncated: true` przy ucięciu);
+  timeout łączny `timeout_ms` (`TIMEOUT`); v1 nie dekoduje `chunked`.
+
+Podział judge/perimetr: nieznana domena to `real` u judge, `DENIED` perimetru.
 
 ## Lifecycle
 

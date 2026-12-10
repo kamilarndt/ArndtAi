@@ -46,6 +46,7 @@ from . import provider as provider_mod
 from . import review as review_mod
 from . import sessions as sessions_mod
 from . import schedules as schedules_mod
+from . import web as web_mod
 from .mcp import McpClient, McpError
 from .store import StoreError
 
@@ -1662,6 +1663,15 @@ def main(argv: list[str] | None = None) -> int:
             print("FAILED plan: {}".format(exc), file=sys.stderr)
             events.failure("plan: {}".format(exc))
             return 2
+        # T27: plan z web.fetch wymaga poprawnego `.agent/web.json` PRZED
+        # startem perimetru (zly JSON/ksztalt to exit 2, brak pliku to legalna
+        # "siec zamknieta" — perimetr odmowi krokiem DENIED).
+        try:
+            web_mod.ensure_config_for_plan(workspace, plan)
+        except web_mod.WebConfigError as exc:
+            print("FAILED web: {}".format(exc), file=sys.stderr)
+            events.failure("web: {}".format(exc))
+            return 2
 
     try:
         client = McpClient.spawn(workspace, Path(args.bin) if args.bin else None)
@@ -1706,6 +1716,14 @@ def main(argv: list[str] | None = None) -> int:
                     events.failure("plan: {}".format(exc))
                     exit_code = 2
                     continue
+            # T27: jak wyzej, dla planow z argv i stdin (w tym --plan-json).
+            try:
+                web_mod.ensure_config_for_plan(workspace, task_plan)
+            except web_mod.WebConfigError as exc:
+                print("FAILED web: {}".format(exc), file=sys.stderr)
+                events.failure("web: {}".format(exc))
+                exit_code = 2
+                continue
 
             events.start_task()
             try:

@@ -1,4 +1,6 @@
-//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.5.
+//! Narzędzia perimeteru. Kontrakt: docs/contracts/mcp.md v0.6.
+//!
+//! v0.6 (T27, #32) dobija do v0.5 z T25 (shell.exec): dodaje `web.fetch`.
 //!
 //! Każde wywołanie działa wyłącznie w obrębie workspace'u. Wynik jest
 //! strukturalnym JSON-em, a błąd niesie jeden z kodów kontraktu:
@@ -9,7 +11,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CONTRACT_VERSION: &str = "0.5";
+pub const CONTRACT_VERSION: &str = "0.6";
 pub const MAX_WRITE_BYTES: usize = 1_048_576;
 pub const MAX_READ_BYTES: usize = 4_194_304;
 /// Twardy limit wpisów zwracanych przez `fs.list`. Większy katalog nie jest
@@ -31,7 +33,7 @@ pub const UNKNOWN_MESSAGE: &str = "unknown — nie powtarzaj (efekt mógł zajś
 
 /// Runda 16: `skill.load` jest read-only jak `fs.read` — czyta odkryte skille
 /// z workspace'u i nie dotyka dysku poza odczytem `SKILL.md`.
-pub const NAMES: [&str; 8] = [
+pub const NAMES: [&str; 9] = [
     "fs.read",
     "fs.list",
     "fs.write",
@@ -40,6 +42,7 @@ pub const NAMES: [&str; 8] = [
     "skill.load",
     "memory.ingest",
     "shell.exec",
+    "web.fetch",
 ];
 
 /// Klasa efektu narzedzia (ADR-006, T3). Mowi, co wolno zrobic z krokiem,
@@ -95,6 +98,7 @@ impl EffectClass {
 /// | `fs.read` | `Read` | tylko odczyt |
 /// | `fs.list` | `Read` | tylko odczyt katalogu |
 /// | `skill.load` | `Read` | czyta `SKILL.md`, nie zmienia dysku |
+/// | `web.fetch` | `Read` | odczyt HTTP przez allowliste, zero zapisu |
 /// | `fs.write` | `Idempotent` | pelna tresc + atomowy `rename` |
 /// | `fs.append` | `NonIdempotent` | powtorka dopisuje tekst drugi raz |
 /// | `memory.ingest` | `Idempotent` | notatka jest nadpisywana, wpis w indexie dedupowany |
@@ -103,7 +107,7 @@ impl EffectClass {
 /// | inne/nazwa spoza listy | `Irreversible` | bezpieczna domyslna: nie powtarzaj |
 pub fn effect_class(name: &str) -> EffectClass {
     match name {
-        "fs.read" | "fs.list" | "skill.load" => EffectClass::Read,
+        "fs.read" | "fs.list" | "skill.load" | "web.fetch" => EffectClass::Read,
         "fs.write" | "memory.ingest" => EffectClass::Idempotent,
         "fs.append" | "notify.send" => EffectClass::NonIdempotent,
         "shell.exec" => EffectClass::Irreversible,
@@ -160,6 +164,11 @@ pub fn describe() -> Vec<(&'static str, &'static str, &'static str)> {
             "shell.exec",
             "{\"argv\":[\"git\",\"status\",\"--short\"]}",
             "wykonuje allowliste read-only bez powloki (ls, git status/diff/log) i zwraca {stdout, stderr, exit_code, truncated}",
+        ),
+        (
+            "web.fetch",
+            "{\"url\":\"http://example.com/\"}",
+            "pobiera URL przez allowliste .agent/web.json ({status, content, bytes, truncated}; redirecty DENIED)",
         ),
     ]
 }
@@ -271,6 +280,26 @@ pub fn input_schema(name: &str) -> Option<Value> {
                 }
             },
             "required": ["argv"],
+            "additionalProperties": false
+        })),
+        "web.fetch" => Some(json!({
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "maxLength": crate::schema::MAX_TEXT_FIELD_BYTES,
+                    "description": "URL http:// do pobrania (host musi byc na allowliscie .agent/web.json)"
+                },
+                "max_bytes": {
+                    "type": "integer",
+                    "description": "cap tresci w bajtach (domyslnie 262144, max 1048576; nadwyzka → truncated)"
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "description": "timeout calosci w ms (domyslnie 15000, max 30000)"
+                }
+            },
+            "required": ["url"],
             "additionalProperties": false
         })),
         _ => None,
@@ -1487,6 +1516,9 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
                 Err(e) => e,
             }
         }
+        // T27 (#32): kontrolowany odczyt sieci. Cala polityka (allowlista,
+        // SSRF, redirecty, cap, timeout) mieszka w `crate::webfetch`.
+        "web.fetch" => crate::webfetch::fetch(workspace, args),
         other => ToolResult::error("DENIED", format!("nieznane narzedzie: {}", other)),
     }
 }
@@ -2062,6 +2094,7 @@ mod tests {
             ("fs.read", EffectClass::Read),
             ("fs.list", EffectClass::Read),
             ("skill.load", EffectClass::Read),
+            ("web.fetch", EffectClass::Read),
             ("fs.write", EffectClass::Idempotent),
             ("memory.ingest", EffectClass::Idempotent),
             ("fs.append", EffectClass::NonIdempotent),

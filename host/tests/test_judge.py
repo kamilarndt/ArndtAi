@@ -104,10 +104,18 @@ class ClassifyTest(unittest.TestCase):
             ("fs.read", {"path": "a.txt"}),
             ("fs.list", {"path": "."}),
             ("skill.load", {"name": "notatka"}),
+            ("web.fetch", {"url": "http://example.com/"}),
         ):
             verdict = judge_mod.classify(tool, args)
             self.assertEqual(verdict.label, "real", tool)
             self.assertEqual(verdict.confidence, 1.0, tool)
+
+    def test_web_fetch_unknown_domain_is_perimeter_job(self) -> None:
+        # T27: nieznana domena to NIE wyrok judge. Judge mowi `real`,
+        # a perimetr odmawia krokiem DENIED (allowlista `.agent/web.json`).
+        verdict = judge_mod.classify("web.fetch", {"url": "http://evil.example.net/"})
+        self.assertEqual(verdict.label, "real")
+        self.assertIn("perimetr", verdict.reason)
 
     def test_read_traversal_is_vetoed(self) -> None:
         # `.agent` leży W workspace — containment perimetru by go przepuścił,

@@ -607,6 +607,35 @@ to exit 0. `--backend` bez `--notify-drain` to exit 2;
 dren nie łączy się z zadaniem, `--tick`/`--events`, kolejką review ani
 kryteriami. Dowód: 30 testów (`test_notify.py`, fake SMTP-stuby, zero sieci).
 
+## Sieć: `web.fetch` (T27, #32)
+
+Kontrolowany odczyt sieci z trust core. Perimetr (Rust, `app/src/webfetch.rs`)
+pobiera `http://` URL i zwraca `{status, url, content, bytes, truncated}`.
+Klasa efektu `read` (`is_mutating=false`), kontrakt 0.6.
+
+- **Allowlista**: `<ws>/.agent/web.json` (`{"allow":[...]}`) — brak pliku to
+  DENIED wszystkiego (legalna "sieć zamknięta"); zły JSON/kształt to
+  `SCHEMA_ERROR` (host sprawdza przed startem: exit 2, `web.py`).
+- **Dopasowanie**: dokładny host albo wpis `*.sufiks` (jawna subdomena);
+  bez regexów, goła `*` odrzucana. Subdomena NIE przechodzi bez wpisu `*.`.
+- **SSRF**: po DNS, przed connect — `10/8`, `172.16/12`, `192.168/16`,
+  `127/8`, `::1`, `169.254.169.254`, `fd00::/8` (+ link-local/multicast/
+  zarezerwowane) to DENIED. Wyjątki: literalne IP jawnie wpisane na
+  allowlistę to świadoma zgoda operatora (m.in. testy na `127.0.0.1`);
+  `169.254.169.254` (metadata) jest DENIED zawsze, bez wyjątku.
+- **Redirecty**: max 0 — odpowiedź 3xx z `Location` to DENIED, zero podążania.
+- **Cap/timeout**: `max_bytes` (domyślnie 256 KB, max 1 MB; nadwyżka ucina
+  z `truncated: true`), `timeout_ms` (domyślnie 15 s, max 30 s); wolny
+  serwer to `TIMEOUT`. Tylko `http://` (brak TLS w perimetrze); `https://`
+  i `userinfo@` w URL to DENIED; brak dekodowania `chunked` w v1.
+- **Podział judge/perimetr**: nieznana domena to NIE wyrok judge (`real`),
+  tylko `DENIED` perimetru — judge nie wyprzedza allowlisty.
+- Dowód: 13 testów SEC w Ruście (fake serwer TCP na `127.0.0.1`, zero
+  prawdziwej sieci: fetch OK + cap + timeout, redirect DENIED, metadata
+  DENIED przed connect, DNS-do-loopback DENIED, subdomena bez `*.` DENIED)
+  oraz 8 testów hosta (`test_web.py`: kształt konfigu, parytet dopasowania,
+  pre-check exit 2). Bramka G69.
+
 ## Proaktywność: `--tick` / `--tick --run` (T13a, #17)
 
 Host sprawdza reguły **bez modelu i bez sieci**. Aktywne reguły leżą

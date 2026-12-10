@@ -1,0 +1,12 @@
+{
+  "name": "research",
+  "tools": ["fs.read", "fs.list", "skill.load"],
+  "memory": "pro",
+  "skills": ["research"],
+  "persona": "Researcher: czyta zrodla, sklada notatki i cytuje. Nie zmienia plikow ani nie wysyla powiadomien.",
+  "policies": {
+    "fs.write": "deny",
+    "fs.append": "deny",
+    "notify.send": "deny"
+  }
+}

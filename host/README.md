@@ -47,8 +47,9 @@ Opcje: `--workspace/-w`, `--provider mock|openai` (domyślnie `mock`),
 `--max-steps` (budżet, domyślnie 8), `--resume`, `--plan-json` (jawny plan,
 używany przez testy i bench; tylko z `mock`), `--json`, `--quiet`,
 `--profile <nazwa>`, `--profile-file <ścieżka>`, `--persona <nazwa|ścieżka>`,
-`--persona-file <ścieżka>`, `--persona-budget <tokeny>`, `--show-context`,
-`--memory-budget <tokeny>`, `--criterion <spec>` (można powtórzyć; T23),
+`--persona-file <ścieżka>`, `--persona-budget <tokeny>`,
+`--show-context`, `--init <szablon>` / `--init --list` (szablony startowe,
+T19), `--memory-budget <tokeny>`, `--criterion <spec>` (można powtórzyć; T23),
 `--max-attempts <N>` (domyślnie 3; tylko z `--criterion`).
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
@@ -736,6 +737,42 @@ Format JSON (`--since-checkin --json`), wersja `v`:
 | `truncated` | bool |
 | `background` | `{ticks, workers, events, total}` — wszystko int |
 
+## Szablony startowe: `--init` (T19, #24)
+
+Start projektu jednym szablonem zamiast składania profil + pamięć + skille
+ręcznie (film 52JX83rGPLc, empty factory):
+
+```sh
+python3 host/run.py --init pilot-badacz -w /tmp/ws   # kopia do workspace
+python3 host/run.py --init --list                    # pilot-badacz, pilot-pisarz, pilot-ops
+```
+
+| szablon | profil (pamięć) | do czego |
+|---|---|---|
+| `pilot-badacz` | `research` (`pro`, FTS) | czytanie źródeł, notatki, zero zapisu |
+| `pilot-pisarz` | `writer` (`lite` + zalążek vaulta) | pisanie i redakcja tekstu |
+| `pilot-ops` | `ops` (`pro`, tick + review) | stan, powiadomienia, pamięć, kolejka review |
+
+Szablon to drzewo `templates/<nazwa>/`: `profiles/`, `memory/project.md`
+(zalążek), `personality/card.json`, `policies/README.md` (bez aktywnych
+reguł) i `README.md` z opisem. `--init` kopiuje je do workspace: brakujący
+plik to `COPY`, istniejący to `SKIP` z wpisem — bez nadpisywania (exit 0
+także przy samych SKIPach). Nieznany szablon, `..` i ścieżka z `/` to
+`FAILED init` (exit 2, zero kopiowania); samo `--init` bez nazwy i `--list`
+poza `--init` też kończą się exit 2.
+
+Bezpieczeństwo: szablony nie mają sekretów ani aktywnych polityk —
+`policies/` zawiera tylko `README.md`, więc po inicjalizacji obowiązuje
+default-deny (jak T13a): `--tick` nie odpala niczego, dopóki świadomie nie
+dorzucisz reguły z `host/examples/policies/` do `<ws>/policies/*.json`.
+`--init` nie tworzy `.agent` ani nie woła perimetru; po inicjalizacji działa
+normalnie `--show-context` (także z `--profile <nazwa>` z workspace).
+
+Testy: `host/tests/test_init.py` (12: init każdego szablonu, brak
+nadpisywania, nieznany szablon, `--list`, brak aktywnych polityk, brak
+sekretów/symlinków, ważność profili i kart, init → `--show-context`,
+odrzut traversalu, samo `--init`).
+
 ## Pomiar
 
 ```sh
@@ -836,6 +873,7 @@ host/
     profiles.py       # profil: walidacja, podzbiór narzędzi, allows()
     memory.py         # sekcje, budżet, fakty/supersede, FTS5
     persona.py        # karta: pola, character_book, budżet, containment
+    init_templates.py # szablony startowe: --init (T19, #24)
     provider.py       # OpenAI-compatible: klucz, tools, tool_calls, redact
     judge.py          # judge: klasy real/spam/niebezpieczne, prog, eskalacja
     proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
@@ -844,6 +882,7 @@ host/
     cli.py            # argumenty, kody wyjścia, raport
   examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)
   tests/              # unittest (stdlib)
+templates/            # szablony startowe: pilot-badacz/pisarz/ops (T19)
 profiles/             # przykłady: research, writer, ops
 personality/          # karta ArndtAi (card.json) + base.md
 ```

@@ -31,6 +31,7 @@ from pathlib import Path
 
 from . import events as events_mod
 from . import hillclimb as hillclimb_mod
+from . import init_templates as init_mod
 from . import loop as loop_mod
 from . import memory as memory_mod
 from . import persona as persona_mod
@@ -262,6 +263,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="jawne kryterium progu (T23): file_contains:<sciezka>:<tekst> |"
         " file_matches:<sciezka>:<regex> | all(<spec>;...) | any(<spec>;...);"
         " wiele flag laczy sie koniunkcja; bez kryterium jedna proba",
+    )
+    parser.add_argument(
+        "--init",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="SZABLON",
+        help="szablon startowy (T19): kopiuje templates/<SZABLON>/ do"
+        " workspace bez nadpisywania; samo --init --list wypisuje dostepne",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="z --init: wypisz dostepne szablony (tylko z --init)",
     )
     parser.add_argument(
         "--max-attempts",
@@ -506,6 +521,90 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     argv = normalize_argv(list(argv) if argv is not None else sys.argv[1:])
     args = parser.parse_args(argv)
+
+    # Szablon startowy (T19): osobny tryb jak `--tick` — kopia plikow,
+    # zero stanu (`.agent` nie powstaje), zero efektow perimetru.
+    if args.init is not None or args.list:
+        if args.init is None:
+            parser.error("--list dziala tylko z --init")
+        if args.init and args.list:
+            parser.error("--init <szablon> i --list wykluczaja sie")
+        if not args.init and not args.list:
+            parser.error("podaj szablon (--init <nazwa>) albo --init --list")
+        task = " ".join(args.task).strip()
+        if task:
+            parser.error("--init nie przyjmuje zadania w argv")
+        for flag, given in (
+            ("--stdin-tasks", args.stdin_tasks),
+            ("--resume", args.resume),
+            ("--session", bool(args.session)),
+            ("--plan-json", bool(args.plan_json)),
+            ("--show-context", args.show_context),
+            ("--json-events", args.json_events),
+            ("--once", args.once),
+            ("--tick", args.tick),
+            ("--events", args.events),
+            ("--watch", args.watch is not None),
+            ("--match", args.match is not None),
+            ("--review-list", args.review_list),
+            ("--review-propose", args.review_propose is not None),
+            ("--review-accept", bool(args.review_accept)),
+            ("--review-reject", bool(args.review_reject)),
+            ("--review-reason", bool(args.review_reason)),
+            ("--run", args.run),
+            ("--criterion", bool(args.criterion)),
+            ("--max-attempts", args.max_attempts is not None),
+            ("--profile", bool(args.profile)),
+            ("--profile-file", bool(args.profile_file)),
+            ("--persona", bool(args.persona)),
+            ("--persona-file", bool(args.persona_file)),
+            ("--since-checkin", args.since_checkin),
+            ("--checkin", args.checkin),
+            ("--list-sessions", args.list_sessions),
+            ("--json-sessions", args.json_sessions),
+        ):
+            if given:
+                parser.error("--init nie laczy sie z {}".format(flag))
+        if args.list:
+            names = init_mod.list_templates()
+            if args.json:
+                print(json.dumps(names, ensure_ascii=False))
+            else:
+                for name in names:
+                    print(name)
+                if not names:
+                    print("brak szablonow")
+            return 0
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        try:
+            copied = init_mod.init_workspace(args.init, workspace)
+        except init_mod.InitError as exc:
+            print("FAILED init: {}".format(exc), file=sys.stderr)
+            return 2
+        if args.json:
+            print(
+                json.dumps(
+                    [
+                        {"path": item.rel, "status": item.status}
+                        for item in copied
+                    ],
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            for item in copied:
+                if item.status == "copied":
+                    print("COPY {}".format(item.rel))
+                elif item.status == "skipped-symlink":
+                    print("SKIP {} (symlink, nie sledzimy)".format(item.rel))
+                else:
+                    print("SKIP {} (istnieje)".format(item.rel))
+            if not copied:
+                print("szablon {}: brak plikow".format(args.init))
+        return 0
 
     # Lista sesji to operacja tylko do odczytu: bez eventów, bez `.agent`,
     # bez walidacji zadania. `--json-sessions` jest aliasem TUI.

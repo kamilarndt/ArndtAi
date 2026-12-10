@@ -202,7 +202,7 @@ poza tą sumą.
 
 ## 11. Testy i bramka
 
-- `cargo test` = **320 testów jednostkowych** (w modułach) + **43 integracyjnych**
+- `cargo test` = **328 testów jednostkowych** (w modułach) + **43 integracyjnych**
   (`app/tests/cli.rs`), zmierzone 2026-11-28.
 - `cargo run -- demo` = **47/47 sprawdzeń** end-to-end na realnych artefaktach
   (pętla, scope, allowlista, MCP, kontrakt, dryf, pamięć, tick, eval).

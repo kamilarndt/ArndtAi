@@ -863,6 +863,94 @@ struct Search {
     visible: bool,
 }
 
+/// Raport „praca przede mna" (T24, #29): miara z filmu 52JX83rGPLc
+/// [00:21:00–00:21:15] — uzyteczna praca wykonana bez Ciebie. TUI w trybie
+/// hosta pokazuje go na starcie (sekcja nad lista sesji).
+///
+/// Zrodlem jest `host/run.py --since-checkin --json` (pointer
+/// `.agent/last_checkin`). Brak pointera = pierwszy check-in + hint; wyjscie
+/// z TUI pointera nie rusza (tylko jawny `--checkin` albo `/checkin`).
+#[derive(Clone, Debug, Default)]
+pub struct FocusReport {
+    /// `true`, gdy pointer nie istnieje albo jest nieparsowalny.
+    pub first: bool,
+    /// Zdarzenia od pointera (lacznie, takze poza pokazywana probka).
+    pub total: usize,
+    /// Uruchomienia w tle: ticki + workery + eventy inboxu.
+    pub background: usize,
+    pub ticks: usize,
+    pub workers: usize,
+    /// Krotkie wiersze do sekcji (probka, maks. 3).
+    pub rows: Vec<String>,
+}
+
+impl FocusReport {
+    /// Pusty raport — tryb rdzenia (bez hosta) i blad odczytu: sekcja
+    /// pokazuje pierwszy check-in z hintem, nie zmyślone liczby.
+    pub fn empty() -> FocusReport {
+        FocusReport {
+            first: true,
+            ..FocusReport::default()
+        }
+    }
+
+    /// Parsowanie raportu hosta; obcy/niepelny JSON daje pusty raport,
+    /// nie panic — sekcja znika, lista sesji zostaje.
+    pub fn from_value(value: &Value) -> FocusReport {
+        let first = value
+            .get("first_checkin")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let total = value
+            .get("total_events")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        let background = value.get("background");
+        let num = |key: &str| {
+            background
+                .and_then(|b| b.get(key))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize
+        };
+        let mut rows = Vec::new();
+        if let Some(events) = value.get("events").and_then(|v| v.as_array()) {
+            for item in events.iter().take(3) {
+                let session = item.get("session").and_then(|v| v.as_str()).unwrap_or("?");
+                let summary = item.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                let mut line = format!("{} {}", session, summary);
+                if line.chars().count() > 72 {
+                    line = line.chars().take(71).collect::<String>() + "…";
+                }
+                rows.push(line);
+            }
+        }
+        FocusReport {
+            first,
+            total,
+            background: num("total"),
+            ticks: num("ticks"),
+            workers: num("workers"),
+            rows,
+        }
+    }
+
+    /// Wiersze sekcji „praca przede mna" na liscie startowej.
+    pub fn lines(&self) -> Vec<String> {
+        if self.first {
+            return vec![
+                "◇ Praca przede mną: pierwszy check-in".to_string(),
+                "  /checkin ustawia pointer (.agent/last_checkin)".to_string(),
+            ];
+        }
+        let mut out = vec![format!(
+            "◆ Praca przede mną: {} zdarzeń · w tle {} (tick {} · worker {})",
+            self.total, self.background, self.ticks, self.workers
+        )];
+        out.extend(self.rows.iter().take(3).map(|r| format!("  {}", r)));
+        out
+    }
+}
+
 pub struct App {
     workspace: PathBuf,
     provider: Option<String>,
@@ -878,6 +966,9 @@ pub struct App {
     host_resume: Option<String>,
     /// T8c: decyzje bieżącej tury hosta („kroki”), niezależne od `tool_calls`.
     host_decisions: usize,
+    /// T24: raport „praca przede mna" z `--since-checkin` (tylko tryb hosta;
+    /// w rdzeniu pusty). Wyjscie z TUI go nie rusza — tylko `/checkin`.
+    focus: FocusReport,
     /// Sam model do podpisu composera (`<model> · <tryb>`).
     model: String,
     /// Tryb zgód z konfiguracji narzędzi (`always-approve` / `ask`).
@@ -1040,6 +1131,18 @@ impl App {
             } else {
                 (Vec::new(), None)
             };
+        // T24: raport „praca przede mna" na start (tylko tryb hosta).
+        // Blad hosta (zly host-cmd, brak pythona, zly JSON) daje `empty()`,
+        // czyli pierwszy check-in z hintem — nigdy fałszywe zera, ktore
+        // wygladalyby jak „nic sie nie dzialo". Lista sesji zostaje.
+        // Wyjscie z TUI pointera nie rusza; tylko jawny `/checkin`.
+        let focus = if opts.host && matches!(view, View::Welcome | View::Sessions | View::Resume) {
+            crate::host_client::since_checkin(&opts.workspace, opts.host_cmd.as_deref())
+                .map(|value| FocusReport::from_value(&value))
+                .unwrap_or_else(|_| FocusReport::empty())
+        } else {
+            FocusReport::empty()
+        };
         // Proaktywność: jeden przebieg reguł na start (bez modelu, bez sieci).
         // Trafienia (także shadow) lądują w `.agent/policies.log`, a notatki
         // w `.agent-memory/notes.md` — TUI ich nie rysuje, żeby nie mylić ich
@@ -1059,6 +1162,7 @@ impl App {
             host_client: None,
             host_resume: None,
             host_decisions: 0,
+            focus,
             model,
             mode: settings.approval.as_str().to_string(),
             catalog,
@@ -1143,6 +1247,7 @@ impl App {
             {
                 self.sessions = host_rows(&self.workspace, &rows);
             }
+            self.refresh_focus();
         } else {
             self.sessions = sessions::scan(&self.workspace);
         }
@@ -2138,12 +2243,52 @@ impl App {
                 self.scroll = 0;
             }
             Handler::Resume => self.open_resume(),
+            Handler::Checkin => self.run_checkin(),
             Handler::Skills => self.open_skills(),
             // `/skill` obsługuje `dispatch` (potrzebuje argumentu).
             Handler::Skill => {}
             // `/copy` i `/export` obsługuje `dispatch` (argumenty).
             Handler::Copy | Handler::Export => {}
             Handler::Quit => self.quit = true,
+        }
+    }
+
+    /// T24: `/checkin` — jawne pokwitowanie przegladu. Tylko tryb hosta:
+    /// przesuwa `.agent/last_checkin` na teraz i odswieza sekcje.
+    /// Wyjscie z TUI pointera nie rusza.
+    fn run_checkin(&mut self) {
+        if !self.host {
+            self.toast = Some("checkin tylko w trybie --host".to_string());
+            self.push(Entry::new(
+                Kind::Info,
+                "",
+                "checkin tylko w trybie --host".to_string(),
+            ));
+            return;
+        }
+        match crate::host_client::mark_checkin(&self.workspace, self.host_cmd.as_deref()) {
+            Ok(done) => {
+                self.toast = Some(done.clone());
+                self.push(Entry::new(Kind::Info, "", done));
+                self.refresh_focus();
+            }
+            Err(error) => {
+                self.toast = Some(error.clone());
+                self.push(Entry::new(Kind::Error, "", error));
+            }
+        }
+        self.scroll = 0;
+    }
+
+    /// T24: ponowny odczyt raportu (po `/checkin` i po turze hosta).
+    fn refresh_focus(&mut self) {
+        if !self.host {
+            return;
+        }
+        if let Ok(value) =
+            crate::host_client::since_checkin(&self.workspace, self.host_cmd.as_deref())
+        {
+            self.focus = FocusReport::from_value(&value);
         }
     }
 
@@ -4355,10 +4500,54 @@ impl App {
         let rows = self.visible_sessions();
         self.draw_list_header(buf, panes.header, &rows);
         self.draw_list_actions(buf, panes.actions);
-        self.draw_list_rows(buf, panes.list, &rows, now);
+        // T24: sekcja „praca przede mna" na gorze pasa listy (tylko tryb
+        // hosta). Zjada do 4 wierszy; na niskim ekranie znika pierwsza.
+        let mut list_rect = panes.list;
+        if self.host {
+            let lines = self.focus.lines();
+            let want = lines.len() as u16;
+            if want > 0 && panes.list.height > 4 {
+                let take = want.min(4).min(panes.list.height - 2);
+                self.draw_focus(
+                    buf,
+                    Rect {
+                        height: take,
+                        ..panes.list
+                    },
+                    &lines[..take as usize],
+                );
+                list_rect = Rect {
+                    y: panes.list.y + take,
+                    height: panes.list.height - take,
+                    ..panes.list
+                };
+            }
+        }
+        self.draw_list_rows(buf, list_rect, &rows, now);
         self.draw_peek(buf, panes.peek, rows.get(self.selected).copied(), now);
         self.draw_list_dispatch(buf, panes.dispatch);
         self.draw_list_footer(buf, panes.footer);
+    }
+
+    /// T24: sekcja „praca przede mna" — tytul z licznikiem tla + probka
+    /// zdarzen od pointera. Pierwszy wiersz akcentem, reszta przygaszona.
+    fn draw_focus(&self, buf: &mut Buffer, area: Rect, lines: &[String]) {
+        if area.height == 0 || area.width == 0 {
+            return;
+        }
+        buf.set_style(area, Style::default().bg(BG));
+        for (index, line) in lines.iter().enumerate() {
+            let y = area.y + index as u16;
+            if y >= area.y + area.height {
+                break;
+            }
+            let style = if index == 0 {
+                Style::default().fg(TEAL).bg(BG)
+            } else {
+                Style::default().fg(FG_DARK).bg(BG)
+            };
+            put_text(buf, area.x, y, line, style, area.width);
+        }
     }
 
     /// Nagłówek: po lewej gałąź + badge worktree + skrócona ścieżka
@@ -7462,6 +7651,167 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
+    /// T24: parsowanie raportu hosta — liczniki i probka wierszy.
+    #[test]
+    fn focus_report_parses_host_json() {
+        let report = FocusReport::from_value(&serde_json::json!({
+            "pointer": "2026-12-10T15:00:00+00:00",
+            "first_checkin": false,
+            "total_events": 2,
+            "background": {"ticks": 1, "workers": 1, "events": 0, "total": 2},
+            "events": [
+                {"at": 1, "session": "s-x", "kind": "task_end", "summary": "koniec: DONE"},
+                {"at": 1, "session": "s-x", "kind": "tool_call", "summary": "wywolanie: fs.write a.txt"}
+            ]
+        }));
+        assert!(!report.first);
+        assert_eq!(report.total, 2);
+        assert_eq!(report.background, 2);
+        assert_eq!(report.ticks, 1);
+        assert_eq!(report.workers, 1);
+        assert_eq!(report.rows.len(), 2);
+        let lines = report.lines();
+        assert!(
+            lines[0].contains("Praca przede mną")
+                && lines[0].contains("2 zdarzeń")
+                && lines[0].contains("w tle 2"),
+            "tytul z licznikiem: {:?}",
+            lines[0]
+        );
+    }
+
+    /// T24: brak pointera = pierwszy check-in + hint, nie zmyślone liczby.
+    #[test]
+    fn focus_report_first_checkin_has_hint() {
+        let report = FocusReport::from_value(&serde_json::json!({
+            "first_checkin": true,
+            "total_events": 0,
+            "background": {"ticks": 0, "workers": 0, "events": 0, "total": 0},
+            "events": []
+        }));
+        assert!(report.first);
+        let lines = report.lines();
+        assert!(lines[0].contains("pierwszy check-in"), "{:?}", lines);
+        assert!(lines.iter().any(|l| l.contains("/checkin")), "{:?}", lines);
+        // Obcy JSON nie wysadza sekcji — pusty raport z hintem.
+        let broken = FocusReport::from_value(&serde_json::json!({"cos": 1}));
+        assert!(broken.first);
+        assert!(broken.lines()[0].contains("pierwszy check-in"));
+    }
+
+    /// T24: start TUI w trybie hosta laduje sekcje z `--since-checkin`.
+    #[test]
+    fn host_mode_loads_focus_section_on_startup() {
+        let _guard = test_guard();
+        let ws = temp_ws("host-focus");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("fake_host.py");
+        let mut opts = Options::new(ws.clone());
+        opts.host = true;
+        opts.start = Start::Sessions;
+        opts.host_cmd = Some(format!("python3 {}", fixture.display()));
+        let app = App::new(opts);
+        assert!(!app.focus.first, "atrapa ma pointer");
+        assert_eq!(app.focus.total, 2);
+        assert_eq!(app.focus.background, 2);
+        let text = render(&app, 83, 38);
+        assert!(text.contains("Praca przede"), "sekcja na liscie: {text}");
+        assert!(text.contains("w tle 2"), "licznik tla: {text}");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T24: `/checkin` w trybie hosta przesuwa pointer; poza hostem — hint.
+    /// Wyjscie z TUI pointera nie rusza (brak zapisu przy starcie).
+    #[test]
+    fn checkin_command_moves_pointer_only_in_host_mode() {
+        let _guard = test_guard();
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let real_host = repo.join("host").join("run.py");
+        let ws = temp_ws("host-checkin");
+        let pointer = ws.join(".agent").join("last_checkin");
+
+        let mut opts = Options::new(ws.clone());
+        opts.host = true;
+        opts.start = Start::Sessions;
+        opts.host_cmd = Some(format!("python3 {}", real_host.display()));
+        let mut app = App::new(opts);
+        assert!(app.focus.first, "swiezy workspace bez pointera");
+        assert!(!pointer.is_file(), "sam start TUI pointera nie tworzy");
+        app.run_checkin();
+        assert!(pointer.is_file(), "/checkin zapisuje pointer");
+        assert!(!app.focus.first, "sekcja odswiezona po checkinie");
+
+        // Tryb rdzenia: brak hosta, brak zapisu, czytelny hint.
+        let ws2 = temp_ws("core-checkin");
+        let mut core_opts = Options::new(ws2.clone());
+        core_opts.start = Start::Sessions;
+        let mut core = App::new(core_opts);
+        core.run_checkin();
+        assert!(!ws2.join(".agent").join("last_checkin").is_file());
+        assert!(
+            core.toast.as_deref().unwrap_or("").contains("--host"),
+            "hint o trybie: {:?}",
+            core.toast
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&ws2);
+    }
+
+    /// T24 review: blad spawna hosta (zly host-cmd) daje pierwszy check-in
+    /// z hintem, nigdy fałszywe zera „0 zdarzen / w tle 0".
+    #[test]
+    fn spawn_error_gives_first_checkin_hint_not_zeros() {
+        let _guard = test_guard();
+        let ws = temp_ws("host-broken");
+        let mut opts = Options::new(ws.clone());
+        opts.host = true;
+        opts.start = Start::Sessions;
+        opts.host_cmd = Some("/nonexistent/ardntai-host-t24".to_string());
+        let app = App::new(opts);
+        assert!(app.focus.first, "blad hosta = pierwszy check-in");
+        assert_eq!(app.focus.total, 0);
+        let lines = app.focus.lines();
+        assert!(
+            lines.iter().any(|l| l.contains("pierwszy check-in")),
+            "hint zamiast zer: {:?}",
+            lines
+        );
+        assert!(lines.iter().any(|l| l.contains("/checkin")));
+        let text = render(&app, 83, 38);
+        assert!(
+            text.contains("pierwszy check-in"),
+            "sekcja z hintem na liscie: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T24 review: zly JSON ze stdout hosta nie panikuje — sekcja pokazuje
+    /// pierwszy check-in, a lista sesji zostaje (pusta, z bledem w scrollbacku).
+    #[test]
+    fn bad_json_from_host_gives_hint_not_panic() {
+        let _guard = test_guard();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("fake_host.py");
+        std::env::set_var("ARNDTAI_FAKE_BAD_JSON", "1");
+        let ws = temp_ws("host-badjson");
+        let mut opts = Options::new(ws.clone());
+        opts.host = true;
+        opts.start = Start::Sessions;
+        opts.host_cmd = Some(format!("python3 {}", fixture.display()));
+        let app = App::new(opts);
+        std::env::remove_var("ARNDTAI_FAKE_BAD_JSON");
+        assert!(app.focus.first, "zly JSON = pierwszy check-in");
+        assert!(app.focus.lines().iter().any(|l| l.contains("/checkin")));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
     #[test]
     fn welcome_screen_opens_the_resume_modal_on_real_sessions() {
         let _guard = test_guard();
@@ -8029,7 +8379,7 @@ mod tests {
         for command in commands::all() {
             assert!(help.contains(command.name), "brak {} w /help", command.name);
         }
-        assert_eq!(help.lines().count(), 12, "naglowek + 11 komend: {help}");
+        assert_eq!(help.lines().count(), 13, "naglowek + 12 komend: {help}");
 
         let text = render(&app, 120, 38);
         assert!(
@@ -8059,7 +8409,7 @@ mod tests {
         let mut app = App::new(opts);
 
         press(&mut app, KeyCode::Char('/'));
-        assert_eq!(app.hints().len(), 11, "sam `/` pokazuje wszystkie komendy");
+        assert_eq!(app.hints().len(), 12, "sam `/` pokazuje wszystkie komendy");
         let text = render(&app, 120, 38);
         assert!(text.contains("/settings"), "lista podpowiedzi: {text}");
 

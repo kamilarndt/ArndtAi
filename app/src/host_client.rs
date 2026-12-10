@@ -303,6 +303,87 @@ pub fn list_sessions(workspace: &Path, host_cmd: Option<&str>) -> Result<Vec<Val
     })
 }
 
+/// Raport „praca przede mna" (T24, #29): `host/run.py -w <ws>
+/// --since-checkin --json`. Tylko odczyt — host nie tworzy sesji; brak stanu
+/// to pusty raport, nie blad. Bledny host to czytelny komunikat, nie panic.
+pub fn since_checkin(workspace: &Path, host_cmd: Option<&str>) -> Result<Value, String> {
+    let mut argv = resolve_argv(host_cmd)?;
+    let workspace = absolute(workspace);
+    argv.extend([
+        "-w".to_string(),
+        workspace.to_string_lossy().to_string(),
+        "--since-checkin".to_string(),
+        "--json".to_string(),
+    ]);
+    let output = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            format!(
+                "nie mozna odczytac raportu hosta ({}) — sprawdz python3 albo ustaw {}: {}",
+                argv[0], HOST_ENV, error
+            )
+        })?;
+    if !output.status.success() {
+        let tail = String::from_utf8_lossy(&output.stderr);
+        let tail = tail.trim();
+        return Err(format!(
+            "host --since-checkin zakonczyl sie kodem {:?}{}",
+            output.status.code(),
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", tail)
+            }
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_str::<Value>(text).map_err(|error| {
+        format!(
+            "host --since-checkin nie zwrocil raportu JSON: {} (ogon: {})",
+            error,
+            clip(text, 120)
+        )
+    })
+}
+
+/// Jawne pokwitowanie: `host/run.py -w <ws> --checkin` przesuwa pointer
+/// `.agent/last_checkin` na teraz. Wywolywane tylko z `/checkin` — wyjscie
+/// z TUI pointera nie rusza.
+pub fn mark_checkin(workspace: &Path, host_cmd: Option<&str>) -> Result<String, String> {
+    let mut argv = resolve_argv(host_cmd)?;
+    let workspace = absolute(workspace);
+    argv.extend([
+        "-w".to_string(),
+        workspace.to_string_lossy().to_string(),
+        "--checkin".to_string(),
+    ]);
+    let output = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            format!(
+                "nie mozna zapisac checkinu ({}) — sprawdz python3 albo ustaw {}: {}",
+                argv[0], HOST_ENV, error
+            )
+        })?;
+    if !output.status.success() {
+        let tail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "host --checkin zakonczyl sie kodem {:?}: {}",
+            output.status.code(),
+            tail.trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 fn clip(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
@@ -466,6 +547,27 @@ mod tests {
             client.command_line()
         );
         drop(client);
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn since_checkin_reads_the_focus_report_as_json() {
+        let workspace = temp_workspace("focus");
+        let cmd = format!("python3 {}", fixture());
+        let report = since_checkin(&workspace, Some(&cmd)).expect("raport przede mna");
+        assert_eq!(report["total_events"], 2);
+        assert_eq!(report["background"]["total"], 2);
+        assert_eq!(report["background"]["ticks"], 1);
+        assert_eq!(report["events"][0]["kind"], "task_end");
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn mark_checkin_returns_the_pointer_confirmation() {
+        let workspace = temp_workspace("checkin");
+        let cmd = format!("python3 {}", fixture());
+        let out = mark_checkin(&workspace, Some(&cmd)).expect("checkin");
+        assert!(out.starts_with("checkin:"), "jawne pokwitowanie: {}", out);
         let _ = std::fs::remove_dir_all(&workspace);
     }
 

@@ -27,7 +27,6 @@
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 
 ## Jednym zdaniem
-
 Rdzeń (M0 + Faza B), TUI bez runtime'u Groka (rundy 14–18), testy na żywo
 i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
 + Rust trust core w osobnym procesie MCP; stary binarny rdzeń zostaje domyślny
@@ -61,6 +60,39 @@ w #10 zostaje podłączenie listy sesji hosta.
 - Dowód: 24 testy hosta (`host/tests/test_judge.py`), bramka G64;
   host **294 testy**; `make verify-full` zielone, zero nowych zależności
   i zero zmian w `app/src/*`.
+
+## 2026-12-10 — T24: raport „praca przede mną" (host + TUI, #29)
+
+- Host: `--since-checkin` (`host/ardntai_py/checkin.py`) skanuje
+  `state.db`/transkrypty od pointera `.agent/last_checkin` (ISO, UTC,
+  z mikrosekundami): lista zdarzeń/decyzji/wyników (maks. 50, reszta
+  w `total_events` + `truncated`) + licznik tła jako suma sygnałów
+  (`ticks` z `.agent/policies.log`, `workers` z sesji `worker-*`,
+  `events` z `.agent/trigger_inbox.jsonl`, bez dedupu).
+  `--checkin` przesuwa pointer na teraz. Oba tryby tylko do odczytu wobec
+  sesji (brak stanu = pusta lista, exit 0); nie łączą się z zadaniem,
+  `--stdin-tasks`, `--tick`, `--session`/`--resume`, `--show-context` ani
+  `--json-events`. Brak pointera = „pierwszy check-in" + hint.
+  Odczyt strumieniowy (O(1) RAM); raport JSON ma `v: 1`.
+- TUI w trybie hosta: start spawnuje `--since-checkin --json` i rysuje
+  sekcję nad listą (tytuł z licznikiem + próbka 3 wierszy; na niskim ekranie
+  znika pierwsza). Po wyjściu z TUI pointer nie jest ruszany — przesuwa go
+  tylko jawny `--checkin` albo komenda `/checkin` (w rdzeniu: hint).
+  Błąd hosta (zły host-cmd, zły JSON) daje pierwszy check-in z hintem,
+  nigdy fałszywe zera.
+- Dowód: 16 testów hosta (`test_checkin.py`: brak/zapis/zepsuty pointer,
+  ISO z mikrosekundami i format `Z`, granica mikrosekundowa (zdarzenie
+  sprzed checkinu w tej samej sekundzie odpada, nowsze wchodzi raz;
+  całkowity pointer wstecznie kompatybilny), tło jako suma sygnałów,
+  `v: 1` w raporcie i CLI, duży transkrypt (~2 MB) strumieniowo < 10 s,
+  brak stanu = exit 0 bez `.agent`, brak tworzenia sesji, `--checkin`
+  przesuwa pointer, e2e z perimetrem z czekaniem na granicę sekundy) +
+  8 w `app` (`FocusReport` parsuje JSON hosta, hint pierwszego check-inu,
+  sekcja na starcie z atrapy, `/checkin` tylko w hoście, błąd spawna
+  i zły JSON dają hint zamiast zer/paniki, pomoc i podpowiedzi liczą
+  12 komend). Review: pointer z mikrosekundami (koniec dubla granicy),
+  odczyt strumieniowy, spawn raportu ~0,1 s (synchronicznie, jak T8c).
+  Bramka G66; `make verify-full` zielone, zero nowych zależności.
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 
@@ -218,7 +250,7 @@ w #10 zostaje podłączenie listy sesji hosta.
   stopka w trybie hosta nie pokazują `always-approve` ani `skille N`.
   Testy: 4 unit (2 `host_client` z atrapą `tests/fixtures/fake_host.py`
   + 2 TUI: flagi hosta i render `tool_result_unknown`) + 5 CLI (w tym
-  realny host `--provider mock`); razem **320 unit + 43 integration**,
+  realny host `--provider mock`); razem **328 unit + 43 integration**,
   host bez zmian **182**. Zrzut realnego przebiegu (mock provider,
   `write`+`read`, DONE): `app/shots/t8b-host-tui.png` (G50; snapshot,
   nie bramka).
@@ -255,7 +287,7 @@ w #10 zostaje podłączenie listy sesji hosta.
   proces starej sesji. Liczniki są rozdzielone: `kroki N` = decyzje
   (`provider_decision`, także bez tekstu — w replayu syntetyczna myśl
   `plan: <tool>`), `narzedzia M` = wywołania; koniec mylącego
-  `DONE · kroki 0` przy rozmowie. Testy: **320 unit + 43 integration**
+  `DONE · kroki 0` przy rozmowie. Testy: **328 unit + 43 integration**
   (3 nowe: 2 `host_client` z listą/resume i 1 TUI host-list), host **194**
   (12 nowych: 9 w `test_sessions.py`, 2 E2E historii w `test_events.py`,
   1 w `test_provider.py`; reszta bez regresji). Ograniczenie ówczesnej wersji:
@@ -283,7 +315,7 @@ w #10 zostaje podłączenie listy sesji hosta.
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **320 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **328 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 7: `fs.read`, `fs.list`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
@@ -313,7 +345,7 @@ w #10 zostaje podłączenie listy sesji hosta.
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G62, G64. Host: 318 testów.
+   G39, G41–G56, G62, G64, G66. Host: 334 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

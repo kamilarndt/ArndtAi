@@ -176,8 +176,25 @@ a bramki zostają wyłącznie po stronie hosta (TUI ich nie duplikuje).
 - `n` (nowa sesja) zamyka proces przywiązany do starej sesji, więc pierwsze
   zadanie zaczyna nowy `id`.
 
-Ograniczenia trybu hosta:
+### Sekcja „praca przede mną" i `/checkin` (T24)
 
+Miara z filmu 52JX83rGPLc [00:21:00–00:21:15]: użyteczna praca wykonana bez
+Ciebie. Przy starcie w trybie `--host` TUI woła `host/run.py -w <ws>
+--since-checkin --json` (ta sama komenda co `--host-cmd`) i rysuje nad listą
+sesji sekcję: tytuł z licznikiem (`N zdarzeń · w tle M (tick T · worker W)`)
++ próbkę do 3 zdarzeń od pointera `.agent/last_checkin`. Brak pointera =
+„pierwszy check-in" + hint. Na niskim ekranie sekcja znika pierwsza;
+po każdej turze hosta i po `/checkin` jest odświeżana bez restartu TUI.
+
+Po wyjściu z TUI pointer **nie** jest ruszany. Przesuwa go tylko jawne
+pokwitowanie: `python3 host/run.py -w <ws> --checkin` albo komenda `/checkin`
+w TUI (tylko tryb hosta; w rdzeniu daje hint). Pointer niesie mikrosekundy,
+więc zdarzenia sprzed checkinu z tej samej sekundy nie dublują się w raporcie;
+błąd hosta (zły host-cmd, zły JSON) daje sekcję pierwszego check-inu z hintem,
+nigdy fałszywe zera. Szczegóły raportu (wersja `v`, tabela pól, suma sygnałów,
+odczyt strumieniowy): `host/README.md` („praca przede mną").
+
+Ograniczenia trybu hosta:
 - historia odtwarzana jest jako tekst: `provider_decision` daje assistantowi
   `thought`, a `tool_result` wraca jako `[OBSERVATION]` w wiadomości `user`.
   Transkrypt nie zapisuje `tool_call_id` ani treści finalnej odpowiedzi, więc

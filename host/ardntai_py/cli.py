@@ -107,6 +107,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="jak --list-sessions, ale JSON (format czytany przez TUI)",
     )
+    parser.add_argument(
+        "--since-checkin",
+        action="store_true",
+        help="raport „praca przede mna” od .agent/last_checkin;"
+        " zdarzenia/decyzje/wyniki + licznik tla; niczego nie tworzy",
+    )
+    parser.add_argument(
+        "--checkin",
+        action="store_true",
+        help="przesun pointer .agent/last_checkin na teraz (jawne pokwitowanie)",
+    )
     prof = parser.add_mutually_exclusive_group()
     prof.add_argument(
         "--profile",
@@ -378,6 +389,46 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for line in sessions_mod.render_lines(rows):
                 print(line)
+        return 0
+
+    # Raport „praca przede mna" (T24): tylko odczyt wobec sesji (pointer to
+    # zwykly plik ze znacznikiem czasu, nie sesja). `--checkin` to jawne
+    # pokwitowanie — jedyny zapis to sam pointer.
+    if args.since_checkin or args.checkin:
+        from . import checkin as checkin_mod
+
+        task = " ".join(args.task).strip()
+        if task:
+            parser.error("--since-checkin/--checkin nie przyjmuje zadania w argv")
+        for flag, given in (
+            ("--stdin-tasks", args.stdin_tasks),
+            ("--resume", args.resume),
+            ("--session", bool(args.session)),
+            ("--tick", args.tick),
+            ("--run", args.run),
+            ("--plan-json", bool(args.plan_json)),
+            ("--show-context", args.show_context),
+            ("--json-events", args.json_events),
+        ):
+            if given:
+                parser.error("--since-checkin/--checkin nie laczy sie z {}".format(flag))
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        if args.since_checkin:
+            payload = checkin_mod.report(workspace)
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                for line in checkin_mod.render_text(payload):
+                    print(line)
+        if args.checkin:
+            stamp = checkin_mod.write_pointer(workspace)
+            if args.json:
+                print(json.dumps({"checkin": stamp}, ensure_ascii=False))
+            else:
+                print("checkin: {}".format(stamp))
         return 0
 
     task = " ".join(args.task).strip()

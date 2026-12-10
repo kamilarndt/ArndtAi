@@ -480,6 +480,20 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
 - **konfiguracja (T17)**: opis zwraca komplet (model, toolset, progi,
   profil), propozycja ląduje `pending` bez zapisu do plików, sekret
   zredagowany w stanie i transkrypcie — `test_config.py`, 16 testów.
+- **macierz behawioralna (T29)**: 46 testów w `test_behavior_matrix.py`,
+  każdy wiersz osobno na journal/transkrypcie/DB (plan, `DENIED` profilem,
+  `SCHEMA_ERROR`, `FAILED_STORE`, `UNKNOWN` transportu, crash→resume,
+  judge real/spam/niebezpieczne/`NEEDS_HUMAN`, trigger fire/suppress/dedupe,
+  review propose→accept→done i reject bez efektu, hill-climb pass/fail/budget,
+  `memory.select` rollup+cap, routing fallback-JSON raz, 401 z jednym
+  `error`, canary sekretu w transkrypcie/DB, pusta odpowiedź providera,
+  9 `tool_calls`, `--session` nieznane; stub providera i perimetru, zero
+  sieci i modelu.
+- **inspektor (T29)**: 11 testów w `test_observe.py` — metryki i oś czasu
+  czystej sesji, `proposed_without_done` po `UNKNOWN`, `missing_stop_check`
+  i `tool_call_without_response` na ręcznych transkryptach, agregat
+  workspace, CLI `--observe`/`--observe-workspace` (tekst i `--json`,
+  exit 2 dla nieznanej, zero tworzenia `.agent` na świeżym workspace).
 
 ## Hill-climb do progu: `--criterion` / `--max-attempts` (T23, #28)
 
@@ -739,6 +753,62 @@ Format JSON (`--since-checkin --json`), wersja `v`:
 | `total_events` | int |
 | `truncated` | bool |
 | `background` | `{ticks, workers, events, total}` — wszystko int |
+
+## Obserwowalność: `--observe` / `--observe-workspace` (T29, #34)
+
+Inspektor zachowań, nie kolejna pętla: czyta eventy/transkrypt/SQLite
+i jawnie zgłasza anomalie. Projekt w `docs/OBSERVABILITY.md`.
+
+```sh
+python3 host/run.py -w /tmp/ws --observe s-abc123        # sesja: metryki + oś + anomalie
+python3 host/run.py -w /tmp/ws --observe s-abc123 --json # to samo jako JSON
+python3 host/run.py -w /tmp/ws --observe-workspace       # agregat + lista sesji
+```
+
+Semantyka:
+
+- tylko odczyt: SQLite w `mode=ro`, transkrypt zwykłym odczytem, zero
+  `mkdir`/`INSERT`/pointerów. Świeży workspace bez `.agent` daje pusty
+  raport (exit 0) i nie zostawia plików; nieznana sesja to exit 2;
+- per sesja: decyzje, narzędzia, `DENIED`, `NEEDS_HUMAN`, `SPAM`,
+  `UNKNOWN`, retry/replay, tokeny/koszt z `usage`, czas trwania, oś czasu
+  w kolejności zapisu (`task_start → … → STOP_CHECK → task_end`);
+- anomalie first-class, drukowane przed metrykami: `missing_stop_check`
+  (brak terminalnego gate), `tool_call_without_response` (wołanie bez
+  odpowiedzi), `proposed_without_done` (wiersz wisi w `proposed`/
+  `abandoned`), `unfinished_turn` (wiele tur w `running`);
+- nie łączy się z zadaniem, stdin, tickiem, eventami, review, sesją
+  ani kontekstem (błąd użycia, exit 2); `--json` przełącza format.
+- wersja kształtu: oba raporty JSON niosą `v: 1`
+  (`host/ardntai_py/observe.py::REPORT_VERSION`); niekompatybilna zmiana
+  pól podbija `v`, konsument czyta wersję zamiast zgadywać.
+
+Format JSON (`--observe <id> --json`):
+
+| pole | typ |
+|---|---|
+| `v` | int = 1 (wersja kształtu raportu) |
+| `session_id` | str |
+| `task` | str (zadanie pierwszej tury) |
+| `status` | str (`DONE`, `FAILED`, …, `RUNNING` gdy brak `task_end`) |
+| `metrics` | `{decisions, tool_calls, denied, needs_human, spam, unknown, retries, trigger, hillclimb_attempts, review_decisions, tokens, cost}` — wszystko int |
+| `duration_s` | int (ostatni minus pierwszy `at`) |
+| `steps` | lista `{step, tool, status, has_result}` z SQLite |
+| `turns` | lista `{id, task, status}` z SQLite |
+| `timeline` | lista `{at, kind, step?, summary}` w kolejności zapisu |
+| `anomalies` | lista `{code, detail, step?}` |
+
+Format JSON (`--observe-workspace --json`):
+
+| pole | typ |
+|---|---|
+| `v` | int = 1 (wersja kształtu raportu) |
+| `workspace` | str |
+| `sessions` | int |
+| `by_status` | `{status: liczba}` |
+| `totals` | `{decisions, tool_calls, denied, unknown, needs_human, spam, tokens}` — wszystko int |
+| `sessions_with_anomalies` | int |
+| `sessions_list` | lista `{id, task, status, steps, tool_calls, denied, turns, anomalies}` |
 
 ## Szablony startowe: `--init` (T19, #24)
 

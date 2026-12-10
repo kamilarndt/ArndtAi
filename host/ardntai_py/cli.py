@@ -34,6 +34,7 @@ from . import hillclimb as hillclimb_mod
 from . import init_templates as init_mod
 from . import loop as loop_mod
 from . import memory as memory_mod
+from . import observe as observe_mod
 from . import persona as persona_mod
 from . import proactive as proactive_mod
 from . import profiles as profiles_mod
@@ -120,6 +121,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--checkin",
         action="store_true",
         help="przesun pointer .agent/last_checkin na teraz (jawne pokwitowanie)",
+    )
+    parser.add_argument(
+        "--observe",
+        default=None,
+        metavar="ID",
+        help="inspektor sesji (T29): metryki + os czasu + anomalie;"
+        " tylko odczyt, nieznana sesja = exit 2",
+    )
+    parser.add_argument(
+        "--observe-workspace",
+        action="store_true",
+        help="inspektor workspace (T29): agregat + lista sesji ze statusami;"
+        " tylko odczyt",
     )
     prof = parser.add_mutually_exclusive_group()
     prof.add_argument(
@@ -642,6 +656,73 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             for line in sessions_mod.render_lines(rows):
+                print(line)
+        return 0
+
+    # Inspektor obserwowalności (T29): czysty odczyt wobec sesji i bazy
+    # (`.agent` nie powstaje na świeżym workspace; tryb read-only także
+    # wobec żywego — zero `mkdir`, zero `INSERT`). Nie łączy się z niczym,
+    # co planuje, wykonuje albo przesuwa stan.
+    if args.observe is not None or args.observe_workspace:
+        if args.observe and args.observe_workspace:
+            parser.error("--observe i --observe-workspace wykluczaja sie")
+        task = " ".join(args.task).strip()
+        if task:
+            parser.error("--observe/--observe-workspace nie przyjmuje zadania w argv")
+        for flag, given in (
+            ("--stdin-tasks", args.stdin_tasks),
+            ("--resume", args.resume),
+            ("--session", bool(args.session)),
+            ("--plan-json", bool(args.plan_json)),
+            ("--show-context", args.show_context),
+            ("--json-events", args.json_events),
+            ("--once", args.once),
+            ("--tick", args.tick),
+            ("--events", args.events),
+            ("--watch", args.watch is not None),
+            ("--match", args.match is not None),
+            ("--review-list", args.review_list),
+            ("--review-propose", args.review_propose is not None),
+            ("--review-accept", bool(args.review_accept)),
+            ("--review-reject", bool(args.review_reject)),
+            ("--review-reason", bool(args.review_reason)),
+            ("--run", args.run),
+            ("--criterion", bool(args.criterion)),
+            ("--max-attempts", args.max_attempts is not None),
+            ("--profile", bool(args.profile)),
+            ("--profile-file", bool(args.profile_file)),
+            ("--persona", bool(args.persona)),
+            ("--persona-file", bool(args.persona_file)),
+            ("--since-checkin", args.since_checkin),
+            ("--checkin", args.checkin),
+            ("--list-sessions", args.list_sessions),
+            ("--json-sessions", args.json_sessions),
+            ("--init", args.init is not None),
+            ("--list", args.list),
+        ):
+            if given:
+                parser.error("--observe/--observe-workspace nie laczy sie z {}".format(flag))
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        if args.observe_workspace:
+            payload = observe_mod.summarize_workspace(workspace)
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                for line in observe_mod.render_workspace_lines(payload):
+                    print(line)
+            return 0
+        try:
+            payload = observe_mod.summarize_session(workspace, args.observe)
+        except observe_mod.ObserveError as exc:
+            print("FAILED session: {}".format(exc), file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            for line in observe_mod.render_session_lines(payload):
                 print(line)
         return 0
 

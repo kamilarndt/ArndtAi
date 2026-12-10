@@ -1421,3 +1421,51 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   docs_STATUS.md=b2dafa8907b6398669e577146e5b0875bc2377b395b6211cc1f0493b22cb7134.
   NOTE: hashe liczone przed dopisaniem G71 do `GATES.md` (sam wpis zmienia
   hash bramki, jak w G56/G63).
+- [x] G67: obserwowalność zachowań + macierz 46 testów (T29, #34)
+  CHECK: cd host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: 331 unit + 43 integration (0 failed; Rust bez zmian); host 455
+          (skip 1 z zbudowaną binarką perimetru, 52 bez; +60 względem 395: 46 w
+          `host/tests/test_behavior_matrix.py`, 14 w `host/tests/test_observe.py`);
+          `make verify-full` zielone (fmt --check i clippy -D warnings czyste),
+          zero nowych zależności (host: stdlib), bez sieci i modelu w testach.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/observe.py` (nowy): inspektor
+          read-only — `summarize_session(workspace, session_id)` (metryki per
+          sesja, oś czasu w kolejności zapisu, anomalie first-class:
+          `missing_stop_check`, `tool_call_without_response`,
+          `proposed_without_done`, `unfinished_turn`) i
+          `summarize_workspace(workspace)` (agregat + lista sesji ze statusami).
+          SQLite wyłącznie `mode=ro`, transkrypt zwykłym odczytem, zero
+          `mkdir`/`INSERT`/pointerów. `host/ardntai_py/cli.py`: `--observe
+          <id>` i `--observe-workspace` (tekst/`--json`, osobne tryby jak
+          `--list-sessions`; nieznana sesja = exit 2, świeży workspace bez
+          `.agent` = pusty raport exit 0 bez tworzenia plików).
+          `docs/OBSERVABILITY.md` (74 linie): taksonomia (eventy strumienia +
+          transkrypt + wiersze SQLite/sygnały tła), metryki, ślady, rozdział
+          read-only vs zachowanie, anomalie. Macierz pokrywa każdy wiersz
+          ticketa osobnym testem z asercją na journal/transkrypcie/DB
+          (stub providera/perimetru): plan write→read DONE, DENIED profilem,
+          SCHEMA_ERROR, FAILED_STORE (read-only DB), UNKNOWN transportu
+          (efekt mógł zajść → stop), crash między efektem a done → resume
+          UNKNOWN bez powtórki, resume kontynuuje kroki, judge
+          real/spam/niebezpieczne/NEEDS_HUMAN, trigger fire/suppress/dedupe,
+          review propose→accept→done i reject bez efektu, hill-climb
+          pass/fail/budget, consolidate rollup+cap (`memory.select`),
+          routing fallback-JSON raz, 401 z jednym `error`, redakcja sekretu
+          w transkrypcie/DB (canary), pusta odpowiedź providera,
+          9 `tool_calls` → FAILED bez efektu, `--session` nieznane → exit 2.
+          `docs/STATUS.md` (sekcja T29, licznik 395 → 452), `host/README.md`
+          (sekcja `--observe` + wpisy w Testach).
+  sha256: observe.py=3b80ab172d283fcdadc304fab7c797bcd6760ddda4d3f694805573d7c71e9efc, cli.py=05a31f6b94e5fbe7f3bc3e5f3f4d737245a4b3c70f18eb7dd3566dcc4db04cc5, test_behavior_matrix.py=e71ccad52dcb694562f0f2bc0332fdda59871a8c06ce901f83670df5c68e744c, test_observe.py=ba0cf44d5a244ca73c838c2b7d6f3e043e195f5c4cc45b80c982ac238397d8ac, OBSERVABILITY.md=502b4f92b05021bb065daf4047deacff3e36756d789673d02c612c3cc40276a3, STATUS.md=9e95a6b7afe9b9ed682aa4ff92b8936d31fd9266f2409b4a20ffc3914b1cafe8, README.md=d0935a6d3e13a7bf272c9a57fee76b99592766c641c10adef3f6bb7142ae353b.
+  NOTE: hashe liczone przed dopisaniem G67 do `GATES.md` (sam wpis zmienia
+  hash bramki, jak w G56/G63; odświeżone po review (wersja `v`, 3 testy).
+  Test redakcji (`thought` strumienia) ujawnił,
+  że in-process `EventStream` bez `secret` nie redaguje wpisu `thought`
+  (CLI ustawia `events.secret` z klucza providera, więc produkcja redaguje);
+  test macierzy ustawia sekret jawnie i dokumentuje różnicę.
+  NOTE (review T29): `v: 1` (`REPORT_VERSION`) w obu raportach JSON +
+  tabele pól w `host/README.md`; przerwana paczka T14 bez fałszywego
+  `tool_call_without_response` (fixtura + prawdziwy kształt crashu,
+  historia domknięta `INTERRUPTED` i spójna); canary end-to-end
+  (`run_host --provider openai` do lokalnego mocka, potem
+  `--observe --json`: brak canary, jest `[REDACTED]`; `require_binary`).

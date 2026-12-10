@@ -1469,3 +1469,31 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   historia domknięta `INTERRUPTED` i spójna); canary end-to-end
   (`run_host --provider openai` do lokalnego mocka, potem
   `--observe --json`: brak canary, jest `[REDACTED]`; `require_binary`).
+- [x] G74: higiena połączeń SQLite w testach hosta (T31, #36)
+  CHECK: cd host && python3 -W always::ResourceWarning -m unittest discover -s tests (grep -c ResourceWarning na stderr == 0) && cd .. && make verify-full
+  EXPECT: host 476 (skip 53 bez binarki perimetru; +1 względem 475: nowy
+          `host/tests/test_no_resource_warnings.py`); zero `ResourceWarning:
+          unclosed database` na stderr; `make verify-full` zielone
+          (fmt --check i clippy czyste); produkcja (`store.py`, `observe.py`,
+          `sessions.py`, `memory.py`) bez zmian — wszystkie połączenia
+          produkcyjne miały już gwarancję zamknięcia; Rust bez zmian.
+  CWD: .
+  EVIDENCE: 2026-12-10 — przyczyna: `with sqlite3.Connection` robi tylko
+          commit/rollback i NIE zamyka bazy, więc każde
+          `with self.db() as conn` / `with sqlite3.connect(...) as conn`
+          w testach ciekło (118 warningów na pełnym suite). 5 naprawionych
+          miejsc w 3 plikach: `host/tests/util.py` (`WorkspaceCase.db`
+          zwracało otwarte połączenie — teraz `@contextmanager` z
+          `contextlib.closing`; `steps_in` na `closing`; `steps()` i
+          `task_status()` naprawione pośrednio), `host/tests/test_config.py`
+          (2: `stored_config`, SELECT w `ProposeTest`), 
+          `host/tests/test_triggers.py` (1: `_sessions`). Nowy
+          `host/tests/test_no_resource_warnings.py`: podproces odpala
+          podzbiór (`test_config`, `test_triggers`, `test_sessions`,
+          `test_gates`, 79 testów) z `-W always::ResourceWarning` i wymaga
+          returncode 0 + zero `ResourceWarning` na stderr (sam moduł poza
+          podzbiorem — bez rekursji). `host/README.md` (akapit o higienie
+          w sekcji Testy). Pomiar: 118 → 0 warningów, 476 testów OK.
+  sha256: util.py=a599fcb714b9dbb56ee71dcf08de94b8b4b3049f802fa30d13483e05e76523c1, test_config.py=491d7a1926967aa2d143fe9065a9221fd16479f64416a47e6b53325b9ab195a5, test_triggers.py=f842419b8d2185ae338ac6bae3afd351300e407761f2c7f9f5b916d793b66d39, test_no_resource_warnings.py=e2a4f493ae9f0291429489f9f69657cbc1055493753477391ee5cac1b644dc6b, README.md=c69752cfcdaf58c7cc11561d737202cbe1a4c88dd3475fdd86202d260b5c68de.
+  NOTE: hashe liczone przed dopisaniem G74 do `GATES.md` (sam wpis zmienia
+  hash bramki, jak w G56/G63).

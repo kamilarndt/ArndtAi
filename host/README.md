@@ -515,6 +515,37 @@ natychmiast (exit 0, zero spawnów). W tym env CLI przyjmuje tylko
 `--session worker-*` (i wymaga go); zwykłe `--session` z literówką nadal
 daje exit 2.
 
+## Raport „praca przede mną”: `--since-checkin` / `--checkin` (T24, #29)
+
+Miara z filmu 52JX83rGPLc [00:21:00–00:21:15]: użyteczna praca wykonana bez
+Ciebie. TUI w trybie hosta pokazuje ją na starcie (sekcja nad listą sesji).
+
+```sh
+python3 host/run.py -w /tmp/ws --since-checkin          # tekst
+python3 host/run.py -w /tmp/ws --since-checkin --json   # JSON dla TUI
+python3 host/run.py -w /tmp/ws --checkin                # pointer na teraz
+```
+
+Pointer `.agent/last_checkin` to ISO timestamp (UTC) ostatniego świadomego
+spojrzenia. `--since-checkin` skanuje `state.db`/transkrypty od pointera:
+lista zdarzeń/decyzji/wyników + licznik uruchomień w tle
+(tick/worker/event z `.agent/policies.log`, sesji `worker-*`
+i `.agent/trigger_inbox.jsonl`). `--checkin` przesuwa pointer na teraz.
+
+Semantyka:
+
+- tylko odczyt wobec sesji: raport nie tworzy sesji ani efektów; brak stanu
+  to pusta lista, exit 0. Jedyny zapis to sam pointer przy `--checkin`;
+- brak pointera = „pierwszy check-in" + hint (raport liczy od początku);
+  zepsuty pointer daje to samo z flagą `pointer_invalid`;
+- `--since-checkin`/`--checkin` nie łączą się z zadaniem, `--stdin-tasks`,
+  `--tick`, `--session`/`--resume`, `--show-context` ani `--json-events`
+  (błąd użycia, exit 2); `--json` przełącza format raportu;
+- TUI: przy starcie w trybie hosta spawnuje `--since-checkin --json` i
+  rysuje tytuł z licznikiem + próbkę (maks. 3 wiersze). Po wyjściu z TUI
+  pointer **nie** jest ruszany — tylko jawny `--checkin` albo komenda
+  `/checkin` w TUI.
+
 ## Pomiar
 
 ```sh

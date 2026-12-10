@@ -1023,3 +1023,43 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_provider.py=da8858b05fdd8e8c50a5154b31d03fae57fafce0424b324b5e0736e34e831e11,
   test_sessions.py=3a8c97b82ed74a8b800b414889941825c74e5272b1f508b6698d216764126be9,
   README.md=f33c0a16ebb4a52d15acc24471f7eb6638b7bbcc5f7c50590d55929ee9ded808.
+- [x] G66: raport „praca przede mna" — `--since-checkin` / `--checkin` + sekcja TUI (T24, #29)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: 326 unit + 43 integration (0 failed); host 280 (skip 1 z zbudowana
+          binarka perimetru, 35+ bez; +10 wzgledem 270 sprzed T24 w
+          `test_checkin.py`: brak pointera = pierwszy check-in, zapis i parsowanie
+          ISO (takze format `Z`), zepsuty pointer = flaga `pointer_invalid`,
+          lista zdarzen tylko od pointera, licznik tla tick/worker/event,
+          brak stanu = pusta lista exit 0 bez tworzenia `.agent`, brak
+          tworzenia sesji, `--checkin` przesuwa pointer, e2e zadanie laduje
+          w raporcie); `app/src/*`: `FocusReport` parsuje JSON hosta,
+          pierwszy check-in z hintem, sekcja na starcie trybu hosta (atrapa),
+          `/checkin` przesuwa pointer tylko w hoscie (rdzen = hint), pomoc
+          i podpowiedzi licza 12 komend; pointer `.agent/last_checkin` (ISO,
+          UTC); raport tylko do odczytu (brak stanu = exit 0); brak pointera =
+          „pierwszy check-in" + hint; wyjscie z TUI nie rusza pointera (tylko
+          jawny `--checkin` / `/checkin`); sekcja znika pierwsza na niskim
+          ekranie; `make verify-full` zielone, zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/checkin.py` (nowy): `read_pointer` /
+          `pointer_epoch` (ISO + `Z`, brak/zepsuty = `first_checkin`) /
+          `write_pointer` (jedyny zapis) / `collect_events` (kindy kontraktu
+          od `since`, sort at/sesja/kind, cap 50) / `count_background`
+          (ticks + workers + inbox = total) / `report` + `render_text`.
+          `cli.py`: `--since-checkin` (tekst/`--json`) i `--checkin`
+          (raport + przesuniecie), oba bez sesji i efektow, fail-closed wobec
+          zadania/stdin/tick/sesji/kontekstu/eventow. `host_client.rs`:
+          `since_checkin` i `mark_checkin` (jednorazowe, jak `list_sessions`).
+          `tui.rs`: `FocusReport::{from_value,lines,draw_focus}`, ladowanie
+          na starcie hosta, sekcja nad lista, `/checkin` + `refresh_focus`.
+          `host/README.md`, `docs/TUI.md` i `docs/STATUS.md` opisuja semantyke
+          pointera i wybor jawnego pokwitowania. `make verify-full` zielone.
+  sha256: checkin.py=f2c1b6544124f3a0ed191b873c4e0db4678b999c41592ad3f828f9f1cce2d02b,
+  cli.py=9d57eebaba88f81220510cfbbc4b391019b209e130d4026f697a4d8e68ac6b80,
+  test_checkin.py=3875bb472a544c7c20d6e3f5aafd08ba04ea8b801c0cadfe0d2b068fc30b0c60,
+  host_client.rs=acf3618421a4252b08c9b1ca1dbd4664b724e2deda99d6bab02ca453364e8907,
+  commands.rs=b1dfbe48825e3aa30a43bbfe2ec4c2d434d679835986571010cd56f3f997d2b5,
+  tui.rs=8fbac687d12724e4c5950db8a93b55129bc26121c8a89583601e8a5591b452d7,
+  fake_host.py=b42030df915d7e417b0c27c2ab868ef353a3baf1707be0a544bf589acdb269a6,
+  README.md=c271a5ebc2afe0bbe5bfc542108b8f765ec7b143d3193205b4eebd847f27871f,
+  TUI.md=ea6d92552e6a2ad3c8cfc9005806674be9f29c941e73c3b5afe95d908f776ead.

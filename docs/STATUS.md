@@ -1,7 +1,6 @@
 # Stan projektu — 2026-12-01 (poprzednio 2026-11-28)
 
 ## Jednym zdaniem
-
 Rdzeń (M0 + Faza B), TUI bez runtime'u Groka (rundy 14–18), testy na żywo
 i web UI są zamknięte. Kierunek na dalszy etap ustala **ADR-006**: Python host
 + Rust trust core w osobnym procesie MCP; stary binarny rdzeń zostaje domyślny
@@ -12,6 +11,28 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 (TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog) i T14
 (sekwencyjne `tool_calls` w jednej decyzji); w #10 zostaje podłączenie listy
 sesji hosta.
+
+## 2026-12-10 — T24: raport „praca przede mną" (host + TUI, #29)
+
+- Host: `--since-checkin` (`host/ardntai_py/checkin.py`) skanuje
+  `state.db`/transkrypty od pointera `.agent/last_checkin` (ISO, UTC):
+  lista zdarzeń/decyzji/wyników (maks. 50, reszta w `total_events` +
+  `truncated`) + licznik tła (`ticks` z `.agent/policies.log`, `workers`
+  z sesji `worker-*`, `events` z `.agent/trigger_inbox.jsonl`).
+  `--checkin` przesuwa pointer na teraz. Oba tryby tylko do odczytu wobec
+  sesji (brak stanu = pusta lista, exit 0); nie łączą się z zadaniem,
+  `--stdin-tasks`, `--tick`, `--session`/`--resume`, `--show-context` ani
+  `--json-events`. Brak pointera = „pierwszy check-in" + hint.
+- TUI w trybie hosta: start spawnuje `--since-checkin --json` i rysuje
+  sekcję nad listą (tytuł z licznikiem + próbka 3 wierszy; na niskim ekranie
+  znika pierwsza). Po wyjściu z TUI pointer nie jest ruszany — przesuwa go
+  tylko jawny `--checkin` albo komenda `/checkin` (w rdzeniu: hint).
+- Dowód: 10 nowych testów hosta (`test_checkin.py`: pointer jest/nie ma/
+  zepsuty, lista od pointera, licznik tła, brak stanu = exit 0 bez `.agent`,
+  brak tworzenia sesji, `--checkin` przesuwa pointer, e2e z perimetrem) +
+  6 w `app` (`FocusReport` parsuje JSON, hint pierwszego check-inu, sekcja
+  na starcie z atrapy, `/checkin` tylko w hoście, pomoc i podpowiedzi liczą
+  12 komend). Bramka G66; `make verify-full` zielone, zero nowych zależności.
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 

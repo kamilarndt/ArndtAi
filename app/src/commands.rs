@@ -27,6 +27,9 @@ pub enum Handler {
     Copy,
     /// `/export [plik]` — transkrypt rozmowy do `.md` (runda 17).
     Export,
+    /// `/checkin` — przesun pointer `.agent/last_checkin` na teraz (T24);
+    /// tylko w trybie hosta, wyjscie z TUI pointera nie rusza.
+    Checkin,
     /// Wyjście z programu.
     Quit,
 }
@@ -40,7 +43,7 @@ pub struct Command {
     pub handler: Handler,
 }
 
-const COMMANDS: [Command; 11] = [
+const COMMANDS: [Command; 12] = [
     Command {
         name: "/help",
         about: "Pokaz dostepne komendy",
@@ -102,6 +105,12 @@ const COMMANDS: [Command; 11] = [
         handler: Handler::Export,
     },
     Command {
+        name: "/checkin",
+        about: "Pokwituj przeglad: pointer raportu „praca przede mna” na teraz",
+        needs_arg: false,
+        handler: Handler::Checkin,
+    },
+    Command {
         name: "/quit",
         about: "Zakoncz program",
         needs_arg: false,
@@ -160,7 +169,7 @@ mod tests {
 
     #[test]
     fn eleven_commands_are_registered_once() {
-        assert_eq!(all().len(), 11);
+        assert_eq!(all().len(), 12);
         let names: Vec<&str> = all().iter().map(|c| c.name).collect();
         assert_eq!(
             names,
@@ -175,6 +184,7 @@ mod tests {
                 "/skill",
                 "/copy",
                 "/export",
+                "/checkin",
                 "/quit"
             ]
         );
@@ -199,7 +209,7 @@ mod tests {
             "dokladna nazwa to jedna komenda"
         );
         assert_eq!(matches("/t")[0].name, "/theme");
-        assert_eq!(matches("/").len(), 11, "sam ukośnik pokazuje wszystkie");
+        assert_eq!(matches("/").len(), 12, "sam ukośnik pokazuje wszystkie");
         assert!(matches("/model cos").is_empty(), "argument to nie prefiks");
         assert!(matches("model").is_empty(), "bez ukośnika nie ma komend");
         assert!(matches("/nie-ma").is_empty());
@@ -213,7 +223,7 @@ mod tests {
     fn help_table_is_aligned_and_has_all_rows() {
         let text = help_text();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 12, "naglowek + 11 komend: {text}");
+        assert_eq!(lines.len(), 13, "naglowek + 12 komend: {text}");
         assert!(lines[0].starts_with("Komendy:"));
         // Opisy zaczynają się w tej samej kolumnie w każdym wierszu.
         let columns: Vec<usize> = all()

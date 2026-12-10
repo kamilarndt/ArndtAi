@@ -14,6 +14,7 @@ i ignorowane — test sprawdza tylko protokół.
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 
@@ -23,6 +24,11 @@ def emit(kind: str, **data: object) -> None:
 
 
 def main() -> int:
+    # T24: zepsuty stdout (test odpornosci TUI na zly JSON hosta).
+    if os.environ.get("ARNDTAI_FAKE_BAD_JSON") == "1":
+        sys.stdout.write("to nie jest json {\n")
+        sys.stdout.flush()
+        return 0
     # T8c: lista sesji hosta — JSON czytany przez TUI, bez pętli i bez stanu.
     if "--list-sessions" in sys.argv[1:]:
         rows = [
@@ -56,6 +62,7 @@ def main() -> int:
     # T24: raport „praca przede mna" — staly JSON czytany przez TUI.
     if "--since-checkin" in sys.argv[1:]:
         report = {
+            "v": 1,
             "pointer": "2026-12-10T15:00:00+00:00",
             "pointer_invalid": False,
             "first_checkin": False,

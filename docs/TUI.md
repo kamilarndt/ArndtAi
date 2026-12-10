@@ -188,8 +188,11 @@ po każdej turze hosta i po `/checkin` jest odświeżana bez restartu TUI.
 
 Po wyjściu z TUI pointer **nie** jest ruszany. Przesuwa go tylko jawne
 pokwitowanie: `python3 host/run.py -w <ws> --checkin` albo komenda `/checkin`
-w TUI (tylko tryb hosta; w rdzeniu daje hint). Szczegóły raportu:
-`host/README.md` („praca przede mną").
+w TUI (tylko tryb hosta; w rdzeniu daje hint). Pointer niesie mikrosekundy,
+więc zdarzenia sprzed checkinu z tej samej sekundy nie dublują się w raporcie;
+błąd hosta (zły host-cmd, zły JSON) daje sekcję pierwszego check-inu z hintem,
+nigdy fałszywe zera. Szczegóły raportu (wersja `v`, tabela pól, suma sygnałów,
+odczyt strumieniowy): `host/README.md` („praca przede mną").
 
 Ograniczenia trybu hosta:
 - historia odtwarzana jest jako tekst: `provider_decision` daje assistantowi

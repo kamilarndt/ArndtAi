@@ -526,11 +526,11 @@ python3 host/run.py -w /tmp/ws --since-checkin --json   # JSON dla TUI
 python3 host/run.py -w /tmp/ws --checkin                # pointer na teraz
 ```
 
-Pointer `.agent/last_checkin` to ISO timestamp (UTC) ostatniego świadomego
-spojrzenia. `--since-checkin` skanuje `state.db`/transkrypty od pointera:
-lista zdarzeń/decyzji/wyników + licznik uruchomień w tle
-(tick/worker/event z `.agent/policies.log`, sesji `worker-*`
-i `.agent/trigger_inbox.jsonl`). `--checkin` przesuwa pointer na teraz.
+Pointer `.agent/last_checkin` to ISO timestamp (UTC, z mikrosekundami)
+ostatniego świadomego spojrzenia. `--since-checkin` skanuje
+`state.db`/transkrypty od pointera: lista zdarzeń/decyzji/wyników
+(maks. 50, reszta w `total_events` + `truncated`) + licznik tła.
+`--checkin` przesuwa pointer na teraz.
 
 Semantyka:
 
@@ -538,6 +538,18 @@ Semantyka:
   to pusta lista, exit 0. Jedyny zapis to sam pointer przy `--checkin`;
 - brak pointera = „pierwszy check-in" + hint (raport liczy od początku);
   zepsuty pointer daje to samo z flagą `pointer_invalid`;
+- granica: transkrypty mają `at` z rozdzielczością 1 s, a pointer niesie
+  mikrosekundy, więc filtr `at >= since` odcina dokładnie zdarzenia sprzed
+  chwili checkinu (bez dubla z tej samej sekundy). Udokumentowane ryzyko:
+  zdarzenie z tej samej sekundy co checkin, ale fizycznie po nim, też
+  wypadnie — sekunda graniczna jest w praktyce pusta, bo checkin dzieli
+  serie pracy;
+- odczyt jest strumieniowy (linia po linii): w pamięci lądują tylko
+  dopasowania pod `MAX_EVENTS`, więc wielkie transkrypty nie rosną w RAM;
+- licznik tła to **suma sygnałów** (`ticks` z `.agent/policies.log` +
+  `workers` z sesji `worker-*` + `events` z `.agent/trigger_inbox.jsonl`)
+  bez deduplikacji — jeden łańcuch (tick → worker) liczy się w każdym
+  miejscu, w którym zostawił ślad;
 - `--since-checkin`/`--checkin` nie łączą się z zadaniem, `--stdin-tasks`,
   `--tick`, `--session`/`--resume`, `--show-context` ani `--json-events`
   (błąd użycia, exit 2); `--json` przełącza format raportu;
@@ -545,6 +557,21 @@ Semantyka:
   rysuje tytuł z licznikiem + próbkę (maks. 3 wiersze). Po wyjściu z TUI
   pointer **nie** jest ruszany — tylko jawny `--checkin` albo komenda
   `/checkin` w TUI.
+
+Format JSON (`--since-checkin --json`), wersja `v`:
+
+| pole | typ |
+|---|---|
+| `v` | int = 1 (wersja kształtu raportu) |
+| `pointer` | ISO string z mikrosekundami albo `null` |
+| `pointer_invalid` | bool |
+| `first_checkin` | bool |
+| `since` | epoch float (sekundy z ułamkiem) albo `null` |
+| `now` | epoch int |
+| `events` | lista `{at: epoch int, session: str, kind: str, summary: str}` (maks. 50) |
+| `total_events` | int |
+| `truncated` | bool |
+| `background` | `{ticks, workers, events, total}` — wszystko int |
 
 ## Pomiar
 

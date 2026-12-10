@@ -3,11 +3,25 @@
 Miara z filmu 52JX83rGPLc [00:21:00-00:21:15]: uzyteczna praca wykonana bez
 Ciebie. TUI w trybie hosta pokazuje ja na starcie (`--since-checkin`).
 
-Pointer `.agent/last_checkin` to ISO timestamp (UTC) ostatniego swiadomego
-spojrzenia. `--since-checkin` skanuje `state.db`/transkrypty od pointera:
-lista zdarzen/decyzji/wynikow + licznik uruchomien w tle (tick/worker/event).
-`--checkin` przesuwa pointer na teraz. Oba tryby sa tylko do odczytu wobec
-sesji: nie tworza sesji ani efektow; brak stanu to pusta lista, exit 0.
+Pointer `.agent/last_checkin` to ISO timestamp (UTC, z mikrosekundami)
+ostatniego swiadomego spojrzenia. `--since-checkin` skanuje
+`state.db`/transkrypty od pointera: lista zdarzen/decyzji/wynikow + licznik
+uruchomien w tle (tick/worker/event). `--checkin` przesuwa pointer na teraz.
+Oba tryby sa tylko do odczytu wobec sesji: nie tworza sesji ani efektow;
+brak stanu to pusta lista, exit 0.
+
+Granica: transkrypty maja rozdzielczosc 1 s (`at` = int), a pointer niesie
+mikrosekundy, wiec filtr `at >= since` odcina dokladnie zdarzenia sprzed
+chwili checkinu — takze te z tej samej sekundy sciennej. Odwrotna strona
+medalu (udokumentowane ryzyko): zdarzenie z tej samej sekundy co checkin,
+ale fizycznie po nim, ma ten sam calkowity `at` i tez wypadnie z raportu.
+W praktyce checkin dzieli serie pracy, wiec sekunda graniczna jest pusta.
+
+Odczyt jest strumieniowy (linia po linii): w pamieci laduja tylko
+dopasowania (cap `MAX_EVENTS`, reszta w `total_events`), wiec wielkie
+transkrypty nie rosna w RAM. Licznik tla to suma sygnalow
+(tick + worker + event) bez deduplikacji — jeden lancuch moze liczyc sie
+w kilku miejscach; to sygnaly, nie unikalne akcje.
 """
 
 from __future__ import annotations
@@ -47,8 +61,13 @@ MAX_TEXT_ROWS = 10
 
 
 def now_iso() -> str:
-    """Teraz w UTC, ISO 8601 z sekundami (`+00:00`, nigdy `Z`)."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    """Teraz w UTC, ISO 8601 z mikrosekundami (`+00:00`, nigdy `Z`).
+
+    Mikrosekundy sa istotne: transkrypty maja `at` z rozdzielczoscia 1 s,
+    wiec pointer z sama sekunda nie odroznilby zdarzen sprzed checkinu od
+    tych po nim w tej samej sekundzie (dubel granicy, T24 review).
+    """
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def read_pointer(workspace: Path) -> str | None:
@@ -125,8 +144,48 @@ def summarize(kind: str, data: dict) -> str:
     return _short(kind)
 
 
+def _iter_transcript_events(path: Path):
+    """Zdarzenia z jednego transkryptu, strumieniowo linia po linii.
+
+    Ta sama normalizacja ksztaltow co `sessions.read_events` (platte wpisy
+    `SessionLog` vs kontrakt z `data`), ale generator: caly plik nigdy nie
+    laduje sie do pamieci, wiec wielkie transkrypty kosztuja O(1) RAM.
+    Uszkodzone linie sa pomijane, brak pliku daje pusty strumien.
+    """
+    try:
+        handle = open(path, "r", encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    with handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(value, dict):
+                continue
+            if not isinstance(value.get("data"), dict):
+                value = {
+                    "kind": value.get("kind", ""),
+                    "at": value.get("at", 0),
+                    "data": {
+                        key: item
+                        for key, item in value.items()
+                        if key not in ("kind", "at")
+                    },
+                }
+            yield value
+
+
 def collect_events(workspace: Path, since: float | None) -> list[dict]:
-    """Zdarzenia z transkryptow od `since` (None = od poczatku), od najstarszych."""
+    """Zdarzenia z transkryptow od `since` (None = od poczatku), od najstarszych.
+
+    Strumieniowo: w pamieci laduja tylko dopasowania (cap `MAX_EVENTS`
+    w `report`), licznik `total_events` nie trzyma tresci.
+    """
     directory = Path(workspace) / sessions_mod.TRANSCRIPTS
     if not directory.is_dir():
         return []
@@ -136,7 +195,7 @@ def collect_events(workspace: Path, since: float | None) -> list[dict]:
         return []
     events: list[dict] = []
     for path in paths:
-        for event in sessions_mod.read_events(path):
+        for event in _iter_transcript_events(path):
             kind = str(event.get("kind") or "")
             if kind not in REPORT_KINDS:
                 continue
@@ -157,7 +216,13 @@ def collect_events(workspace: Path, since: float | None) -> list[dict]:
 
 
 def count_background(workspace: Path, since: float | None) -> dict:
-    """Uruchomienia w tle od `since`: ticki, workery, eventy inboxu."""
+    """Suma sygnalow w tle od `since`: ticki + workery + eventy inboxu.
+
+    Bez deduplikacji: jeden lancuch (np. tick -> worker) liczy sie w kazdym
+    miejscu, w ktorym zostawil slad. To sygnaly aktywnosci, nie unikalne
+    akcje — taniej niz sledzenie ID lancucha, a do miary „ile sie dzialo"
+    wystarcza.
+    """
     ticks = 0
     log_path = Path(workspace) / ".agent" / "policies.log"
     try:
@@ -228,6 +293,7 @@ def report(workspace: Path) -> dict:
     events = collect_events(workspace, since)
     background = count_background(workspace, since)
     return {
+        "v": 1,
         "pointer": raw,
         "pointer_invalid": bool(raw is not None and pointer_epoch(raw) is None),
         "first_checkin": first,

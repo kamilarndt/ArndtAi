@@ -1132,13 +1132,14 @@ impl App {
                 (Vec::new(), None)
             };
         // T24: raport „praca przede mna" na start (tylko tryb hosta).
-        // Blad hosta daje pusty raport (`first`, zero zdarzen) — sekcja
-        // pokazuje wtedy pierwszy check-in, a lista sesji zostaje.
+        // Blad hosta (zly host-cmd, brak pythona, zly JSON) daje `empty()`,
+        // czyli pierwszy check-in z hintem — nigdy fałszywe zera, ktore
+        // wygladalyby jak „nic sie nie dzialo". Lista sesji zostaje.
         // Wyjscie z TUI pointera nie rusza; tylko jawny `/checkin`.
         let focus = if opts.host && matches!(view, View::Welcome | View::Sessions | View::Resume) {
             crate::host_client::since_checkin(&opts.workspace, opts.host_cmd.as_deref())
                 .map(|value| FocusReport::from_value(&value))
-                .unwrap_or_default()
+                .unwrap_or_else(|_| FocusReport::empty())
         } else {
             FocusReport::empty()
         };
@@ -7759,6 +7760,56 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&ws);
         let _ = std::fs::remove_dir_all(&ws2);
+    }
+
+    /// T24 review: blad spawna hosta (zly host-cmd) daje pierwszy check-in
+    /// z hintem, nigdy fałszywe zera „0 zdarzen / w tle 0".
+    #[test]
+    fn spawn_error_gives_first_checkin_hint_not_zeros() {
+        let _guard = test_guard();
+        let ws = temp_ws("host-broken");
+        let mut opts = Options::new(ws.clone());
+        opts.host = true;
+        opts.start = Start::Sessions;
+        opts.host_cmd = Some("/nonexistent/ardntai-host-t24".to_string());
+        let app = App::new(opts);
+        assert!(app.focus.first, "blad hosta = pierwszy check-in");
+        assert_eq!(app.focus.total, 0);
+        let lines = app.focus.lines();
+        assert!(
+            lines.iter().any(|l| l.contains("pierwszy check-in")),
+            "hint zamiast zer: {:?}",
+            lines
+        );
+        assert!(lines.iter().any(|l| l.contains("/checkin")));
+        let text = render(&app, 83, 38);
+        assert!(
+            text.contains("pierwszy check-in"),
+            "sekcja z hintem na liscie: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T24 review: zly JSON ze stdout hosta nie panikuje — sekcja pokazuje
+    /// pierwszy check-in, a lista sesji zostaje (pusta, z bledem w scrollbacku).
+    #[test]
+    fn bad_json_from_host_gives_hint_not_panic() {
+        let _guard = test_guard();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("fake_host.py");
+        std::env::set_var("ARNDTAI_FAKE_BAD_JSON", "1");
+        let ws = temp_ws("host-badjson");
+        let mut opts = Options::new(ws.clone());
+        opts.host = true;
+        opts.start = Start::Sessions;
+        opts.host_cmd = Some(format!("python3 {}", fixture.display()));
+        let app = App::new(opts);
+        std::env::remove_var("ARNDTAI_FAKE_BAD_JSON");
+        assert!(app.focus.first, "zly JSON = pierwszy check-in");
+        assert!(app.focus.lines().iter().any(|l| l.contains("/checkin")));
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[test]

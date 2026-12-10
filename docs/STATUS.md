@@ -15,24 +15,35 @@ sesji hosta.
 ## 2026-12-10 — T24: raport „praca przede mną" (host + TUI, #29)
 
 - Host: `--since-checkin` (`host/ardntai_py/checkin.py`) skanuje
-  `state.db`/transkrypty od pointera `.agent/last_checkin` (ISO, UTC):
-  lista zdarzeń/decyzji/wyników (maks. 50, reszta w `total_events` +
-  `truncated`) + licznik tła (`ticks` z `.agent/policies.log`, `workers`
-  z sesji `worker-*`, `events` z `.agent/trigger_inbox.jsonl`).
+  `state.db`/transkrypty od pointera `.agent/last_checkin` (ISO, UTC,
+  z mikrosekundami): lista zdarzeń/decyzji/wyników (maks. 50, reszta
+  w `total_events` + `truncated`) + licznik tła jako suma sygnałów
+  (`ticks` z `.agent/policies.log`, `workers` z sesji `worker-*`,
+  `events` z `.agent/trigger_inbox.jsonl`, bez dedupu).
   `--checkin` przesuwa pointer na teraz. Oba tryby tylko do odczytu wobec
   sesji (brak stanu = pusta lista, exit 0); nie łączą się z zadaniem,
   `--stdin-tasks`, `--tick`, `--session`/`--resume`, `--show-context` ani
   `--json-events`. Brak pointera = „pierwszy check-in" + hint.
+  Odczyt strumieniowy (O(1) RAM); raport JSON ma `v: 1`.
 - TUI w trybie hosta: start spawnuje `--since-checkin --json` i rysuje
   sekcję nad listą (tytuł z licznikiem + próbka 3 wierszy; na niskim ekranie
   znika pierwsza). Po wyjściu z TUI pointer nie jest ruszany — przesuwa go
   tylko jawny `--checkin` albo komenda `/checkin` (w rdzeniu: hint).
-- Dowód: 10 nowych testów hosta (`test_checkin.py`: pointer jest/nie ma/
-  zepsuty, lista od pointera, licznik tła, brak stanu = exit 0 bez `.agent`,
-  brak tworzenia sesji, `--checkin` przesuwa pointer, e2e z perimetrem) +
-  6 w `app` (`FocusReport` parsuje JSON, hint pierwszego check-inu, sekcja
-  na starcie z atrapy, `/checkin` tylko w hoście, pomoc i podpowiedzi liczą
-  12 komend). Bramka G66; `make verify-full` zielone, zero nowych zależności.
+  Błąd hosta (zły host-cmd, zły JSON) daje pierwszy check-in z hintem,
+  nigdy fałszywe zera.
+- Dowód: 16 testów hosta (`test_checkin.py`: brak/zapis/zepsuty pointer,
+  ISO z mikrosekundami i format `Z`, granica mikrosekundowa (zdarzenie
+  sprzed checkinu w tej samej sekundzie odpada, nowsze wchodzi raz;
+  całkowity pointer wstecznie kompatybilny), tło jako suma sygnałów,
+  `v: 1` w raporcie i CLI, duży transkrypt (~2 MB) strumieniowo < 10 s,
+  brak stanu = exit 0 bez `.agent`, brak tworzenia sesji, `--checkin`
+  przesuwa pointer, e2e z perimetrem z czekaniem na granicę sekundy) +
+  8 w `app` (`FocusReport` parsuje JSON hosta, hint pierwszego check-inu,
+  sekcja na starcie z atrapy, `/checkin` tylko w hoście, błąd spawna
+  i zły JSON dają hint zamiast zer/paniki, pomoc i podpowiedzi liczą
+  12 komend). Review: pointer z mikrosekundami (koniec dubla granicy),
+  odczyt strumieniowy, spawn raportu ~0,1 s (synchronicznie, jak T8c).
+  Bramka G66; `make verify-full` zielone, zero nowych zależności.
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 

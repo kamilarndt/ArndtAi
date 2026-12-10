@@ -18,6 +18,32 @@
   (także z `--profile <nazwa>` z workspace).
 - Dowód: 12 testów (`test_init.py`), host **395 (skip 1)**;
   `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
+## 2026-12-10 — T17: konfiguracja agenta (host, #22)
+
+- `config.describe` (klasa `read`, read-only) zwraca to, co dotąd było
+  rozproszone: model, toolset z allowlisty, progi pamięci/judge/hill-climb,
+  profil aktywny. `config.propose` (klasa `non_idempotent`) zapisuje
+  propozycję jako wpis `pending` do kolejki review (T21) zamiast
+  wykonywać — jedyny zapis to `.agent/review.jsonl`, pliki
+  konfiguracji są nietknięte.
+- Oba narzędzia są lokalne w hoście (`StepRunner` wykonuje je
+  bez `tools/call`, perimetr nietknięty), z tymi samymi bramkami:
+  profil → allowlista (doklejona do `tools/list`) → schemat →
+  judge → `proposed` → `done`. Na allowliście profilu
+  `research` i domyślnie; `target` poza workspace (traversal, absolut,
+  `.agent`) odrzuca judge, zły kształt walidacja przed `proposed`
+  (`CONFIG_ERROR`).
+- `--review-accept` wpisu `config.propose` nie wykonuje efektu: weryfikuje,
+  czy człowiek zastosował zmianę ręcznie (`done` przy
+  zgodności, `failed_verify` z instrukcją w przeciwnym razie).
+  Sekrety (klucz providera, hasła SMTP z `notify.json`) redagowane do
+  `[REDACTED]` u źródła; args propozycji w
+  strumieniu/transkrypcie też zredagowane.
+- Dowód: 20 testów (`host/tests/test_config.py`), host **403**;
+  `make verify-full` zielone, zero nowych zależności, `app/`
+  nietknięte. FIX: sekret na ścieżce review redagowany jak w turze
+  (transkrypt bez sekretu, kolejka z pełną wartością dla człowieka);
+  `target` walidowany przy `propose` i kanonizowany w judge.
 
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
@@ -430,7 +456,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G61–G66. Host: 395 testów.
+   G39, G41–G56, G59, G61–G66. Host: 415 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

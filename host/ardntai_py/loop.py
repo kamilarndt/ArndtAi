@@ -31,8 +31,9 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from . import hillclimb as hillclimb_mod
-from . import memory as memory_mod
+from . import config as config_mod
 from . import judge as judge_mod
+from . import memory as memory_mod
 from . import provider as provider_mod
 from . import sessions as sessions_mod
 from . import store as store_mod
@@ -54,6 +55,15 @@ EFFECT_CLASS = {
     "fs.append": "non_idempotent",
     "notify.send": "non_idempotent",
 }
+#: Klasy efektu lokalnych narzędzi hosta (T17) — NIE są w perimetrze, więc nie
+#: wchodzą do `EFFECT_CLASS` (parytet 1:1 z `app/src/tools.rs` pilnuje test).
+#: `effect_of` łączy obie tabele; nieznana nazwa to `irreversible`.
+LOCAL_EFFECT_CLASS = dict(config_mod.EFFECT_CLASSES)
+
+
+def effect_of(tool: str) -> str:
+    """Klasa efektu: perimetr albo lokalne narzędzie hosta (T17)."""
+    return EFFECT_CLASS.get(tool, LOCAL_EFFECT_CLASS.get(tool, "irreversible"))
 
 #: Klasy, których krok przerwany przed wynikiem wolno powtórzyć (`Read` nie ma
 #: efektu, `Idempotent` daje ten sam stan). Reszta zostaje `unknown`
@@ -63,7 +73,7 @@ RETRY_AFTER_CRASH = frozenset({"read", "idempotent"})
 
 def retry_after_crash(tool: str) -> bool:
     """Czy krok `tool` przerwany przed wynikiem wolno wykonać ponownie."""
-    return EFFECT_CLASS.get(tool, "irreversible") in RETRY_AFTER_CRASH
+    return effect_of(tool) in RETRY_AFTER_CRASH
 
 
 CRASH_ENV = "ARNDTAI_TEST_CRASH_AFTER_EFFECT"
@@ -314,7 +324,7 @@ def recover_interrupted(
         for row in steps:
             if row.status != "proposed":
                 continue
-            effect = EFFECT_CLASS.get(row.tool, "irreversible")
+            effect = effect_of(row.tool)
             try:
                 store.mark_abandoned(task.session_id, row.step_id, store_mod.crash_note())
             except store_mod.StoreError as exc:
@@ -416,6 +426,7 @@ class StepRunner:
         events=None,
         judge_threshold: float = judge_mod.DEFAULT_THRESHOLD,
         workspace=None,
+        config_snapshot: dict | None = None,
     ):
         self.client = client
         self.store = store
@@ -429,6 +440,9 @@ class StepRunner:
         self.events = events
         self.judge_threshold = judge_threshold
         self.judge_workspace = workspace
+        #: Migawka konfiguracji dla `config.describe` (model, budżety, limity).
+        #: Budowana w `run_task`/`_run_agent`; brak = same domyślne.
+        self.config_snapshot = dict(config_snapshot or {})
 
     def _safe(self, text):
         return provider_mod.redact(str(text), self.secret)
@@ -452,8 +466,129 @@ class StepRunner:
         # w obu miejscach dublowałby `store_error`.
         self._emit("store_error", **payload)
 
+    def _redacted_args(self, args: dict) -> dict:
+        """Args do emisji/logu: `change` propozycji bez sekretów.
+
+        Wpis w kolejce i wiersz `proposed` niosą pełne wartości (człowiek
+        stosuje je ręcznie z rekordu), ale strumień i transkrypt dostają
+        kopię zredagowaną — jak klucz providera w `provider.redact`.
+        """
+        try:
+            return config_mod.redact_config(dict(args), [self.secret or ""])
+        except Exception:  # noqa: BLE001 — redakcja nie może wywrócić kroku
+            return dict(args)
+
+    def _complete_local(
+        self, index: int, tool: str, effect: str, observation: dict
+    ) -> _Attempt:
+        """Domknięcie kroku lokalnego: `done` + wynik (jak `client.call` ok)."""
+        self._emit("gate", stage="OBSERVE", detail=tool)
+        self._emit(
+            "tool_result",
+            step=index,
+            tool=tool,
+            ok=observation.get("ok", True),
+            code=observation.get("code"),
+            bytes=observation.get("bytes", 0),
+            output=observation.get("output", {}),
+            effect_class=effect,
+        )
+        result_json = json.dumps(observation, ensure_ascii=False)
+        try:
+            self.store.complete(self.session, index, result_json)
+        except store_mod.StoreError as exc:
+            reason = "efekt wykonany, wynik niezapisany (unknown): {}".format(exc)
+            self._out("UNKNOWN step {} — {}".format(index, reason))
+            self._store_error("complete", str(exc), step=index)
+            return _Attempt(
+                outcome=StepOutcome(
+                    index, tool, "unknown", code="IO_ERROR",
+                    effect_class=effect, detail=reason,
+                ),
+                status=UNKNOWN,
+                reason=reason,
+                observation=observation,
+            )
+        self._out(
+            "STEP {} {} ok={} bytes={} effect={}".format(
+                index, tool, observation.get("ok", True),
+                observation.get("bytes", 0), effect,
+            )
+        )
+        ok = bool(observation.get("ok", True))
+        outcome = StepOutcome(
+            index, tool, "done" if ok else "failed",
+            code=observation.get("code"),
+            bytes=observation.get("bytes", 0),
+            effect_class=effect, detail="",
+        )
+        if not ok:
+            return _Attempt(
+                outcome=outcome, status=FAILED,
+                reason="krok {} {}: {}".format(index, tool, observation.get("code")),
+                observation=observation,
+            )
+        return _Attempt(outcome=outcome, observation=observation)
+
+    def _config_snapshot_value(self, key: str, default):
+        value = self.config_snapshot.get(key, default)
+        return default if value is None else value
+
+    def _attempt_config_tool(
+        self, index: int, tool: str, args: dict, effect: str
+    ) -> _Attempt:
+        """Wykonanie lokalne `config.describe` / `config.propose`.
+
+        `proposed` już istnieje (at-most-once jak reszta); jedyny zapis
+        `propose` to wpis `pending` w kolejce review — pliki konfiguracji
+        nie są dotykane nigdy.
+        """
+        workspace = self.judge_workspace or Path(".")
+        if tool == config_mod.DESCRIBE_TOOL:
+            payload = config_mod.describe(
+                workspace,
+                profile=self.profile,
+                tools=self.tools,
+                memory_level=self._config_snapshot_value("memory_level", "lite"),
+                memory_budget=self._config_snapshot_value("memory_budget", 1200),
+                persona_budget=self._config_snapshot_value("persona_budget", 600),
+                judge_threshold=self.judge_threshold,
+                model=self._config_snapshot_value("model", None),
+                max_steps=self._config_snapshot_value("max_steps", 8),
+                max_attempts=self._config_snapshot_value("max_attempts", 3),
+            )
+            text = json.dumps(payload, ensure_ascii=False)
+            observation = {
+                "ok": True, "code": None, "bytes": len(text.encode("utf-8")),
+                "output": {"config": payload},
+            }
+            return self._complete_local(index, tool, effect, observation)
+        # `config.propose`: statyczna walidacja już przeszła (przed
+        # `proposed`), tu dopis do kolejki jako `pending`.
+        target, change, reason = config_mod.validate_propose_args(args)
+        try:
+            entry = config_mod.propose(
+                workspace, self.session, self.task_id,
+                target, change, reason, source="config.propose",
+            )
+        except (config_mod.ConfigError, Exception) as exc:  # noqa: BLE001
+            observation = {
+                "ok": False, "code": "CONFIG_ERROR", "bytes": 0,
+                "output": {"message": str(exc)},
+            }
+            return self._complete_local(index, tool, effect, observation)
+        text = json.dumps(entry, ensure_ascii=False)
+        observation = {
+            "ok": True, "code": None, "bytes": len(text.encode("utf-8")),
+            "output": {"review_id": entry["id"], "status": entry["status"]},
+        }
+        self._out(
+            "CONFIG {} proposal={} target={!r}".format(tool, entry["id"], target)
+        )
+        return self._complete_local(index, tool, effect, observation)
+
     def attempt(self, index: int, tool: str, args: dict) -> _Attempt:
-        effect = EFFECT_CLASS.get(tool, "irreversible")
+        effect = effect_of(tool)
         self._emit("gate", stage="STEP_PROPOSED", detail=tool)
 
         # Bramka profilu (T7): narzędzie spoza profilu nie jest wołane, nawet
@@ -505,6 +640,25 @@ class StepRunner:
                 reason="SCHEMA_ERROR: {}".format(detail),
             )
 
+        # T17: statyczna walidacja propozycji PRZED `proposed` — zły `target`
+        # / pusta `change` to błąd kształtu (jak SCHEMA_ERROR): zero wiersza,
+        # zero wpisu w kolejce.
+        if tool == config_mod.PROPOSE_TOOL:
+            try:
+                config_mod.validate_propose_args(args)
+            except config_mod.ConfigError as exc:
+                detail = str(exc)
+                self._out("GATE CONFIG_ERROR {}: {}".format(tool, detail))
+                self._store_error("config", detail, step=index)
+                return _Attempt(
+                    outcome=StepOutcome(
+                        index, tool, "failed", code="CONFIG_ERROR",
+                        effect_class=effect, detail=detail,
+                    ),
+                    status=FAILED,
+                    reason="CONFIG_ERROR: {}".format(detail),
+                )
+
         args_json = json.dumps(args, ensure_ascii=False, sort_keys=True)
 
         # Bramka stanu: wiersz `proposed` musi powstać PRZED efektem.
@@ -518,7 +672,7 @@ class StepRunner:
         if prior is not None:
             same = prior.tool == tool and prior.args_json == args_json
             # Klasa należy do ZAPISANEGO kroku: to jego efekt jest niepewny.
-            effect = EFFECT_CLASS.get(prior.tool, "irreversible")
+            effect = effect_of(prior.tool)
             if same and prior.status == "done":
                 self._out("STEP {} {} replay (krok juz wykonany)".format(index, tool))
                 observation = None
@@ -611,7 +765,7 @@ class StepRunner:
                 self._out("FAILED {}".format(reason))
                 return _Attempt(status=FAILED, reason=reason)
         else:
-            effect = EFFECT_CLASS.get(tool, "irreversible")
+            effect = effect_of(tool)
 
         self._emit("gate", stage="POLICY_CHECK", detail=tool)
         # Bramka judge (T22): klasyfikacja ZANIM powstanie `proposed`.
@@ -690,9 +844,21 @@ class StepRunner:
         self._out("STEP {} {} proposed".format(index, tool))
         self._out("GATE EXECUTING {}".format(tool))
         self._emit("gate", stage="EXECUTING", detail=tool)
-        self._emit(
-            "tool_call", step=index, tool=tool, args=args, effect_class=effect
+        # T17: args propozycji (`change`) mogą nieść sekrety do ręcznego
+        # zastosowania — strumień/transkrypt dostają kopię zredagowaną,
+        # pełne wartości zostają tylko w kolejce i wierszu `proposed`.
+        emitted_args = (
+            self._redacted_args(args) if tool in config_mod.TOOL_NAMES else args
         )
+        self._emit(
+            "tool_call", step=index, tool=tool, args=emitted_args,
+            effect_class=effect,
+        )
+
+        # T17: narzędzia lokalne hosta — ten sam journal (`proposed` już jest),
+        # ale wykonanie bez `tools/call` (perimetr nie zna konfiguracji hosta).
+        if tool in config_mod.TOOL_NAMES:
+            return self._attempt_config_tool(index, tool, args, effect)
 
         result: ToolResult = self.client.call(
             tool,
@@ -929,7 +1095,14 @@ def _run_agent(
     if history:
         messages.extend(history)
     messages.append({"role": "user", "content": task})
-    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=secret, events=events, judge_threshold=judge_threshold, workspace=workspace)
+    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=secret, events=events, judge_threshold=judge_threshold, workspace=workspace, config_snapshot={
+        "memory_level": memory_level,
+        "memory_budget": memory_budget,
+        "persona_budget": persona_budget,
+        "model": getattr(getattr(provider, "config", None), "model", None),
+        "max_steps": max_steps,
+        "max_attempts": 3,
+    })
     steps: list[StepOutcome] = []
     usage_total: dict = {}
     status = DONE
@@ -1361,7 +1534,7 @@ def run_task(
             ),
         )
 
-    tools = client.list_tools()
+    tools = config_mod.merged_tools(client.list_tools())
     out("SESSION {}".format(session))
     out("GATE allowlist: {} narzedzi z tools/list".format(len(tools)))
     _emit("gate", stage="PLANNING", detail="tools={}".format(len(tools)))
@@ -1552,7 +1725,14 @@ def run_task(
     steps: list[StepOutcome] = []
     status = DONE
     reason = "wszystkie kroki zakonczone"
-    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=getattr(events, "secret", None), events=events, judge_threshold=threshold, workspace=workspace)
+    runner = StepRunner(client, store, session, task_id, log, out, profile, tools, secret=getattr(events, "secret", None), events=events, judge_threshold=threshold, workspace=workspace, config_snapshot={
+        "memory_level": memory_level,
+        "memory_budget": memory_budget,
+        "persona_budget": persona_budget,
+        "model": getattr(getattr(provider, "config", None), "model", None),
+        "max_steps": max_steps,
+        "max_attempts": max_attempts,
+    })
 
     def _run_plan_once(start: int) -> tuple[list[StepOutcome], str, str]:
         """Jedna proba planu od kroku `start` (journal rosnie miedzy probami)."""

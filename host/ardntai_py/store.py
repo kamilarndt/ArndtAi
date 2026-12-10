@@ -44,6 +44,22 @@ CREATE TABLE IF NOT EXISTS tasks(
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tasks_session ON tasks(session_id);
+-- Scheduler (T15, #20): harmonogramy budzenia bez zewnetrznego crona.
+-- Ten sam ksztalt co w `schedules.py::SCHEDULE_SCHEMA` (jedno zrodlo
+-- jest tam; tu kopia, zeby `store.init()` zakladal wszystko naraz).
+CREATE TABLE IF NOT EXISTS schedules(
+    name TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    task TEXT NOT NULL,
+    profile TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS schedule_runs(
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS schedule_runs_at ON schedule_runs(at);
 """
 
 

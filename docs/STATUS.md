@@ -92,6 +92,31 @@
   nietknięte. FIX: sekret na ścieżce review redagowany jak w turze
   (transkrypt bez sekretu, kolejka z pełną wartością dla człowieka);
   `target` walidowany przy `propose` i kanonizowany w judge.
+## 2026-12-10 — T15: wbudowany scheduler — tick bez zewnętrznego crona (host)
+
+- `--schedule-add <nazwa> --every 3600|--at 08:00 -- <zadanie>` (+ `--profile`
+  opcjonalnie), `--schedule-list [--json]`, `--schedule-rm`, `--schedule-on/off`
+  (`all` wyłącza wszystkie), `--serve` (pętla foreground, poll co 30 s).
+  Tabele `schedules` (`name`, `kind`, `spec`, `task`, `profile`, `enabled`,
+  `last_run`) i `schedule_runs` w `.agent/state.db` (też w `store.py`, żeby
+  `run_task` zakładał je przy starcie).
+- Semantyka: `every` należny gdy `now - last_run >= sekundy`; `at` gdy
+  dzisiejsze `HH:MM` lokalnie minęło, a `last_run` jest starsze (max jedno
+  odpalenie dziennie). Każdy wpis max 1 sesja na okno
+  (`sched-<nazwa>-<epoch>-<pid>`, `last_run` przy odpaleniu — także przy
+  błędzie). Odpalenie przez ten sam `run_task` (bramki, journal, wpis
+  `trigger`); zadanie `--tick` woła `proactive.tick --run`.
+- Strażniki: kill-switch `.agent/STOP` albo `--schedule-off all` kończy
+  `--serve` (exit 0); limit max 10 odpaleń/h globalnie, trwały
+  (`schedule_runs`, anti-loop jak T20) — przekroczenie to `SUPPRESS`, zero
+  spawnów; worker nie serwuje. Fail-closed: zły spec/duplikat/nieznana
+  nazwa/pusty task to exit 2, zero zapisu; `--schedule-list` nie tworzy
+  `.agent`.
+- Dowód: 22 testy (`test_schedules.py`: add/list/rm/on/off, zły spec ×4,
+  duplikat, list bez `.agent`, due/not-due `every`/`at` z wstrzykniętym
+  zegarem, jedna sesja na okno, limit/h, STOP, off-all, `--tick`, `--serve`
+  odrzuca task), bramka G57; `make verify-full` zielone, zero nowych
+  zależności, `app/` nietknięte, bez sieci w testach.
 
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
@@ -504,7 +529,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G59, G61–G66, G71–G74. Host: 476 testów.
+   G39, G41–G56, G57, G59, G61–G66, G71–G74. Host: 410 testów.
    G39, G41–G56, G59, G61–G66, G71–G73. Host: 475 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.

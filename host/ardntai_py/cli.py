@@ -42,6 +42,7 @@ from . import triggers as triggers_mod
 from . import provider as provider_mod
 from . import review as review_mod
 from . import sessions as sessions_mod
+from . import schedules as schedules_mod
 from .mcp import McpClient, McpError
 from .store import StoreError
 
@@ -258,6 +259,54 @@ def build_parser() -> argparse.ArgumentParser:
         "--review-reason",
         default="",
         help=" powod decyzji (accept/reject), zapisany w kolejce i transkrypcie",
+    )
+    parser.add_argument(
+        "--schedule-add",
+        default=None,
+        metavar="NAZWA",
+        help="dodaj harmonogram: --schedule-add nazwa --every 3600|--at 08:00"
+        " -- zadanie (zadanie `--tick` wola tick zamiast planu)",
+    )
+    parser.add_argument(
+        "--schedule-list",
+        action="store_true",
+        help="wypisz harmonogramy; niczego nie tworzy (brak bazy = pusto)",
+    )
+    parser.add_argument(
+        "--schedule-rm",
+        default=None,
+        metavar="NAZWA",
+        help="usun harmonogram",
+    )
+    parser.add_argument(
+        "--schedule-on",
+        default=None,
+        metavar="NAZWA",
+        help="wlacz harmonogram",
+    )
+    parser.add_argument(
+        "--schedule-off",
+        default=None,
+        metavar="NAZWA",
+        help="wylacz harmonogram; `all` wylacza wszystkie i zatrzymuje --serve",
+    )
+    parser.add_argument(
+        "--every",
+        default=None,
+        metavar="SEKUNDY",
+        help="z --schedule-add: co ile sekund (>= 1)",
+    )
+    parser.add_argument(
+        "--at",
+        default=None,
+        metavar="HH:MM",
+        help="z --schedule-add: o ktorej lokalnie, raz dziennie",
+    )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="petla foreground: co 30 s odpala nalezne wpisy przez run_task;"
+        " STOP (.agent/STOP) albo wylaczenie wszystkich konczy",
     )
     parser.add_argument(
         "--run",
@@ -532,6 +581,111 @@ def _run_review(args, workspace: Path) -> int:
     if result["status"] == review_mod.DONE:
         return 0
     return 4
+
+
+def _run_schedule(args, workspace: Path, task: str) -> int:
+    """Tryby harmonogramu (T15): add / list / rm / on / off."""
+    if args.schedule_list:
+        entries = schedules_mod.list_schedules(workspace)
+        if args.json:
+            print(
+                json.dumps(
+                    [
+                        {
+                            "name": entry.name,
+                            "kind": entry.kind,
+                            "spec": entry.spec,
+                            "task": entry.task,
+                            "profile": entry.profile,
+                            "enabled": entry.enabled,
+                            "last_run": entry.last_run,
+                        }
+                        for entry in entries
+                    ],
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            for line in schedules_mod.render_lines(entries):
+                print(line)
+            if not entries:
+                print("brak harmonogramow")
+        return 0
+
+    if args.schedule_add:
+        if not task.strip():
+            print(
+                "FAILED schedule: --schedule-add wymaga zadania po `--`",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            kind, spec = schedules_mod.parse_spec(args.every, args.at)
+            entry = schedules_mod.add_schedule(
+                workspace,
+                args.schedule_add,
+                kind,
+                spec,
+                task.strip(),
+                profile=args.profile,
+            )
+        except schedules_mod.ScheduleError as exc:
+            print("FAILED schedule: {}".format(exc), file=sys.stderr)
+            return 2
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "name": entry.name,
+                        "kind": entry.kind,
+                        "spec": entry.spec,
+                        "task": entry.task,
+                        "profile": entry.profile,
+                        "enabled": entry.enabled,
+                        "last_run": entry.last_run,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print("SCHED-ADD {} {}:{}".format(entry.name, entry.kind, entry.spec))
+        return 0
+
+    if args.schedule_rm:
+        if task.strip():
+            print(
+                "FAILED schedule: --schedule-rm nie przyjmuje zadania",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            schedules_mod.remove_schedule(workspace, args.schedule_rm)
+        except schedules_mod.ScheduleError as exc:
+            print("FAILED schedule: {}".format(exc), file=sys.stderr)
+            return 2
+        print("SCHED-RM {}".format(args.schedule_rm))
+        return 0
+
+    target = args.schedule_on or args.schedule_off
+    if task.strip():
+        print(
+            "FAILED schedule: --schedule-on/off nie przyjmuje zadania",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        changed = schedules_mod.set_enabled(
+            workspace, target, args.schedule_on is not None
+        )
+    except schedules_mod.ScheduleError as exc:
+        print("FAILED schedule: {}".format(exc), file=sys.stderr)
+        return 2
+    print(
+        "SCHED-{} {} ({})".format(
+            "ON" if args.schedule_on is not None else "OFF", target, changed
+        )
+    )
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -944,6 +1098,75 @@ def main(argv: list[str] | None = None) -> int:
             )
         finally:
             triggers_mod.release_lock(workspace)
+
+    schedule_mode = bool(
+        args.schedule_add
+        or args.schedule_list
+        or args.schedule_rm
+        or args.schedule_on
+        or args.schedule_off
+    )
+    if schedule_mode or args.serve:
+        # Scheduler to osobny tryb: jak tick/review, nie planuje zadania
+        # z argv (poza `--schedule-add`, gdzie task idzie po `--`).
+        for flag, given in (
+            ("--stdin-tasks", args.stdin_tasks),
+            ("--resume", args.resume),
+            ("--session", bool(args.session)),
+            ("--plan-json", bool(args.plan_json)),
+            ("--show-context", args.show_context),
+            ("--json-events", args.json_events),
+            ("--once", args.once),
+            ("--tick", args.tick),
+            ("--events", args.events),
+            ("--run", args.run),
+            ("--criterion", bool(args.criterion)),
+            ("--max-attempts", args.max_attempts is not None),
+            ("--since-checkin", args.since_checkin),
+            ("--checkin", args.checkin),
+        ):
+            if given:
+                parser.error(
+                    "flagi --schedule-*/--serve nie lacza sie z {}".format(flag)
+                )
+        review_bits = (
+            args.review_list,
+            args.review_propose,
+            args.review_accept,
+            args.review_reject,
+        )
+        if any(review_bits):
+            parser.error("flagi --schedule-*/--serve nie lacza sie z --review-*")
+        if schedule_mode and args.serve:
+            parser.error("--serve nie laczy sie z flagami --schedule-*")
+        if args.serve and (args.every is not None or args.at is not None):
+            parser.error("--every/--at wymagaja --schedule-add")
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        if schedule_mode:
+            if args.every is not None or args.at is not None:
+                if not args.schedule_add:
+                    parser.error("--every/--at wymagaja --schedule-add")
+            return _run_schedule(args, workspace, task)
+        # --serve: petla foreground; zadania trzymaja harmonogramy.
+        if task:
+            parser.error("--serve nie przyjmuje zadania w argv")
+        if os.environ.get(proactive_mod.WORKER_ENV) == "1":
+            print("scheduler: pominiety (worker, zero spawnow)")
+            return 0
+        return schedules_mod.serve_forever(
+            workspace,
+            provider=args.provider,
+            max_steps=args.max_steps,
+            bin_path=Path(args.bin) if args.bin else None,
+            out=lambda line: (
+                None
+                if args.quiet
+                else print(line, flush=True)
+            ),
+        )
 
     if not task and not args.resume and not args.show_context and not args.stdin_tasks:
         parser.error("podaj zadanie, --stdin-tasks albo --resume")

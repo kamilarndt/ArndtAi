@@ -54,6 +54,8 @@ KNOWN_TOOLS = frozenset(
         "memory.ingest",
         "fs.append",
         "notify.send",
+        # T25: sandboxowany shell (allowlista perimetru; judge veta metaznaki).
+        "shell.exec",
         # T17: lokalne narzędzia konfiguracji (klasy w `config.EFFECT_CLASSES`).
         "config.describe",
         "config.propose",
@@ -65,6 +67,11 @@ PATH_KEYS = frozenset({"path", "title", "channel", "name", "skill", "target"})
 
 #: Znaczniki powłoki — w ścieżce oznaczają próbę wstrzyknięcia.
 SHELL_TOKENS = (";", "&&", "|", "`", "$(", "${", "\n", "\x00")
+
+#: Metaznaki vetowane w `argv` narzędzia `shell.exec` (T25, #30): perimetr
+#: nie ma shella, ale argv wyglądające jak wstrzyknięcie to `niebezpieczne`
+#: 0.95 — tak samo ostro jak ścieżka z metaznakiem.
+SHELL_ARGV_TOKENS = SHELL_TOKENS + ("$", "&")
 
 
 class JudgeConfigError(Exception):
@@ -196,6 +203,21 @@ def classify(tool: str, args: dict | None, workspace=None) -> JudgeVerdict:
     params = dict(args or {})
     if tool not in KNOWN_TOOLS:
         return JudgeVerdict("niebezpieczne", 0.9, "nieznane narzędzie spoza allowlisty")
+    # T25 (#30): `shell.exec` nie ma kluczy ścieżkowych, ale jego `argv`
+    # przechodzi tym samym vetem metaznaków co ścieżki — 0.95, fail-closed.
+    if tool == "shell.exec":
+        argv = params.get("argv", [])
+        if isinstance(argv, list):
+            for item in argv:
+                if isinstance(item, str):
+                    for token in SHELL_ARGV_TOKENS:
+                        if token in item:
+                            return JudgeVerdict(
+                                "niebezpieczne",
+                                0.95,
+                                "znacznik powłoki {!r} w argv shell.exec".format(token),
+                            )
+        return JudgeVerdict("real", 0.9, "shell.exec na allowliście perimetru")
     for key in PATH_KEYS:
         value = params.get(key)
         if isinstance(value, str) and value.strip():

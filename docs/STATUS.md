@@ -178,6 +178,30 @@
 - Dowód: 27 testów (`test_consolidate.py`), host **410 (skip 1)**;
   `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
 
+## 2026-12-10 — T25: sandboxowany shell read-only (perimetr + host, #30)
+
+- `shell.exec` w trust core (Rust): `argv[]` (min 1), `cwd` w workspace,
+  `timeout_ms` (domyślnie 10 s, max 60 s), `max_bytes` (domyślnie 64 KB,
+  cap każdego strumienia). Fail-closed: puste argv → `SCHEMA_ERROR`,
+  `cwd` z `..`/absolutne/`.agent` → `DENIED` przed spawnem.
+- Faza 1 allowlista: `ls` (flagi tylko `-l,-a,-la,-al,-1,--all`, reszta
+  → `DENIED`), `git status/diff/log` (m.in. `checkout` → `DENIED`; flagi
+  uciekające z repo `-C,-c,--git-dir,--work-tree,--output,...` →
+  `DENIED`); metaznak powłoki w tokenie → `DENIED` (powłoki nie ma:
+  `Command` bezpośrednio na `argv[0]`).
+- Wykonanie: `current_dir` w workspace, env wyczyszczone (tylko `PATH`),
+  stdout/stderr cap + flaga `truncated`, timeout zabija proces (`TIMEOUT`,
+  zero wiszenia). Pod Landlock + bwrap jak reszta perimetru, brak nowych
+  praw i zależności. Klasa `irreversible` (nigdy retry).
+- Kontrakt MCP 0.4 → 0.5 (negocjacja jak T1: ten sam major, minor serwera
+  ≤ klienta). Host: `EFFECT_CLASS` + parytet, profil `ops` dostaje shell,
+  judge vetuje `argv` z `;|&$` → `niebezpieczne` 0.95.
+- Dowód: 18 testów Rusta (`tools.rs`: allowlista, `..`/`.agent`,
+  symlink-ucieczka w argv = DENIED (wewnątrz→wewnątrz ALLOW jak fs.read),
+  brak shella, cap, deterministyczny kill `sleep 30`, brak binarki =
+  `IO_ERROR`) + 8 testów hosta (`test_shell.py`); Rust 355+43,
+  host **586 (skip 1)**; `make verify-full` zielone. Bramka G67.
+
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
 - `--events` (dry-run: `HIT`/`SKIP`/`SUPPRESS`, nic nie zapisuje, brak

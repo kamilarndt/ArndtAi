@@ -148,6 +148,8 @@ class EffectClassTest(unittest.TestCase):
                 "memory.ingest": "idempotent",
                 "fs.append": "non_idempotent",
                 "notify.send": "non_idempotent",
+                # T25: jawnie irreversible (timeout kill, zero retry).
+                "shell.exec": "irreversible",
             },
         )
 
@@ -177,7 +179,7 @@ class EffectClassTest(unittest.TestCase):
         # `retry_after_crash`: Read | Idempotent; reszta at-most-once.
         for tool in ("fs.read", "fs.list", "skill.load", "fs.write", "memory.ingest"):
             self.assertTrue(loop_mod.retry_after_crash(tool), tool)
-        for tool in ("fs.append", "notify.send", "nieznane.narzedzie"):
+        for tool in ("fs.append", "notify.send", "shell.exec", "nieznane.narzedzie"):
             self.assertFalse(loop_mod.retry_after_crash(tool), tool)
 
     def test_unknown_exits_with_three(self) -> None:

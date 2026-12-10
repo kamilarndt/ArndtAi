@@ -55,6 +55,8 @@ EFFECT_CLASS = {
     "memory.ingest": "idempotent",
     "fs.append": "non_idempotent",
     "notify.send": "non_idempotent",
+    # T25 (#30): jawnie irreversible — timeout zabija proces, zero retry.
+    "shell.exec": "irreversible",
 }
 #: Klasy efektu lokalnych narzędzi hosta (T17) — NIE są w perimetrze, więc nie
 #: wchodzą do `EFFECT_CLASS` (parytet 1:1 z `app/src/tools.rs` pilnuje test).

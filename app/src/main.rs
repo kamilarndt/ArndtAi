@@ -1,6 +1,6 @@
 //! ArndtAi — agent terminalowy.
 //!
-//! `mcp` to perimeter wystawiony po stdio (kontrakt docs/contracts/mcp.md v0.4),
+//! `mcp` to perimeter wystawiony po stdio (kontrakt docs/contracts/mcp.md v0.5),
 //! `run` to pętla agenta, `demo` to zestaw sprawdzeń na realnych artefaktach.
 
 mod agent;
@@ -1208,7 +1208,13 @@ fn demo() -> i32 {
     check(
         &mut results,
         "kontrakt: nieznane narzedzie daje DENIED",
-        code_of("shell.exec", json!({"cmd": "ls"})).as_deref() == Some("DENIED"),
+        code_of("fs.delete", json!({"path": "x"})).as_deref() == Some("DENIED"),
+    );
+    // T25: shell.exec istnieje, ale zly ksztalt argv to SCHEMA_ERROR, nie DENIED.
+    check(
+        &mut results,
+        "kontrakt: shell.exec bez argv daje SCHEMA_ERROR",
+        code_of("shell.exec", json!({"cmd": "ls"})).as_deref() == Some("SCHEMA_ERROR"),
     );
     let atom = tools::call(
         "fs.write",

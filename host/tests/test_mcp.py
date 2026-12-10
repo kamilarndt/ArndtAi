@@ -53,8 +53,8 @@ class LiveClientTest(WorkspaceCase):
     def test_handshake_lists_tools_with_schemas(self) -> None:
         binary = require_binary(self)
         with McpClient.spawn(self.ws, binary) as client:
-            # T11: kontrakt perimetru to 0.4; host akceptuje 0.x po majorze.
-            self.assertIn(client.contract_version, ("0.1", "0.2", "0.3", "0.4"))
+            # T11: kontrakt perimetru to 0.5; host akceptuje 0.x po majorze.
+            self.assertIn(client.contract_version, ("0.1", "0.2", "0.3", "0.4", "0.5"))
             # T3b: host zawsze prosi perimetr o tryb bezstanowy.
             self.assertIn("--stateless", client._proc.args)
             tools = client.list_tools()
@@ -67,6 +67,7 @@ class LiveClientTest(WorkspaceCase):
                     "fs.write",
                     "memory.ingest",
                     "notify.send",
+                    "shell.exec",
                     "skill.load",
                 ],
             )

@@ -1129,6 +1129,35 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_transcript.py=ef7df91a3e77f4d53006d99d83ad4d84ece6edcd25a0df56702c9184fa820abd,
   README.md=9d706a1dcbbed575013527be7881ea019b62f72fdddb3c3a3b8b84dc98575066.
 
+- [x] G61: szablony startowe -- `--init` (T19, #24)
+  CHECK: cd host && python3 -m unittest discover -s tests
+  EXPECT: 395 testow OK (skip 1; 12 w `test_init.py`: init kazdego szablonu,
+           brak nadpisywania (SKIP z wpisem, exit 0), nieznany szablon = exit 2
+           bez kopiowania, `--init --list` (tekst i `--json`), brak aktywnych
+           polityk (`policies/*.json`), brak sekretow/symlinkow, profile
+           i karty parsowalne, init potem `--show-context` z profilem
+           z workspace, odrzut `..`/sciezki, samo `--init` = exit 2);
+           `make verify-full` zielone, zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-10 -- `templates/` (`pilot-badacz`: profil `research`,
+           pamiec `pro` + FTS; `pilot-pisarz`: profil `writer`, `lite` +
+           zalazek vaulta; `pilot-ops`: profil `ops`, `pro`, tick + review):
+           kazdy z `profiles/*.json`, `memory/project.md`, karta
+           `personality/card.json`, `policies/README.md` (zero `*.json`,
+           default-deny po inicjalizacji jak T13a) i `README.md`.
+           `host/ardntai_py/init_templates.py` (nowy): `list_templates`,
+           `resolve_template` (jeden segment, containment po `resolve()`),
+           `init_workspace` (COPY/SKIP bez nadpisywania, symlinki pomijane,
+           zero `.agent`, zero perimetru). `host/ardntai_py/cli.py`:
+           `--init [SZABLON]` + `--list` (osobny tryb jak `--tick`;
+           `--list` tylko z `--init`, zadania i inne tryby to exit 2).
+           `host/README.md` (sekcja Szablony + uklad), `docs/STATUS.md`
+           (sekcja T19, licznik hosta 383 -> 395).
+           `app/` nietkniete (Rust bez zmian).
+  sha256: init_templates.py=ba13a6f3278e1d14269a268fae684d1bce04655b1bcbd8d86d937a4ae22d1b5f, cli.py=75c5361f4cfba83289285f0df4500f95e1495eee1faaec3c7a159e586035114e, test_init.py=329f88d0206c98a06fbc4e9f06183c9c8905770e1c28134062656a3b24789a6e, README.md=d607cea06e497e761189a217990c45c685b5fba37fb46d65383f41dd358efc5a, STATUS.md=493d1f7c6a0962654605b29d54a6a02a0e49fe7984b15069bf62036f36e01c30.
+  NOTE: hashe liczone przed dopisaniem G61 do `GATES.md` (sam wpis zmienia
+  hash bramki, jak w G56/G63).
+
 - [x] G62: event-trigger — agent startowany zdarzeniem, nie człowiekiem (T20, #25)
   CHECK: cd host && python3 -m unittest discover -s tests
   EXPECT: 294 testow OK (skip 1; 24 w `test_triggers.py`: inbox happy path

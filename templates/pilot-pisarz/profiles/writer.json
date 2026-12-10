@@ -1,0 +1,10 @@
+{
+  "name": "writer",
+  "tools": ["fs.read", "fs.write", "fs.append"],
+  "memory": "lite",
+  "skills": ["edit-article"],
+  "persona": "Writer: poprawia i dopisuje tekst w workspace. Nie wysyla powiadomien.",
+  "policies": {
+    "notify.send": "deny"
+  }
+}

@@ -1,5 +1,24 @@
 # Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
+## 2026-12-10 — T19: szablony startowe (host, #24)
+
+- Trzy szablony w `templates/`: `pilot-badacz` (profil `research`, pamięć
+  `pro` + FTS), `pilot-pisarz` (profil `writer`, `lite` + zalążek vaulta),
+  `pilot-ops` (profil `ops`, `pro`, tick + review) — każdy z profilem,
+  zalążkiem `memory/project.md`, kartą `personality/card.json`,
+  `policies/README.md` (bez aktywnych reguł) i własnym `README`.
+- `python3 host/run.py --init <szablon> -w <ws>` kopiuje drzewo bez
+  nadpisywania (istniejący plik = `SKIP` z wpisem, exit 0); nieznany
+  szablon, `..` i ścieżka z `/` to `FAILED init` (exit 2, zero kopiowania);
+  `--init --list` wypisuje dostępne (tekst lub `--json`); samo `--init`
+  i `--list` bez `--init` to exit 2.
+- Bezpieczeństwo: szablony bez sekretów i bez aktywnych polityk —
+  po inicjalizacji obowiązuje default-deny (jak T13a); `--init` nie tworzy
+  `.agent` ani nie woła perimetru; po inicjalizacji działa `--show-context`
+  (także z `--profile <nazwa>` z workspace).
+- Dowód: 12 testów (`test_init.py`), host **395 (skip 1)**;
+  `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
+
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
 - `--events` (dry-run: `HIT`/`SKIP`/`SUPPRESS`, nic nie zapisuje, brak
@@ -411,7 +430,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G62–G66. Host: 383 testów.
+   G39, G41–G56, G61–G66. Host: 395 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

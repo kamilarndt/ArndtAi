@@ -36,6 +36,10 @@ DRAIN_SESSION_ID = "notify-drain"
 #: `--list-sessions` je pomija (nie sa rozmowami do wznowienia); `--resume`
 #: i historia ich nie tykaja, bo nikt ich nie wznawia po id.
 SYSTEM_SESSIONS = frozenset({DRAIN_SESSION_ID})
+#: Archiwum zimnych sesji (T28): `.agent/archive/<id>.jsonl` + `index.jsonl`.
+#: `state.db` zostaje nietkniete — archiwum jest czytelne dla `--session`
+#: przez fallback w `resolve_transcript`.
+ARCHIVE = Path(".agent") / "archive"
 
 
 # ---------------------------------------------------------------------------
@@ -45,6 +49,29 @@ SYSTEM_SESSIONS = frozenset({DRAIN_SESSION_ID})
 
 def transcript_path(workspace: Path, session_id: str) -> Path:
     return Path(workspace) / TRANSCRIPTS / (session_id + ".jsonl")
+
+
+def archive_path(workspace: Path, session_id: str) -> Path:
+    return Path(workspace) / ARCHIVE / (session_id + ".jsonl")
+
+
+def resolve_transcript(workspace: Path, session_id: str) -> Path | None:
+    """Transkrypt sesji: najpierw `.agent/transcripts`, potem archiwum T28."""
+    live = transcript_path(workspace, session_id)
+    if live.is_file():
+        return live
+    cold = archive_path(workspace, session_id)
+    if cold.is_file():
+        return cold
+    return None
+
+
+def read_session_events(workspace: Path, session_id: str) -> list[dict]:
+    """Eventy sesji z transkryptu albo archiwum; brak pliku to pusta lista."""
+    path = resolve_transcript(workspace, session_id)
+    if path is None:
+        return []
+    return read_events(path)
 
 
 def read_events(path: Path) -> list[dict]:
@@ -82,8 +109,8 @@ def read_events(path: Path) -> list[dict]:
 
 
 def session_exists(workspace: Path, session_id: str) -> bool:
-    """Czy sesja istnieje w bazie albo ma transkrypt; niczego nie tworzy."""
-    if transcript_path(workspace, session_id).is_file():
+    """Czy sesja istnieje w bazie, transkrypcie albo archiwum; niczego nie tworzy."""
+    if resolve_transcript(workspace, session_id) is not None:
         return True
     rows = _db_sessions(workspace)
     return session_id in rows
@@ -97,11 +124,13 @@ def max_step(workspace: Path, session_id: str) -> int:
     numer jak replay zapisanego kroku.
     """
     highest = 0
-    for event in read_events(transcript_path(workspace, session_id)):
-        data = event.get("data") or {}
-        step = data.get("step")
-        if isinstance(step, int) and step > highest:
-            highest = step
+    path = resolve_transcript(workspace, session_id)
+    if path is not None:
+        for event in read_events(path):
+            data = event.get("data") or {}
+            step = data.get("step")
+            if isinstance(step, int) and step > highest:
+                highest = step
     db_rows = _db_sessions(workspace)
     row = db_rows.get(session_id)
     if row is not None:
@@ -360,7 +389,7 @@ def load_history(workspace: Path, session_id: str, *, max_messages: int = 80) ->
     `tool_call` (plan deterministyczny). Gdy transkrypt nie ma historii,
     zwracamy pustą listę — nowa tura z zachowanym `id` jest poprawna.
     """
-    events = read_events(transcript_path(workspace, session_id))
+    events = read_session_events(workspace, session_id)
     if not events:
         return []
     provider_mode = any(event.get("kind") == "provider_decision" for event in events)

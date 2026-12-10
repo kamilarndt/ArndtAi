@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from . import events as events_mod
+from . import consolidate as consolidate_mod
 from . import hillclimb as hillclimb_mod
 from . import init_templates as init_mod
 from . import loop as loop_mod
@@ -329,6 +330,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--run",
         action="store_true",
         help="z --tick: uruchom akcje trafionych regul jako sesje worker-*",
+    )
+    parser.add_argument(
+        "--consolidate",
+        action="store_true",
+        help="auto-konsolidacja pamieci (T28): rollup transkryptow do"
+        " memory/facts.md + archiwizacja sesji starszych niz --keep",
+    )
+    parser.add_argument(
+        "--keep",
+        type=int,
+        default=None,
+        metavar="N",
+        help="z --consolidate: ile najnowszych sesji zostaje"
+        " w .agent/transcripts (domyslnie 50)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="z --consolidate: pokaz co by dopisal/zarchiwizowal (liczby"
+        " `fakty`/`archiwum` to kandydaci), zero zapisow",
     )
     parser.add_argument(
         "--once",
@@ -726,6 +747,42 @@ def _run_schedule(args, workspace: Path, task: str) -> int:
     return 0
 
 
+def _run_consolidate(args, workspace: Path) -> int:
+    """Tryb auto-konsolidacji (T28): fakty + cap archiwum, exit 0 takze pusto."""
+    keep = consolidate_mod.DEFAULT_KEEP if args.keep is None else args.keep
+    if keep < 0:
+        print("FAILED consolidate: --keep nie moze byc ujemne", file=sys.stderr)
+        return 2
+    try:
+        summary = consolidate_mod.consolidate_all(
+            workspace, keep=keep, dry_run=args.dry_run
+        )
+    except ValueError as exc:
+        print("FAILED consolidate: {}".format(exc), file=sys.stderr)
+        return 2
+    if summary.get("skipped"):
+        print(
+            "SKIP consolidate: locked (.agent/consolidate.lock, zero zapisow)"
+        )
+        return 0
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False))
+    else:
+        prefix = "DRY-RUN " if args.dry_run else ""
+        print(
+            "{}konsolidacja: sesje={} fakty={} archiwum={} (keep={})".format(
+                prefix,
+                summary["sessions"],
+                summary["facts"],
+                len(summary["archived"]),
+                keep,
+            )
+        )
+        for session_id in summary["archived"]:
+            print("{}archiwum: {}".format(prefix, session_id))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     argv = normalize_argv(list(argv) if argv is not None else sys.argv[1:])
@@ -959,6 +1016,43 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     task = " ".join(args.task).strip()
+
+    if args.consolidate or args.keep is not None or args.dry_run:
+        # Konsolidacja to osobny tryb (jak `--tick`): bez zadania, bez
+        # perimetru, bez strumienia eventow. `--dry-run`/`--keep` tylko z nim.
+        if not args.consolidate:
+            parser.error("--keep/--dry-run dziala tylko z --consolidate")
+        if task:
+            parser.error("--consolidate nie przyjmuje zadania w argv")
+        for flag, given in (
+            ("--stdin-tasks", args.stdin_tasks),
+            ("--resume", args.resume),
+            ("--session", bool(args.session)),
+            ("--tick", args.tick),
+            ("--events", args.events),
+            ("--run", args.run),
+            ("--plan-json", bool(args.plan_json)),
+            ("--show-context", args.show_context),
+            ("--json-events", args.json_events),
+            ("--once", args.once),
+            ("--criterion", bool(args.criterion)),
+            ("--max-attempts", args.max_attempts is not None),
+            ("--list-sessions", args.list_sessions),
+            ("--json-sessions", args.json_sessions),
+            ("--since-checkin", args.since_checkin),
+            ("--checkin", args.checkin),
+            ("--review-list", args.review_list),
+            ("--review-propose", args.review_propose is not None),
+            ("--review-accept", args.review_accept),
+            ("--review-reject", args.review_reject),
+        ):
+            if given:
+                parser.error("--consolidate nie laczy sie z {}".format(flag))
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            print("blad: workspace nie istnieje: {}".format(workspace), file=sys.stderr)
+            return 2
+        return _run_consolidate(args, workspace)
 
     if args.run and not args.tick and not args.events:
         parser.error("--run dziala tylko razem z --tick")

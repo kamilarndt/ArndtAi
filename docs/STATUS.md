@@ -157,6 +157,27 @@
   **413 testów**; `make verify-full` zielone, zero nowych zależności,
   zero zmian w `app/`. Bramka G68.
 
+## 2026-12-10 — T28: auto-konsolidacja pamięci (host, #33)
+
+- `--consolidate [--keep N] [--dry-run]` (domyślnie `N=50`): `rollup`
+  czyta transkrypt sesji i wyciąga kandydatów na fakty — `task_end` DONE
+  + `reason` (0.9), `tool_denied` (0.8), `tool_result ok=false` i
+  `provider_error` (0.7) — zapis przez `memory.add_fact` (supersede po
+  kluczu, źródło `session:<id>`); klucz to `session_id` + hash treści
+  PO redakcji (`provider.redact`), więc drugi rollup nie dubluje.
+  Fakt to esencja strukturalna, NIGDY kopia `output` (output zostaje
+  w transkrypcie); filtr tnie też `password/passwd/pwd/hasło/api-key/
+  secret/token[:=]wartość`. Kompromis jawny: redakcja pattern-based
+  (best-effort), ta sama strefa zaufania co transkrypty.
+  Pewności to heurystyka v1 (0.9/0.8/0.7).
+- Cap: sesje starsze niż `keep` (po `last_at`) do
+  `.agent/archive/<id>.jsonl` + wiersz w `index.jsonl`; `state.db`
+  nietknięte, archiwum czytelne dla `--session` (fallback).
+  Dry-run pokazuje fakty/archiwum, zero zapisów (liczby to kandydaci);
+  pusto to exit 0; zajęty lock (`flock`) to `SKIP`, exit 0.
+- Dowód: 27 testów (`test_consolidate.py`), host **410 (skip 1)**;
+  `make verify-full` zielone, zero nowych zależności, `app/` nietknięte.
+
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 
 - `--events` (dry-run: `HIT`/`SKIP`/`SUPPRESS`, nic nie zapisuje, brak
@@ -568,7 +589,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G57, G59–G66, G68, G71–G74. Host: 551 testów.
+   G39, G41–G56, G57, G59–G66, G68, G70–G74. Host: 578 testów.
    G39, G41–G56, G59, G61–G66, G71–G73. Host: 475 testów.
    G39, G41–G56, G62–G66. Host: 401 testów.
    G39, G41–G56, G62–G66, G68. Host: 413 testów.

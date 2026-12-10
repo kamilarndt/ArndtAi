@@ -54,6 +54,15 @@ LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 REDACTED = "[REDACTED]"
 _BEARER = re.compile(r"(Bearer\s+)[^\s\"']+", re.IGNORECASE)
 
+#: Znane ksztalty sekretow z przypisaniem (best-effort, defense in depth).
+#: Wylacznie `klucz[:=]wartosc` — gole slowo `token` NIE jest sekretem
+#: (mamy `budget_tokens`, `token_budget`), a liczba mnoga `tokens` tez nie.
+_SECRET_ASSIGN = re.compile(
+    r"(passwords?|passwd|pwd|hasło|haslo|api[_-]?keys?|secrets?|token)"
+    r"([\"']?\s*[:=]\s*[\"']?)([^\s,\"'};]+)",
+    re.IGNORECASE,
+)
+
 
 class ProviderError(Exception):
     """Błąd providera: sieć, timeout, HTTP ≠ 401/403, zły JSON odpowiedzi."""
@@ -166,6 +175,10 @@ def redact(text: str, key: str | None = None) -> str:
 
     `key=None` próbuje wziąć klucz z konfiguracji, ale błąd odczytu jest
     ignorowany — redakcja nie może wywrócić raportowania błędu.
+    Poza kluczem i nagłówkami `Bearer …` tnie też przypisania
+    `password/passwd/pwd/haslo/api-key/secret/token[:=]wartosc`
+    (pattern-based best-effort: dowolnego sekretu bez znanego kształtu nie
+    złapie — patrz kompromis w README T28).
     """
     if not isinstance(text, str):
         text = str(text)
@@ -177,7 +190,10 @@ def redact(text: str, key: str | None = None) -> str:
             secret = None
     if secret:
         text = text.replace(secret, REDACTED)
-    return _BEARER.sub(r"\1" + REDACTED, text)
+    text = _BEARER.sub(r"\1" + REDACTED, text)
+    return _SECRET_ASSIGN.sub(
+        lambda match: match.group(1) + match.group(2) + REDACTED, text
+    )
 
 
 def redact_obj(value, key: str | None = None):

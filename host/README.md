@@ -51,6 +51,10 @@ używany przez testy i bench; tylko z `mock`), `--json`, `--quiet`,
 `--show-context`, `--init <szablon>` / `--init --list` (szablony startowe,
 T19), `--memory-budget <tokeny>`, `--criterion <spec>` (można powtórzyć; T23),
 `--max-attempts <N>` (domyślnie 3; tylko z `--criterion`).
+`--persona-file <ścieżka>`, `--persona-budget <tokeny>`, `--show-context`,
+`--memory-budget <tokeny>`, `--criterion <spec>` (można powtórzyć; T23),
+`--max-attempts <N>` (domyślnie 3; tylko z `--criterion`),
+`--consolidate [--keep N] [--dry-run]` (T28; domyślnie `N=50`).
 
 Kody wyjścia: `0` DONE, `3` UNKNOWN, `4` FAILED / FAILED_STORE /
 FAILED_BUDGET, `2` błąd użycia, planu, profilu, persony, pamięci albo
@@ -940,6 +944,54 @@ Testy: `host/tests/test_init.py` (12: init każdego szablonu, brak
 nadpisywania, nieznany szablon, `--list`, brak aktywnych polityk, brak
 sekretów/symlinków, ważność profili i kart, init → `--show-context`,
 odrzut traversalu, samo `--init`).
+## Auto-konsolidacja pamięci: `--consolidate` (T28, #33)
+
+Transkrypty rosną w nieskończoność, więc ustalenia lądują w faktach,
+a zimne sesje w archiwum — deterministycznie (stdlib, zero sieci i modelu):
+
+```sh
+python3 host/run.py -w /tmp/ws --consolidate              # fakty + cap 50
+python3 host/run.py -w /tmp/ws --consolidate --keep 20     # cap 20
+python3 host/run.py -w /tmp/ws --consolidate --dry-run     # podgląd, zero zapisów
+```
+
+Pewności to **heurystyka v1, szum dopuszczalny**: stałe 0.9 (ustalenie),
+0.8 (odmowa), 0.7 (błąd) — sortują ważność, nie mierzą prawdy.
+Zapis idzie przez `memory.add_fact` (supersede po kluczu, źródło
+`session:<id>`); klucz zawiera `session_id` + hash ZREDAGOWANEJ treści
+(12 znaków sha256), więc drugi rollup tej samej sesji nie dubluje faktów.
+
+Współbieżność: zapis `facts.md` i indexu jest pod `fcntl.flock`
+(`.agent/consolidate.lock`); drugi proces dostaje `SKIP consolidate:
+locked`, exit 0, zero zapisów. Dry-run nie bierze locka (czysty odczyt),
+ale liczby `fakty`/`archiwum` pokazują kandydatów — tyle by dopisał.
+
+Reguły `rollup` (`host/ardntai_py/consolidate.py`):
+
+- `task_end` `DONE` + niepusty `reason` → fakt-ustalenie (pewność 0.9),
+- `tool_denied` → fakt-odmowa `narzędzie: powód` (0.8),
+- `tool_result` z `ok == false` → fakt-błąd `narzędzie (kod) [krokN]` (0.7),
+- `provider_error` → fakt-błąd providera (0.7).
+
+Fakt to esencja z pól strukturalnych, NIGDY kopia surowego `output`
+(`output` i tak zostaje w transkrypcie jako audyt). `reason` (max 500
+znaków) przechodzi PRZED zapisem przez ten sam filtr co strumień
+i transkrypt (`provider.redact`: klucz API, `Bearer …` oraz przypisania
+`password/passwd/pwd/hasło/api-key/secret/token[:=]wartość` →
+`[REDACTED]`), więc sekret o znanym kształcie nigdy nie ląduje
+w `memory/facts.md`. Hash klucza liczony jest po redakcji.
+
+Kompromis (jawny): redakcja jest pattern-based (best-effort) —
+`facts.md` żyje w tej samej strefie zaufania co transkrypty (które też
+niosą sekrety o nieznanym kształcie). Obietnica brzmi „znane kształty
+sekretów nie trafiają do faktów", nie „żaden sekret nigdy".
+
+Cap: sesje starsze niż `--keep N` (po `last_at`) są przenoszone do
+`.agent/archive/<id>.jsonl` + wiersz w `.agent/archive/index.jsonl`;
+`state.db` jest nietknięte (SQLite zostaje źródłem sesji dla
+`--list-sessions`), a archiwum jest czytelne dla `--session` (fallback
+w `sessions.resolve_transcript`). Brak sesji to pusty raport, exit 0.
+`--consolidate` nie łączy się z zadaniem ani innymi trybami (exit 2).
 
 ## Pomiar
 

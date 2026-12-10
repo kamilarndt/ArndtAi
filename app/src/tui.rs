@@ -21,8 +21,8 @@ use crate::settings::{self, Approval, Settings, Theme};
 use crate::tools;
 pub(crate) use crate::welcome;
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
-    MouseEventKind,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseEventKind,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -36,6 +36,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use unicode_width::UnicodeWidthChar;
+use xai_ratatui_textarea::TextArea;
 
 use crate::markdown;
 
@@ -340,7 +342,12 @@ pub fn run(opts: Options) -> i32 {
     // Runda 15: mysz przechwytywana tylko przy `mouse = on` (domyślnie on).
     app.interactive = true;
     app.apply_mouse();
+    // T33: bracketed paste — wklejka przychodzi jako `Event::Paste` (także
+    // wielolinijkowa), zamiast serii `Enter`/znaków; bez tego terminal
+    // zamieniałby każdą nową linię wklejki w osobny submit.
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
     let code = event_loop(&mut terminal, &mut app);
+    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
     let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     let _ = ratatui::try_restore();
     code
@@ -506,6 +513,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> i32 {
         if event::poll(Duration::from_millis(50)).unwrap_or(false) {
             match event::read() {
                 Ok(Event::Key(key)) => app.on_key(key),
+                Ok(Event::Paste(text)) => app.on_paste(text),
                 Ok(Event::Mouse(mouse)) => app.on_mouse(mouse.kind),
                 Ok(_) => {}
                 Err(_) => {
@@ -951,6 +959,14 @@ impl FocusReport {
     }
 }
 
+/// T33: wynik odświeżenia listy sesji hosta z wątku roboczego. `None`
+/// znaczy „błąd hosta — zostaw stare" (jak synchroniczny `refresh_sessions`
+/// przed T33: błąd nigdy nie czyści listy).
+struct RefreshResult {
+    sessions: Option<Vec<SessionRow>>,
+    focus: Option<FocusReport>,
+}
+
 pub struct App {
     workspace: PathBuf,
     provider: Option<String>,
@@ -986,8 +1002,13 @@ pub struct App {
     pending_note: Option<String>,
 
     entries: Vec<Entry>,
-    input: String,
-    cursor: usize,
+    /// Bufor composera na zwendoriowanym widgecie `xai-ratatui-textarea`
+    /// (T33, #37): tekst + kursor (bajty) + undo należą do widgetu.
+    /// Klawiszologia zostaje po stronie TUI (Enter submit, historia, `/`),
+    /// a rysowanie przechodzi przez istniejący `draw_prompt` — bez
+    /// `Widget::render` oryginału (scrollbary/selekcja), więc kontrakt
+    /// wizualny nie zmienia się ani o piksel.
+    input: TextArea,
     history: Vec<String>,
     hist_pos: Option<usize>,
     scroll: usize,
@@ -1010,6 +1031,12 @@ pub struct App {
 
     rx: Option<Receiver<Msg>>,
     events: Option<Receiver<Value>>,
+    /// T33: odświeżanie listy sesji hosta poza wątkiem UI. `finish_host_turn`
+    /// tylko ustawia `refresh_pending`; `poll` startuje wątek roboczy (dwa
+    /// synchroniczne spawny Pythona: sesje + focus) i odbiera wynik kanałem
+    /// bez blokowania pętli zdarzeń.
+    refresh_pending: bool,
+    refresh_rx: Option<Receiver<RefreshResult>>,
     /// Runda 21: przyrosty strumienia (poza transkryptem) — blok myśli rośnie
     /// między zdarzeniami sesji, bez dopisywania linii do JSONL.
     deltas: Option<Receiver<provider::Delta>>,
@@ -1068,6 +1095,10 @@ pub struct App {
     /// Wyrenderowane bloki asystenta, klucz (tekst, szerokość). Streaming
     /// zmienia tylko ostatni blok, więc reszta zostaje bez ponownego parsowania.
     md: markdown::Cache,
+    /// T33: licznik przebudów `rows()` — instrument do testu, że klawisz
+    /// w szukaniu nie rebuilduje scrollbacku wielokrotnie.
+    #[cfg_attr(not(test), allow(dead_code))]
+    rows_builds: Cell<usize>,
 }
 
 impl App {
@@ -1172,8 +1203,7 @@ impl App {
             hints_sel: 0,
             pending_note: None,
             entries: Vec::new(),
-            input: String::new(),
-            cursor: 0,
+            input: TextArea::new(),
             history: Vec::new(),
             hist_pos: None,
             scroll: 0,
@@ -1190,6 +1220,8 @@ impl App {
             turn_chars: 0,
             rx: None,
             events: None,
+            refresh_pending: false,
+            refresh_rx: None,
             deltas: None,
             tick_count: 0,
             quit: false,
@@ -1216,6 +1248,7 @@ impl App {
             search_width: Cell::new(119),
             search_view: Cell::new(20),
             md: markdown::Cache::new(),
+            rows_builds: Cell::new(0),
         };
         // Ostrzeżenia z walidacji `.agent/config` idą do scrollbacku od razu;
         // nie zatrzymują programu (nieznana wartość = wartość domyślna).
@@ -1239,7 +1272,9 @@ impl App {
 
     /// Ponowne czytanie sesji — lista pokazuje to, co jest na dysku.
     /// W trybie hosta źródłem jest `host/run.py --list-sessions --json`
-    /// (T8c), więc po każdej turze lista widzi nowy krok bez restartu TUI.
+    /// (T8c). Jawne akcje użytkownika (wejście w modal, `n`) wołają to
+    /// synchronicznie; koniec tury hosta planuje odświeżenie w tle
+    /// (`request_refresh`), żeby dwa spawny Pythona nie stawały na wątku UI.
     pub fn refresh_sessions(&mut self) {
         if self.host {
             if let Ok(rows) =
@@ -1252,6 +1287,119 @@ impl App {
             self.sessions = sessions::scan(&self.workspace);
         }
         self.clamp_selection();
+    }
+
+    /// T33: zaplanuj odświeżenie listy sesji hosta poza wątkiem UI. Gdy
+    /// poprzednie odświeżenie jeszcze leci, tylko podbijamy flagę — `poll`
+    /// wystartuje kolejne po odbiorze wyniku (batch, nie kolejka).
+    fn request_refresh(&mut self) {
+        if !self.host {
+            return;
+        }
+        if self.refresh_rx.is_some() {
+            self.refresh_pending = true;
+            return;
+        }
+        let workspace = self.workspace.clone();
+        let host_cmd = self.host_cmd.clone();
+        let (tx, rx) = mpsc::channel();
+        self.refresh_rx = Some(rx);
+        self.refresh_pending = false;
+        std::thread::spawn(move || {
+            let sessions = crate::host_client::list_sessions(&workspace, host_cmd.as_deref())
+                .ok()
+                .map(|rows| host_rows(&workspace, &rows));
+            let focus = crate::host_client::since_checkin(&workspace, host_cmd.as_deref())
+                .ok()
+                .map(|value| FocusReport::from_value(&value));
+            let _ = tx.send(RefreshResult { sessions, focus });
+        });
+    }
+
+    /// T33: nieblokujący odbiór wyniku odświeżenia (wywoływane z `poll`,
+    /// czyli na wątku UI, ale samo `try_recv` nigdy nie czeka na Pythona).
+    fn poll_refresh(&mut self) {
+        if !self.host {
+            return;
+        }
+        let mut done = false;
+        if let Some(rx) = &self.refresh_rx {
+            if let Ok(result) = rx.try_recv() {
+                done = true;
+                if let Some(sessions) = result.sessions {
+                    self.sessions = sessions;
+                }
+                if let Some(focus) = result.focus {
+                    self.focus = focus;
+                }
+                self.clamp_selection();
+            }
+        }
+        if done {
+            self.refresh_rx = None;
+        }
+        if self.refresh_rx.is_none() && self.refresh_pending {
+            self.request_refresh();
+        }
+    }
+
+    /// Tekst composera (bufor zwendoriowanego widgetu).
+    fn input_str(&self) -> &str {
+        self.input.text()
+    }
+
+    /// Kursor widgetu (bajty) jako pozycja znakowa — do siatki composera.
+    fn input_cursor_chars(&self) -> usize {
+        self.input.text()[..self.input.cursor()].chars().count()
+    }
+
+    /// Wyczyść composer (kursor widgetu sam wraca na początek pustego bufora).
+    fn input_clear(&mut self) {
+        self.input.set_text("");
+    }
+
+    /// Cały bufor naraz (historia, podpowiedzi, powrót po `FAILED_*`):
+    /// kursor ląduje na końcu, jak w ręcznym buforze przed T33.
+    fn input_set(&mut self, text: &str) {
+        self.input.set_text(text);
+        self.input.set_cursor(self.input.text().len());
+    }
+
+    /// Tekst do wysłania: trim + spłaszczenie wklejonych nowych linii.
+    /// Stdin hosta i rejestr komend są liniowe, więc `\n` z paste nie może
+    /// pojechać dalej jako nowa linia (paste ≠ Enter).
+    fn submit_text(&self) -> String {
+        let trimmed = self.input_str().trim();
+        if !trimmed.contains(['\n', '\r']) {
+            return trimmed.to_string();
+        }
+        trimmed
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Wklejka (bracketed paste, T33): cały tekst — także wielolinijkowy —
+    /// trafia do bufora composera; `\n` w paste NIE jest Enterem (zero
+    /// submitów, zero interpretacji komend). Przy otwartym modalu (pytanie
+    /// `ask`, szukanie, `/model`, `/settings`, `/skills`) wklejka jest
+    /// ignorowana — modal zjada klawisze, tak samo jak dla wpisywania.
+    fn on_paste(&mut self, text: String) {
+        if text.is_empty() || self.question.is_some() {
+            return;
+        }
+        if self.search.as_ref().is_some_and(|search| search.visible) {
+            return;
+        }
+        if self.picker.is_some() || self.settings_sel.is_some() || self.skills_sel.is_some() {
+            return;
+        }
+        if !matches!(self.view, View::Welcome | View::Sessions | View::Session) {
+            return;
+        }
+        self.input.insert_str(&text);
     }
 
     /// Runda 16: ponowne odkrycie skilli (modal i `/skill` czytają z dysku).
@@ -1416,6 +1564,7 @@ impl App {
         // T8b: w trybie hosta eventy przychodzą z procesu Pythona, nie z sinku
         // `context::Session`. Ten sam `Value`, ten sam renderer.
         if self.host {
+            self.poll_refresh();
             self.poll_host();
         }
         // Runda 21: kolejność w obrębie jednego `poll` musi być jak w sesji:
@@ -1540,10 +1689,9 @@ impl App {
         }
         self.approval = None;
 
-        if report.status.starts_with("FAILED") && self.input.trim().is_empty() {
+        if report.status.starts_with("FAILED") && self.input_str().trim().is_empty() {
             if let Some(task) = self.last_task.clone() {
-                self.input = task;
-                self.cursor = self.input.chars().count();
+                self.input_set(&task);
                 self.hist_pos = None;
                 self.scroll = 0;
             }
@@ -1621,18 +1769,19 @@ impl App {
             .as_deref()
             .map(|status| status.starts_with("FAILED"))
             .unwrap_or(false)
-            && self.input.trim().is_empty()
+            && self.input_str().trim().is_empty()
         {
             if let Some(task) = self.last_task.clone() {
-                self.input = task;
-                self.cursor = self.input.chars().count();
+                self.input_set(&task);
                 self.hist_pos = None;
                 self.scroll = 0;
             }
         }
         // T8c: `summary` domyka turę, więc lista sesji hosta od razu widzi
         // nowy status i liczniki (bez restartu TUI i bez czekania na EOF).
-        self.refresh_sessions();
+        // T33: w tle (`request_refresh`) — dwa spawny Pythona nie stają
+        // na wątku UI; wynik odbiera `poll_refresh` w najbliższym `poll`.
+        self.request_refresh();
     }
 
     /// EOF albo błąd odczytu: koniec procesu hosta, nie koniec TUI. Następne
@@ -1707,8 +1856,7 @@ impl App {
     /// Wysłanie zadania do hosta zamiast `agent::run`. Bramki, budżet i stan
     /// zostają po stronie hosta — TUI nie duplikuje żadnej z nich.
     fn submit_host(&mut self, task: String) {
-        self.input.clear();
-        self.cursor = 0;
+        self.input_clear();
         self.history.push(task.clone());
         self.hist_pos = None;
         self.scroll = 0;
@@ -1729,8 +1877,7 @@ impl App {
                 format!("tui --host: {}", error),
             ));
             self.toast = Some("host nie wystartowal".to_string());
-            self.input = task;
-            self.cursor = self.input.chars().count();
+            self.input_set(&task);
             return;
         }
         if let Some(client) = self.host_client.as_mut() {
@@ -1742,8 +1889,7 @@ impl App {
                 ));
                 self.toast = Some("host nie przyjal zadania".to_string());
                 self.host_client = None;
-                self.input = task;
-                self.cursor = self.input.chars().count();
+                self.input_set(&task);
                 return;
             }
         }
@@ -2112,7 +2258,7 @@ impl App {
         if self.hints_hidden {
             return Vec::new();
         }
-        commands::matches(&self.input)
+        commands::matches(self.input_str())
     }
 
     /// `Tab`/`Enter` przy widocznych podpowiedziach: wstaw nazwę komendy.
@@ -2124,8 +2270,7 @@ impl App {
             }
             hints[self.hints_sel.min(hints.len() - 1)]
         };
-        self.input = pick.name.to_string();
-        self.cursor = self.input.chars().count();
+        self.input_set(pick.name);
         self.hist_pos = None;
         true
     }
@@ -2175,12 +2320,11 @@ impl App {
     /// Wpisane `/…` to komenda z rejestru, nie zadanie dla pętli.
     /// Zwraca `true`, gdy wejście zostało obsłużone.
     fn dispatch(&mut self) -> bool {
-        let text = self.input.trim().to_string();
+        let text = self.submit_text();
         if !text.starts_with('/') {
             return false;
         }
-        self.input.clear();
-        self.cursor = 0;
+        self.input_clear();
         self.history.push(text.clone());
         self.hist_pos = None;
         self.hints_hidden = false;
@@ -2606,9 +2750,18 @@ impl App {
         self.rows(self.search_width.get().max(8))
     }
 
+    /// Licznik przebudów `rows()` (instrument T33 do testu klawisza szukania).
+    #[cfg(test)]
+    fn rows_builds(&self) -> usize {
+        self.rows_builds.get()
+    }
+
     /// Indeksy wierszy z frazą (małe litery, bez rozróżniania wielkości).
     /// Pusto dla pustego zapytania — to nie jest błąd, tylko brak listy.
-    fn search_hits(&self) -> Vec<usize> {
+    /// Wariant na gotowych wierszach: jedno wywołanie `search_rows()` starcza
+    /// na cały klawisz (T33 — przedtem `search_jump` rebuilował scrollback
+    /// 2×, a `search_step` 3× na klawisz).
+    fn search_hits_in(&self, rows: &[Row]) -> Vec<usize> {
         let needle = match &self.search {
             Some(search) => search.query.to_lowercase(),
             None => return Vec::new(),
@@ -2616,15 +2769,21 @@ impl App {
         if needle.trim().is_empty() {
             return Vec::new();
         }
-        self.search_rows()
-            .iter()
+        rows.iter()
             .enumerate()
             .filter(|(_, row)| row_text(row).to_lowercase().contains(&needle))
             .map(|(index, _)| index)
             .collect()
     }
 
-    /// Nowe zapytanie zaczyna od pierwszego trafienia.
+    /// Wariant liczący po świeżych wierszach (testy: por. `search_hits_in`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn search_hits(&self) -> Vec<usize> {
+        let rows = self.search_rows();
+        self.search_hits_in(&rows)
+    }
+
+    /// Nowe zapytanie zaczyna od pierwszego trafienia (jedna przebudowa).
     fn search_recompute(&mut self) {
         if let Some(search) = &mut self.search {
             search.current = 0;
@@ -2633,34 +2792,52 @@ impl App {
     }
 
     /// Ustawia przewinięcie tak, żeby zaznaczone trafienie było w kadrze
-    /// (jedna trzecia wysokości od góry).
+    /// (jedna trzecia wysokości od góry). Jedna przebudowa wierszy.
     fn search_jump(&mut self) {
-        let Some(search) = &self.search else { return };
-        let hits = self.search_hits();
-        let Some(&hit) = hits.get(search.current) else {
+        let current = match &self.search {
+            Some(search) => search.current,
+            None => return,
+        };
+        let rows = self.search_rows();
+        let hits = self.search_hits_in(&rows);
+        let Some(&hit) = hits.get(current) else {
             return;
         };
-        let total = self.search_rows().len();
-        let view = self.search_view.get().max(1);
-        let max_start = total.saturating_sub(view);
-        let target = hit.saturating_sub(view / 3).min(max_start);
-        self.scroll = max_start - target;
+        self.apply_search_jump(rows.len(), hit);
     }
 
     /// `n`/`N` (albo `Ctrl+N`/`Ctrl+P`): następne/poprzednie trafienie.
+    /// Jedna przebudowa: krok i skok liczą na tych samych wierszach.
     fn search_step(&mut self, forward: bool) {
-        let len = self.search_hits().len();
-        if len == 0 {
+        let rows = self.search_rows();
+        let hits = self.search_hits_in(&rows);
+        if hits.is_empty() {
             return;
         }
-        if let Some(search) = &mut self.search {
+        let len = hits.len();
+        let current = if let Some(search) = &mut self.search {
             search.current = if forward {
                 (search.current + 1) % len
             } else {
                 (search.current + len - 1) % len
             };
-        }
-        self.search_jump();
+            search.current
+        } else {
+            return;
+        };
+        let Some(&hit) = hits.get(current) else {
+            return;
+        };
+        self.apply_search_jump(rows.len(), hit);
+    }
+
+    /// Wspólna matematyka przewinięcia dla `search_jump`/`search_step`
+    /// (działa na wierszach zbudowanych raz przez wołającego).
+    fn apply_search_jump(&mut self, total: usize, hit: usize) {
+        let view = self.search_view.get().max(1);
+        let max_start = total.saturating_sub(view);
+        let target = hit.saturating_sub(view / 3).min(max_start);
+        self.scroll = max_start - target;
     }
 
     fn on_key_search(&mut self, key: KeyEvent, ctrl: bool) {
@@ -2734,11 +2911,12 @@ impl App {
     }
 
     /// Modal szukania: trafienia jako `numer wiersza + tekst` z bieżącego
-    /// scrollbacku (te same wiersze, które widać po zamknięciu).
-    fn draw_search(&self, buf: &mut Buffer, area: Rect, search: &Search) {
-        let rows = self.search_rows();
+    /// scrollbacku (te same wiersze, które widać po zamknięciu). Wiersze
+    /// dostaje od wołającego (`draw_scrollback` z tego samego kadru) —
+    /// bez własnej przebudowy (T33).
+    fn draw_search(&self, buf: &mut Buffer, area: Rect, search: &Search, rows: &[Row]) {
         let hits: Vec<welcome::SearchHit> = self
-            .search_hits()
+            .search_hits_in(rows)
             .iter()
             .filter_map(|&index| {
                 rows.get(index).map(|row| welcome::SearchHit {
@@ -2760,14 +2938,15 @@ impl App {
 
     /// Stopka w trybie chodzenia po trafieniach (`n`/`N` po `Enter`):
     /// zapytanie, licznik i klawisze zamiast zwykłych podpowiedzi.
-    fn draw_search_bar(&self, buf: &mut Buffer, area: Rect, search: &Search) {
+    /// Liczy po wierszach z tego samego kadru (bez własnej przebudowy).
+    fn draw_search_bar(&self, buf: &mut Buffer, area: Rect, search: &Search, rows: &[Row]) {
         if area.height == 0 || area.width < 10 {
             return;
         }
         for x in area.x..area.x + area.width {
             set_cell(buf, x, area.y, ' ', Style::default().bg(BG));
         }
-        let hits = self.search_hits().len();
+        let hits = self.search_hits_in(rows).len();
         let counter = if hits == 0 {
             "0/0".to_string()
         } else {
@@ -3022,8 +3201,7 @@ impl App {
     /// tylko przestaje być wejściem do sesji — tym jest modal.
     fn open_list(&mut self) {
         self.refresh_sessions();
-        self.input.clear();
-        self.cursor = 0;
+        self.input_clear();
         self.toast = None;
         self.view = View::Sessions;
     }
@@ -3037,44 +3215,30 @@ impl App {
             KeyCode::Char('n') if ctrl => self.open_new_session(),
             KeyCode::Char('q') if ctrl => self.quit = true,
             KeyCode::Enter => {
-                let task = self.input.trim().to_string();
+                let task = self.submit_text();
                 // `/help`, `/resume`, `/quit` działają też z ekranu powitalnego.
                 if task.starts_with('/') {
-                    self.input = task;
-                    self.cursor = self.input.chars().count();
+                    self.input_set(&task);
                     self.dispatch();
                     return;
                 }
-                self.input.clear();
-                self.cursor = 0;
+                self.input_clear();
                 self.open_new_session();
                 if !task.is_empty() {
-                    self.input = task;
-                    self.cursor = self.input.chars().count();
+                    self.input_set(&task);
                     self.submit();
                 }
             }
             KeyCode::Esc => self.quit = true,
             KeyCode::Backspace => {
-                if self.cursor > 0 {
-                    let at = byte_index(&self.input, self.cursor - 1);
-                    self.input.remove(at);
-                    self.cursor -= 1;
-                }
+                self.input.delete_backward(1);
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => {
-                let len = self.input.chars().count();
-                if self.cursor < len {
-                    self.cursor += 1;
-                }
-            }
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.input.chars().count(),
+            KeyCode::Left => self.input.move_cursor_left(),
+            KeyCode::Right => self.input.move_cursor_right(),
+            KeyCode::Home => self.input.move_cursor_to_beginning_of_line(true),
+            KeyCode::End => self.input.move_cursor_to_end_of_line(true),
             KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                let at = byte_index(&self.input, self.cursor);
-                self.input.insert(at, c);
-                self.cursor += 1;
+                self.input.insert_str(&c.to_string());
             }
             _ => {}
         }
@@ -3129,7 +3293,7 @@ impl App {
     fn on_key_list(&mut self, key: KeyEvent, ctrl: bool) {
         // Skróty (strzałki, `n`, `/`) działają tylko przy pustym polu: inaczej
         // wpisanie zadania z literą `n` otwierałoby nową sesję zamiast ją pisać.
-        let typing = !self.input.is_empty();
+        let typing = !self.input_str().is_empty();
         match key.code {
             KeyCode::Up if !typing => {
                 self.selected = self.selected.saturating_sub(1);
@@ -3140,12 +3304,14 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                let task = self.input.trim().to_string();
+                let task = self.submit_text();
                 if !task.is_empty() {
-                    // Pole na dole dashboardu: nowa sesja z tym zadaniem.
-                    self.input.clear();
-                    self.cursor = 0;
+                    // Pole na dole dashboardu: nowa sesja z tym zadaniem
+                    // (task wraca do composera PO otwarciu sesji — otwarcie
+                    // czyści bufor; przed T33 wpisany tekst ginął po cichu).
+                    self.input_clear();
                     self.open_new_session();
+                    self.input_set(&task);
                     self.submit();
                 } else {
                     self.open_selected_session();
@@ -3160,31 +3326,17 @@ impl App {
             }
             KeyCode::Esc => self.quit = true,
             KeyCode::Backspace => {
-                if self.cursor > 0 {
-                    let at = byte_index(&self.input, self.cursor - 1);
-                    self.input.remove(at);
-                    self.cursor -= 1;
-                }
+                self.input.delete_backward(1);
             }
             KeyCode::Delete => {
-                if self.cursor < self.input.chars().count() {
-                    let at = byte_index(&self.input, self.cursor);
-                    self.input.remove(at);
-                }
+                self.input.delete_forward(1);
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => {
-                let len = self.input.chars().count();
-                if self.cursor < len {
-                    self.cursor += 1;
-                }
-            }
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.input.chars().count(),
+            KeyCode::Left => self.input.move_cursor_left(),
+            KeyCode::Right => self.input.move_cursor_right(),
+            KeyCode::Home => self.input.move_cursor_to_beginning_of_line(true),
+            KeyCode::End => self.input.move_cursor_to_end_of_line(true),
             KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                let at = byte_index(&self.input, self.cursor);
-                self.input.insert(at, c);
-                self.cursor += 1;
+                self.input.insert_str(&c.to_string());
             }
             _ => {}
         }
@@ -3307,15 +3459,14 @@ impl App {
             // Runda 17: `Ctrl+F` — szukanie w scrollbacku.
             KeyCode::Char('f') if ctrl => self.open_search(),
             KeyCode::Char('u') if ctrl => {
-                self.input.clear();
-                self.cursor = 0;
+                self.input_clear();
                 self.hist_pos = None;
             }
             // `Enter` przy podpowiedziach uzupełnia komendę (drugi `Enter` ją
             // uruchamia), bez podpowiedzi wysyła zadanie do pętli. Dokładnie
             // wpisana komenda idzie od razu do rejestru.
             KeyCode::Enter => {
-                let exact = commands::exact(self.input.trim()).is_some();
+                let exact = commands::exact(self.input_str().trim()).is_some();
                 if !exact && self.complete_hint() {
                     return;
                 }
@@ -3330,27 +3481,15 @@ impl App {
                 }
             }
             KeyCode::Backspace => {
-                if self.cursor > 0 {
-                    let at = byte_index(&self.input, self.cursor - 1);
-                    self.input.remove(at);
-                    self.cursor -= 1;
-                }
+                self.input.delete_backward(1);
             }
             KeyCode::Delete => {
-                if self.cursor < self.input.chars().count() {
-                    let at = byte_index(&self.input, self.cursor);
-                    self.input.remove(at);
-                }
+                self.input.delete_forward(1);
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => {
-                let len = self.input.chars().count();
-                if self.cursor < len {
-                    self.cursor += 1;
-                }
-            }
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.input.chars().count(),
+            KeyCode::Left => self.input.move_cursor_left(),
+            KeyCode::Right => self.input.move_cursor_right(),
+            KeyCode::Home => self.input.move_cursor_to_beginning_of_line(true),
+            KeyCode::End => self.input.move_cursor_to_end_of_line(true),
             KeyCode::Tab => {
                 self.complete_hint();
             }
@@ -3374,9 +3513,7 @@ impl App {
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(5),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(5),
             KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                let at = byte_index(&self.input, self.cursor);
-                self.input.insert(at, c);
-                self.cursor += 1;
+                self.input.insert_str(&c.to_string());
                 self.hist_pos = None;
                 // Pisanie po `Esc` znowu pokazuje podpowiedzi `/`.
                 self.hints_hidden = false;
@@ -3432,8 +3569,7 @@ impl App {
         self.denied = 0;
         self.drift = 0;
         self.scroll = 0;
-        self.input.clear();
-        self.cursor = 0;
+        self.input_clear();
         // Nowa sesja = nowy licznik: `usage` poprzedniej nie może zostać.
         self.context_chars = 0;
         self.context_tokens = None;
@@ -3462,8 +3598,7 @@ impl App {
             self.host_decisions = 0;
         }
         self.entries.clear();
-        self.input.clear();
-        self.cursor = 0;
+        self.input_clear();
         self.scroll = 0;
         self.status = None;
         self.steps = 0;
@@ -3484,8 +3619,7 @@ impl App {
     /// Powrót do listy: stan sesji zostaje w transkrypcie, nie w pamięci ekranu.
     pub fn back_to_list(&mut self) {
         self.view = View::Sessions;
-        self.input.clear();
-        self.cursor = 0;
+        self.input_clear();
         self.refresh_sessions();
     }
 
@@ -3506,21 +3640,18 @@ impl App {
             None => self.history.len() - 1,
         };
         self.hist_pos = Some(pos);
-        self.input = self.history[pos].clone();
-        self.cursor = self.input.chars().count();
+        self.input_set(&self.history[pos].clone());
     }
 
     fn history_next(&mut self) {
         match self.hist_pos {
             Some(p) if p + 1 < self.history.len() => {
                 self.hist_pos = Some(p + 1);
-                self.input = self.history[p + 1].clone();
-                self.cursor = self.input.chars().count();
+                self.input_set(&self.history[p + 1].clone());
             }
             Some(_) => {
                 self.hist_pos = None;
-                self.input.clear();
-                self.cursor = 0;
+                self.input_clear();
             }
             None => {}
         }
@@ -3531,7 +3662,7 @@ impl App {
             self.toast = Some("trwa zadanie — poczekaj na wynik".to_string());
             return;
         }
-        let task = self.input.trim().to_string();
+        let task = self.submit_text();
         if task.is_empty() {
             return;
         }
@@ -3545,8 +3676,7 @@ impl App {
             self.submit_host(task);
             return;
         }
-        self.input.clear();
-        self.cursor = 0;
+        self.input_clear();
         self.history.push(task.clone());
         self.hist_pos = None;
         self.scroll = 0;
@@ -3658,7 +3788,7 @@ impl App {
                     screen.reserve_hints(self.hints().len() as u16);
                 }
                 self.draw_top(buf, screen.top);
-                self.draw_scrollback(buf, screen.scrollback);
+                let frame_rows = self.draw_scrollback(buf, screen.scrollback);
                 if screen.turn.height > 0 {
                     self.draw_stream(buf, screen.turn);
                 }
@@ -3677,9 +3807,9 @@ impl App {
                 // `Enter` znika, a licznik trafień staje w stopce.
                 if let Some(search) = &self.search {
                     if search.visible {
-                        self.draw_search(buf, area, search);
+                        self.draw_search(buf, area, search, &frame_rows);
                     } else {
-                        self.draw_search_bar(buf, screen.footer, search);
+                        self.draw_search_bar(buf, screen.footer, search, &frame_rows);
                     }
                 }
             }
@@ -3744,7 +3874,7 @@ impl App {
     }
 
     fn composer_rows(&self, area: Rect) -> u16 {
-        composer_grid(&self.input, Self::composer_text_width(area) as usize)
+        composer_grid(self.input_str(), Self::composer_text_width(area) as usize)
             .len()
             .max(1) as u16
     }
@@ -3846,10 +3976,13 @@ impl App {
         let _ = x;
     }
 
-    fn draw_scrollback(&self, buf: &mut Buffer, area: Rect) {
+    /// Zwraca wiersze z tego kadru, żeby modal szukania i stopka liczyły
+    /// po tych samych wierszach bez własnej przebudowy (T33: 1× `rows()`
+    /// na kadr zamiast 3×).
+    fn draw_scrollback(&self, buf: &mut Buffer, area: Rect) -> Vec<Row> {
         buf.set_style(area, Style::default().bg(BG));
         if area.height == 0 || area.width < 8 {
-            return;
+            return Vec::new();
         }
         // Treść idzie pełną szerokością (bez kolumny akcentu i bez wcięcia
         // bloku); ostatnia kolumna należy do paska przewijania.
@@ -3913,9 +4046,11 @@ impl App {
                 }
             }
         }
+        rows
     }
 
     fn rows(&self, width: usize) -> Vec<Row> {
+        self.rows_builds.set(self.rows_builds.get() + 1);
         let mut rows = Vec::new();
         for (index, entry) in self.entries.iter().enumerate() {
             if index > 0 {
@@ -3976,12 +4111,13 @@ impl App {
         let inner_x = left + 1;
         let inner_w = area.width.saturating_sub(2);
         let text_w = inner_w.saturating_sub(2).max(1) as usize;
-        let grid = composer_grid(&self.input, text_w);
+        let grid = composer_grid(self.input_str(), text_w);
         let visible = area.height.saturating_sub(2) as usize;
-        let (cur_row, cur_col) = {
-            let chars = self.input.chars().count();
-            (chars / text_w, chars % text_w)
-        };
+        // Pozycja kursora w kolumnach EKRANOWYCH (CJK/emoji = 2, przez
+        // `unicode-width`): siatka łamie się po szerokości, więc liczenie
+        // w znakach rozjeżdżałoby kursor przy szerokich znakach.
+        let (cur_row, cur_col) =
+            composer_cursor_row_col(self.input_str(), self.input_cursor_chars(), text_w);
         let offset = cur_row.saturating_sub(visible.saturating_sub(1));
         let fg_style = Style::default().fg(FG).bg(BG);
         let blink_on = (self.tick_count / 10).is_multiple_of(2);
@@ -4011,16 +4147,16 @@ impl App {
                 continue;
             };
             let text_x = inner_x + 2;
-            put_text(buf, text_x, y, line, fg_style, text_w as u16);
+            put_text_w(buf, text_x, y, line, fg_style, text_w as u16);
             // Kursor blokowy na swoim znaku (albo na spacji za tekstem).
             if index == cur_row && visible > 0 {
-                let cell_ch = line.chars().nth(cur_col).unwrap_or(' ');
+                let cell_ch = char_at_display_col(line, cur_col);
                 set_cell(buf, text_x + cur_col as u16, y, cell_ch, cursor_style);
             }
         }
         // Placeholder kładziemy po tekście i kursorze (jak pager): przy pustym
         // wejściu ma zostać cały, a kursor tylko miga na jego tle.
-        if self.input.is_empty() && visible > 0 {
+        if self.input_str().is_empty() && visible > 0 {
             put_text(
                 buf,
                 inner_x + 2,
@@ -5248,7 +5384,7 @@ impl App {
             return;
         }
         buf.set_style(area, Style::default().bg(BG));
-        let border = if self.input.is_empty() {
+        let border = if self.input_str().is_empty() {
             PROMPT_BORDER
         } else {
             PROMPT_BORDER_ACTIVE
@@ -5292,7 +5428,10 @@ impl App {
             2,
         );
         let text_w = inner_w.saturating_sub(2);
-        let shown = truncate(&self.input, text_w as usize);
+        // Pole listy jest jednowierszowe: z wklejki pokazujemy pierwszą
+        // linię (reszta czeka w buforze sesji po `Enter`).
+        let first_line = self.input_str().split('\n').next().unwrap_or("");
+        let shown = truncate_w(first_line, text_w as usize);
         put_text(
             buf,
             inner_x + 2,
@@ -5301,7 +5440,7 @@ impl App {
             Style::default().fg(FG).bg(BG),
             text_w,
         );
-        if self.input.is_empty() {
+        if self.input_str().is_empty() {
             put_text(
                 buf,
                 inner_x + 2,
@@ -6062,6 +6201,23 @@ fn put_text(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style, max_w: u
     used
 }
 
+/// Wariant `put_text` liczący szerokością ekranową (CJK/emoji = 2 kolumny):
+/// komórka idzie co `width(ch)`, więc szerokie znaki nie rozjeżdżają ramki
+/// ani kursora. Używany tylko w composerze (wklejki/CJK w inpucie); reszta
+/// ekranu pisze starym `put_text`, więc goldeny ASCII są nietknięte.
+fn put_text_w(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style, max_w: u16) -> u16 {
+    let mut used = 0u16;
+    for ch in text.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0).max(1) as u16;
+        if used + w > max_w {
+            break;
+        }
+        set_cell(buf, x + used, y, ch, style);
+        used += w;
+    }
+    used
+}
+
 pub(crate) fn paint_spans(buf: &mut Buffer, x: u16, y: u16, spans: &[Span<'static>], max_w: u16) {
     let mut used = 0u16;
     for span in spans {
@@ -6143,30 +6299,73 @@ fn clock_now() -> String {
     clock(now_secs())
 }
 
-fn byte_index(text: &str, char_idx: usize) -> usize {
-    text.char_indices()
-        .nth(char_idx)
-        .map(|(i, _)| i)
-        .unwrap_or(text.len())
-}
-
-/// Twarde zawijanie composera: `width` znaków na wiersz, co najmniej jeden.
-/// (Terminal łamie tak samo — bez przenoszenia całych słów, jak textarea pagera
-/// przy twardym zawijaniu.)
+/// Twarde zawijanie composera: łamie się po szerokości EKRANOWEJ
+/// (`unicode-width`: CJK/emoji = 2 kolumny), nie po liczbie znaków.
+/// Akapity (`\n` z wklejki) łamią wiersz jawnie; każdy akapit daje co
+/// najmniej jeden wiersz siatki. Dla ASCII wynik jest identyczny jak
+/// łamanie co `width` znaków, więc goldeny nie zmieniają się ani o piksel.
 fn composer_grid(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
-        return vec![String::new()];
-    }
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let end = (i + width).min(chars.len());
-        out.push(chars[i..end].iter().collect());
-        i = end;
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        let mut used = 0usize;
+        for ch in paragraph.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if w > 0 && used + w > width {
+                out.push(line);
+                line = String::new();
+                used = 0;
+            }
+            line.push(ch);
+            used += w;
+        }
+        out.push(line);
+    }
+    if out.is_empty() {
+        out.push(String::new());
     }
     out
+}
+
+/// Pozycja kursora (podanego w znakach od początku bufora) na siatce
+/// z `composer_grid`: wiersz + kolumna EKRANOWA. Te same reguły łamania,
+/// więc kursor zawsze ląduje we własnym wierszu, także przy CJK i paste.
+fn composer_cursor_row_col(text: &str, cursor_chars: usize, width: usize) -> (usize, usize) {
+    let width = width.max(1);
+    let mut row = 0usize;
+    let mut col = 0usize;
+    for (index, ch) in text.chars().enumerate() {
+        if index >= cursor_chars {
+            break;
+        }
+        if ch == '\n' {
+            row += 1;
+            col = 0;
+            continue;
+        }
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w > 0 && col + w > width {
+            row += 1;
+            col = 0;
+        }
+        col += w;
+    }
+    (row, col)
+}
+
+/// Znak siatki pod kolumną ekranową (do kursora blokowego): znak, którego
+/// rozpiętość `[start, start + width)` kryje `col`; za tekstem spacja.
+fn char_at_display_col(line: &str, col: usize) -> char {
+    let mut acc = 0usize;
+    for ch in line.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0).max(1);
+        if col >= acc && col < acc + w {
+            return ch;
+        }
+        acc += w;
+    }
+    ' '
 }
 
 /// Przycina tekst do `width` kolumn (bez wielokropka — tak robi `truncate_str`).
@@ -6175,6 +6374,23 @@ fn truncate(text: &str, width: usize) -> String {
         return text.to_string();
     }
     text.chars().take(width).collect()
+}
+
+/// Wariant `truncate` liczący kolumny ekranowe (CJK/emoji = 2): pole listy
+/// nie wychodzi za ramkę przy szerokich znakach. Dla ASCII identyczny
+/// ze `truncate`, więc goldeny bez zmian.
+fn truncate_w(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0).max(1);
+        if used + w > width {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
 }
 
 fn short(text: &str, limit: usize) -> String {
@@ -6346,8 +6562,7 @@ pub fn markdown_shot(workspace: PathBuf) -> App {
     app.status = Some("DONE".to_string());
     app.steps = 2;
     app.tool_calls = 2;
-    app.input.clear();
-    app.cursor = 0;
+    app.input_clear();
     app.show_scrollback_start();
     app
 }
@@ -6416,8 +6631,7 @@ pub fn stream_shot(workspace: PathBuf) -> App {
     app.turn_chars = 1840;
     app.steps = 2;
     app.tool_calls = 1;
-    app.input.clear();
-    app.cursor = 0;
+    app.input_clear();
     app.show_scrollback_start();
     app
 }
@@ -6529,8 +6743,7 @@ pub fn demo_with(workspace: PathBuf, skills: bool) -> App {
         .file_stem()
         .and_then(|s| s.to_str())
         .map(|s| s.to_string());
-    app.input.clear();
-    app.cursor = 0;
+    app.input_clear();
     app
 }
 
@@ -6546,8 +6759,7 @@ pub fn model_shot(workspace: PathBuf) -> App {
 /// lista pod nim, zaznaczony `/model`.
 pub fn hints_shot(workspace: PathBuf) -> App {
     let mut app = demo(workspace);
-    app.input = "/mo".to_string();
-    app.cursor = 3;
+    app.input_set("/mo");
     app.hints_hidden = false;
     app.hints_sel = 0;
     app.show_scrollback_start();
@@ -7155,10 +7367,9 @@ mod tests {
         let mut app = App::new(opts);
 
         let task = "write a.txt :: alfa";
-        app.input = task.to_string();
-        app.cursor = app.input.chars().count();
+        app.input_set(task);
         app.submit();
-        assert!(app.input.is_empty(), "wysylka czysci composer");
+        assert!(app.input_str().is_empty(), "wysylka czysci composer");
         assert_eq!(app.last_task.as_deref(), Some(task));
         assert!(wait_done(&mut app), "petla nie skonczyla sie w limicie");
 
@@ -7172,10 +7383,10 @@ mod tests {
             session: ws.join(".agent/sessions/s1.jsonl"),
         });
 
-        assert_eq!(app.input, task, "tekst musi wrocic do composera");
+        assert_eq!(app.input_str(), task, "tekst musi wrocic do composera");
         assert_eq!(
-            app.cursor,
-            app.input.chars().count(),
+            app.input_cursor_chars(),
+            app.input_str().chars().count(),
             "kursor na koncu odzyskanego tekstu"
         );
         assert_eq!(app.status.as_deref(), Some("FAILED_ERROR"));
@@ -7193,12 +7404,11 @@ mod tests {
         opts.mcp = false;
         let mut app = App::new(opts);
 
-        app.input = "write a.txt :: alfa".to_string();
-        app.cursor = app.input.chars().count();
+        app.input_set("write a.txt :: alfa");
         app.submit();
         assert!(wait_done(&mut app), "petla nie skonczyla sie w limicie");
 
-        assert!(app.input.is_empty(), "po DONE composer zostaje pusty");
+        assert!(app.input_str().is_empty(), "po DONE composer zostaje pusty");
         assert_eq!(app.status.as_deref(), Some("DONE"));
         let _ = std::fs::remove_dir_all(&ws);
     }
@@ -7213,11 +7423,9 @@ mod tests {
         opts.mcp = false;
         let mut app = App::new(opts);
 
-        app.input = "stare zadanie".to_string();
-        app.cursor = app.input.chars().count();
+        app.input_set("stare zadanie");
         app.submit();
-        app.input = "nowe".to_string();
-        app.cursor = 4;
+        app.input_set("nowe");
 
         app.finish_report(agent::Report {
             status: "FAILED_ERROR".to_string(),
@@ -7229,8 +7437,8 @@ mod tests {
             session: ws.join(".agent/sessions/s1.jsonl"),
         });
 
-        assert_eq!(app.input, "nowe");
-        assert_eq!(app.cursor, 4);
+        assert_eq!(app.input_str(), "nowe");
+        assert_eq!(app.input_cursor_chars(), 4);
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -7284,8 +7492,7 @@ mod tests {
         opts.provider = Some("mock".to_string());
         opts.mcp = false;
         let mut app = App::new(opts);
-        app.input = "write ../poza.txt :: x".to_string();
-        app.cursor = app.input.chars().count();
+        app.input_set("write ../poza.txt :: x");
         app.submit();
         assert!(wait_done(&mut app));
         assert!(app.entries.iter().any(|e| e.kind == Kind::Denied));
@@ -7611,7 +7818,7 @@ mod tests {
         for ch in "abn/x".chars() {
             app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
         }
-        assert_eq!(app.input, "abn/x");
+        assert_eq!(app.input_str(), "abn/x");
         assert_eq!(app.view, View::Sessions, "pole tekstowe nie otwiera sesji");
         assert_eq!(app.filter, Filter::All, "`/` w tekscie nie zmienia filtra");
         let _ = std::fs::remove_dir_all(&ws);
@@ -8075,7 +8282,7 @@ mod tests {
             "nowa sesja nie dziedziczy scrollbacku"
         );
         assert!(app.session.is_none());
-        assert!(app.input.is_empty());
+        assert!(app.input_str().is_empty());
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(app.view, View::Sessions, "Esc z sesji wraca do listy");
         assert!(!app.quit);
@@ -8523,11 +8730,10 @@ mod tests {
         assert_eq!(app.hints().len(), 1);
         assert!(app.hints()[0].name == "/model");
         press(&mut app, KeyCode::Tab);
-        assert_eq!(app.input, "/model", "Tab uzupelnia do /model");
+        assert_eq!(app.input_str(), "/model", "Tab uzupelnia do /model");
 
         // `Esc` chowa podpowiedzi, nie wychodząc z sesji.
-        app.input = "/".to_string();
-        app.cursor = 1;
+        app.input_set("/");
         app.hints_hidden = false;
         press(&mut app, KeyCode::Esc);
         assert!(app.hints_hidden, "Esc chowa podpowiedzi");
@@ -8652,7 +8858,7 @@ mod tests {
         let ws = temp_ws("settings-modal");
         let mut app = App::new(Options::new(ws.clone()));
         app.view = View::Session;
-        app.input = "/settings".to_string();
+        app.input_set("/settings");
         app.submit();
         assert_eq!(app.settings_sel, Some(0), "/settings otwiera modal");
 
@@ -8730,12 +8936,12 @@ mod tests {
         let ws = temp_ws("theme-cmd");
         let mut app = App::new(Options::new(ws.clone()));
         app.view = View::Session;
-        app.input = "/theme jasny".to_string();
+        app.input_set("/theme jasny");
         app.submit();
         assert_eq!(app.settings.theme, Theme::Light);
         assert_eq!(models::config_get(&ws, "theme").as_deref(), Some("jasny"));
         // Literowka nie crashuje i nie zmienia motywu.
-        app.input = "/theme neon".to_string();
+        app.input_set("/theme neon");
         app.submit();
         assert_eq!(app.settings.theme, Theme::Light);
         let _ = std::fs::remove_dir_all(&ws);
@@ -9089,6 +9295,209 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert!(app.search.is_none());
         assert_eq!(app.scroll, 0, "Esc wraca do miejsca otwarcia");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33: wklejka wielolinijkowa trafia do bufora jako tekst — `\n` w paste
+    /// to NIE Enter (zero submitów, zero interpretacji komend).
+    #[test]
+    fn paste_multiline_goes_to_buffer_without_submit() {
+        let _guard = test_guard();
+        let ws = temp_ws("paste-multi");
+        let mut app = App::new(Options::new(ws.clone()));
+        app.view = View::Session;
+        let before = app.entries.len();
+        app.on_paste("pierwsza\n druga\ntrzecia".to_string());
+        assert_eq!(
+            app.input_str(),
+            "pierwsza\n druga\ntrzecia",
+            "wklejka w calosci w buforze"
+        );
+        assert!(!app.running, "paste nie startuje tury");
+        assert_eq!(app.entries.len(), before, "paste nie dopisuje wpisow");
+        assert!(app.history.is_empty(), "paste nie trafia do historii");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33: `/quit` w środku wklejki nie ubija programu — paste to tekst,
+    /// nie komenda. Dopiero jawny Enter wykonuje komendę z pierwszej linii
+    /// (jak wpisane ręcznie `/quit ...`).
+    #[test]
+    fn paste_quit_does_not_quit_until_enter() {
+        let _guard = test_guard();
+        let ws = temp_ws("paste-quit");
+        let mut app = App::new(Options::new(ws.clone()));
+        app.view = View::Session;
+        app.on_paste("/quit\nrest zadania".to_string());
+        assert!(!app.quit, "sama wklejka nie wychodzi z TUI");
+        assert!(app.input_str().contains("/quit"), "tekst zostaje w buforze");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.quit, "jawny Enter wykonuje /quit z pierwszej linii");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33: wklejka przy otwartym modalu jest ignorowana (modal zjada
+    /// klawisze, tak samo jak przy wpisywaniu).
+    #[test]
+    fn paste_is_ignored_with_modal_open() {
+        let _guard = test_guard();
+        let ws = temp_ws("paste-modal");
+        let mut app = App::new(Options::new(ws.clone()));
+        app.view = View::Session;
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        assert!(app.search.as_ref().is_some_and(|s| s.visible));
+        app.on_paste("nie dla modala".to_string());
+        assert!(
+            app.input_str().is_empty(),
+            "modal zjada wklejke jak klawisze"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33: CJK/emoji w inpucie liczone szerokością ekranową (unicode-width):
+    /// siatka łamie po kolumnach, a kursor ląduje we własnym znaku.
+    #[test]
+    fn cjk_input_wraps_by_display_columns() {
+        // `日本語` = 3 znaki × 2 kolumny: przy szerokości 4 łamie na
+        // ["日本", "語"], a nie po 4 znakach.
+        assert_eq!(
+            composer_grid("日本語", 4),
+            vec!["日本".to_string(), "語".to_string()]
+        );
+        // Kursor po 2 znakach ("a日" = 1 + 2 kolumny) stoi na kolumnie 3.
+        assert_eq!(composer_cursor_row_col("a日b", 2, 80), (0, 3));
+        // ASCII bez zmian: stara matematyka znakowa.
+        assert_eq!(
+            composer_grid("ala ma kota", 4),
+            vec!["ala ".to_string(), "ma k".to_string(), "ota".to_string()]
+        );
+        assert_eq!(composer_cursor_row_col("ala ma kota", 7, 4), (1, 3));
+        // Bufor widgetu trzyma CJK, a kursor znakowy liczy znaki, nie bajty.
+        let _guard = test_guard();
+        let ws = temp_ws("paste-cjk");
+        let mut app = App::new(Options::new(ws.clone()));
+        app.on_paste("日本語テスト".to_string());
+        assert_eq!(app.input_str(), "日本語テスト");
+        assert_eq!(app.input_cursor_chars(), 6);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33: wysyłka spłaszcza wklejone nowe linie (stdin hosta i rejestr
+    /// komend są liniowe) — jednolinijkowe zadania bez zmian.
+    #[test]
+    fn submit_collapses_pasted_newlines() {
+        let _guard = test_guard();
+        let ws = temp_ws("submit-newlines");
+        let mut app = App::new(Options::new(ws.clone()));
+        app.input_set("pierwsza\n\n druga  \n trzecia");
+        assert_eq!(app.submit_text(), "pierwsza druga trzecia");
+        app.input_set("zwykle zadanie");
+        assert_eq!(app.submit_text(), "zwykle zadanie");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33: historia działa na buforze widgetu (Up/Down + Enter).
+    #[test]
+    fn history_survives_textarea_buffer() {
+        let _guard = test_guard();
+        let ws = temp_ws("history-widget");
+        let mut app = App::new(Options::new(ws.clone()));
+        app.view = View::Session;
+        app.history = vec!["pierwsze".to_string(), "drugie αβ".to_string()];
+        app.history_prev();
+        assert_eq!(app.input_str(), "drugie αβ");
+        assert_eq!(app.input_cursor_chars(), 9);
+        app.history_prev();
+        assert_eq!(app.input_str(), "pierwsze");
+        app.history_next();
+        assert_eq!(app.input_str(), "drugie αβ");
+        app.history_next();
+        assert!(app.input_str().is_empty(), "za ostatnim pusto");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33: klawisz w szukaniu rebuilduje `rows()` raz (przedtem 2×
+    /// w `search_jump` + 2× w kadrze = 4×; `n`/`N`: 3× + 2× = 5×).
+    /// Kadr (`draw`) dokłada dokładnie jedną przebudowę ze scrollbacku.
+    #[test]
+    fn search_keystroke_rebuilds_rows_once() {
+        let _guard = test_guard();
+        let (mut app, ws) = search_app("search-rebuilds");
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        type_text(&mut app, "alf");
+        app.rows_builds.set(0);
+        app.search_recompute();
+        assert_eq!(app.rows_builds(), 1, "recompute: jedna przebudowa");
+        app.rows_builds.set(0);
+        press(&mut app, KeyCode::Enter);
+        app.rows_builds.set(0);
+        app.search_step(true);
+        assert_eq!(app.rows_builds(), 1, "`n`: jedna przebudowa");
+        app.rows_builds.set(0);
+        let _ = render(&app, 100, 30);
+        assert_eq!(
+            app.rows_builds(),
+            1,
+            "kadr: jedna przebudowa ze scrollbacku"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33: koniec tury hosta nie stawia synchronicznych spawnów na wątku UI
+    /// (sesje + focus lecą wątkiem roboczym; `poll` odbiera wynik).
+    #[test]
+    fn finish_host_turn_defers_refresh_off_the_ui_thread() {
+        let _guard = test_guard();
+        let ws = temp_ws("host-defer");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("fake_host.py");
+        // Wolny host-cmd: 3 s snu, potem prawdziwa atrapa (ten sam kontrakt).
+        let slow = ws.join("slow-host.sh");
+        std::fs::write(
+            &slow,
+            format!(
+                "#!/bin/sh\nsleep 3\nexec python3 {} \"$@\"\n",
+                fixture.display()
+            ),
+        )
+        .expect("wrapper hosta");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&slow).expect("meta").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&slow, perms).expect("chmod");
+        }
+        let mut opts = Options::new(ws.clone());
+        opts.host = true;
+        opts.start = Start::Sessions;
+        opts.host_cmd = Some(format!("python3 {}", fixture.display()));
+        let mut app = App::new(opts);
+        assert_eq!(app.sessions.len(), 2, "atrapa startowo daje 2 sesje");
+        // Od teraz host jest wolny — koniec tury nie moze czekac.
+        app.host_cmd = Some(slow.to_string_lossy().to_string());
+        app.sessions.clear();
+        app.focus = FocusReport::empty();
+        let start = Instant::now();
+        app.running = true;
+        app.finish_host_turn();
+        app.poll();
+        let blocked = start.elapsed();
+        assert!(
+            blocked < Duration::from_secs(1),
+            "koniec tury nie czeka na Pythona, trwalo: {blocked:?}"
+        );
+        assert!(app.sessions.is_empty(), "wynik jeszcze nie doszedl");
+        // Watek roboczy dowozi obie wartosci w tle.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.sessions.is_empty() && Instant::now() < deadline {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(app.sessions.len(), 2, "tlo dowozi sesje bez blokady UI");
+        assert_eq!(app.focus.total, 2, "tlo dowozi tez raport focus");
         let _ = std::fs::remove_dir_all(&ws);
     }
 

@@ -42,7 +42,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -1398,17 +1398,27 @@ fn span_width(spans: &[Span<'static>]) -> usize {
 // ── Cache ───────────────────────────────────────────────────────────────────
 
 /// Klucz pamięci: (tekst, szerokość, głębokość listy) → gotowe linie.
-type CacheMap = HashMap<(u64, usize, usize), Rc<Vec<Line>>>;
+type CacheKey = (u64, usize, usize);
+type CacheMap = HashMap<CacheKey, Rc<Vec<Line>>>;
 
 /// Pamięć ostatnio wyrenderowanych bloków: klucz to (tekst, szerokość).
 /// Streaming dopisuje tekst do ostatniego bloku, więc zmienia się tylko jeden
 /// klucz — pozostałe bloki są brane z pamięci, bez ponownego parsowania.
+///
+/// T33: eksmisja LRU zamiast czyszczenia całości po 64 blokach. Długa sesja
+/// (kilkadziesiąt bloków Thought + narzędzia) nie wyrzucała gorących wpisów
+/// przy każdym przepełnieniu — teraz wypada tylko najstarszy, a limit to 256.
 pub struct Cache {
     map: RefCell<CacheMap>,
+    /// Kolejność użycia (przód = najstarszy) do eksmisji LRU.
+    order: RefCell<VecDeque<CacheKey>>,
     /// Ile razy renderer naprawdę parsował tekst (testy i diagnoza kosztu).
     parses: Cell<usize>,
     hits: Cell<usize>,
 }
+
+/// Najwięcej bloków w pamięci (T33: było 64 z czyszczeniem całości).
+pub const CACHE_MAX_BLOCKS: usize = 256;
 
 impl Default for Cache {
     fn default() -> Self {
@@ -1420,6 +1430,7 @@ impl Cache {
     pub fn new() -> Cache {
         Cache {
             map: RefCell::new(HashMap::new()),
+            order: RefCell::new(VecDeque::new()),
             parses: Cell::new(0),
             hits: Cell::new(0),
         }
@@ -1429,15 +1440,27 @@ impl Cache {
         let key = (fingerprint(text), text.len(), width);
         if let Some(hit) = self.map.borrow().get(&key) {
             self.hits.set(self.hits.get() + 1);
+            // Trafienie odświeża pozycję LRU — gorący Thought nie wypada.
+            let mut order = self.order.borrow_mut();
+            if let Some(pos) = order.iter().position(|k| k == &key) {
+                order.remove(pos);
+            }
+            order.push_back(key);
             return hit.clone();
         }
         let rendered = Rc::new(render(text, width));
         self.parses.set(self.parses.get() + 1);
         let mut map = self.map.borrow_mut();
-        if map.len() >= 64 {
-            map.clear();
+        let mut order = self.order.borrow_mut();
+        while map.len() >= CACHE_MAX_BLOCKS {
+            if let Some(old) = order.pop_front() {
+                map.remove(&old);
+            } else {
+                break;
+            }
         }
         map.insert(key, rendered.clone());
+        order.push_back(key);
         rendered
     }
 

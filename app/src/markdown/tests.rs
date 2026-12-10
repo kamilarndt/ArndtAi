@@ -592,6 +592,40 @@ fn streaming_reparses_only_the_block_that_grew() {
     assert_eq!(cache.hits(), 2);
 }
 
+#[test]
+fn eviction_is_lru_not_clear_all() {
+    // T33: po przepełnieniu cache nie czyści się w całości (tak ginęły
+    // gorące Thought przy 64 blokach); eksmisja LRU wyrzuca tylko
+    // najstarszy, a limit to 256.
+    assert_eq!(super::CACHE_MAX_BLOCKS, 256);
+    let cache = Cache::new();
+    let hot = "◆ Thought: gorący blok sesji";
+    let cold = "zimny blok z początku sesji";
+    cache.get(hot, 80);
+    cache.get(cold, 80);
+    for i in 0..(super::CACHE_MAX_BLOCKS + 50) {
+        if i % 10 == 0 {
+            cache.get(hot, 80);
+        }
+        cache.get(&format!("blok numer {}", i), 80);
+    }
+    // Dotykany Thought przeżywa (przy clear-all wypadłby z całością).
+    let touched = cache.parses();
+    cache.get(hot, 80);
+    assert_eq!(
+        cache.parses(),
+        touched,
+        "dotykany Thought przeżywa eksmisję (LRU, nie clear)"
+    );
+    // Niedotykany najstarszy wypadł — ponowne pobranie parsuje raz.
+    cache.get(cold, 80);
+    assert_eq!(
+        cache.parses(),
+        touched + 1,
+        "najstarszy niedotykany blok wypada (LRU)"
+    );
+}
+
 // ── Koszt renderu ───────────────────────────────────────────────────────────
 
 /// Koszt jednego bloku: próbka z nagłówkiem, listą, kodem, tabelą i cytatem.

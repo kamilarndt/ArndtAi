@@ -12,15 +12,6 @@ fn joined(lines: &[Line]) -> String {
     texts(lines).join("\n")
 }
 
-/// Kolory wszystkich spanów w bloku — po nich sprawdzamy podświetlanie.
-fn colors(lines: &[Line]) -> Vec<Color> {
-    lines
-        .iter()
-        .flat_map(|line| line.spans.iter())
-        .filter_map(|span| span.style.fg)
-        .collect()
-}
-
 /// Kolor konkretnego fragmentu tekstu (pierwsze trafienie).
 fn color_of(lines: &[Line], needle: &str) -> Option<Color> {
     for line in lines {
@@ -189,19 +180,22 @@ fn rust_code_is_highlighted_from_the_palette() {
     assert_eq!(color_of(&lines, "fn"), Some(KEYWORD), "slowo kluczowe");
     assert_eq!(color_of(&lines, "let"), Some(KEYWORD));
     assert_eq!(color_of(&lines, "42"), Some(NUMBER), "liczba");
-    assert_eq!(color_of(&lines, "\"tekst\""), Some(STRING), "string");
+    // Syntect dzieli string na cudzyslowy i treść — treść ma kolor stringu.
+    assert_eq!(color_of(&lines, "tekst"), Some(STRING), "string");
     let comment = lines
         .iter()
         .flat_map(|line| line.spans.iter())
-        .find(|span| span.content.starts_with("// komentarz"))
+        // Syntect rozdziela `//` i treść komentarza na osobne spany.
+        .find(|span| span.content.contains("komentarz"))
         .expect("komentarz");
     assert_eq!(comment.style.fg, Some(COMMENT), "komentarz przygaszony");
 }
 
 #[test]
 fn json_bash_and_toml_are_highlighted_too() {
+    // Syntect dzieli stringi na cudzysłowy i treść — sprawdzamy treść.
     let json = render("```json\n{ \"k\": 12, \"b\": true }\n```", 60);
-    assert_eq!(color_of(&json, "\"k\""), Some(STRING));
+    assert_eq!(color_of(&json, "k"), Some(STRING));
     assert_eq!(color_of(&json, "12"), Some(NUMBER));
     assert_eq!(color_of(&json, "true"), Some(KEYWORD));
 
@@ -210,34 +204,60 @@ fn json_bash_and_toml_are_highlighted_too() {
         60,
     );
     assert_eq!(color_of(&bash, "if"), Some(KEYWORD));
-    assert_eq!(color_of(&bash, "\"ok\""), Some(STRING));
+    assert_eq!(color_of(&bash, "ok"), Some(STRING));
 
     let toml = render("```toml\n[agent]\nkroki = 12 # limit\n```", 60);
-    assert_eq!(color_of(&toml, "[agent]"), Some(KEYWORD));
+    assert_eq!(color_of(&toml, "agent"), Some(KEYWORD));
     assert_eq!(color_of(&toml, "12"), Some(NUMBER));
 }
 
 #[test]
-fn other_languages_get_no_highlighting() {
-    let lines = render("```python\ndef x(a):\n    return \"t\"\n```", 60);
-    let colors = colors(&lines);
-    // Ramka ma wlasny kolor; tresc kodu — jedna barwa.
+fn python_code_is_highlighted_too() {
+    // T30: syntect zna Pythona (wcześniej tylko rust/json/bash/toml).
+    let lines = render("```python\ndef f(a):\n    return \"t\"\n```", 60);
+    assert_eq!(color_of(&lines, "def"), Some(KEYWORD), "slowo kluczowe");
+    assert_eq!(color_of(&lines, "t"), Some(STRING), "string");
     let body_colors: Vec<Color> = lines
         .iter()
         .flat_map(|line| line.spans.iter())
-        .filter(|span| {
-            !span.content.trim().is_empty()
-                && !span.content.contains('\u{2502}')
-                && !span.content.contains('\u{250C}')
-                && !span.content.contains('\u{2514}')
-                && !span.content.contains('\u{2500}')
-        })
+        .filter(|span| !span.content.trim().is_empty() && !is_frame_text(&span.content))
         .filter_map(|span| span.style.fg)
         .collect();
     assert!(
-        body_colors.iter().all(|color| *color == FG),
-        "bez podswietlania: {body_colors:?} / ramka {colors:?}"
+        body_colors.contains(&KEYWORD) && body_colors.contains(&STRING),
+        "python ma kolory: {body_colors:?}"
     );
+}
+
+/// Treść testu pomocniczego: czy span należy do ramki (krawędzie, etykieta).
+fn is_frame_text(content: &str) -> bool {
+    content.contains('\u{2502}')
+        || content.contains('\u{250C}')
+        || content.contains('\u{2510}')
+        || content.contains('\u{2514}')
+        || content.contains('\u{2518}')
+        || content.contains('\u{2500}')
+        || content.trim() == "python"
+}
+
+#[test]
+fn unknown_language_falls_back_to_plain_text() {
+    for source in [
+        "```blorpg\ndef x(a):\n    return \"t\"\n```",
+        "```\nlet x = 1 # komentarz\n```",
+    ] {
+        let lines = render(source, 60);
+        let body_colors: Vec<Color> = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .filter(|span| !span.content.trim().is_empty() && !is_frame_text(&span.content))
+            .filter_map(|span| span.style.fg)
+            .collect();
+        assert!(
+            body_colors.iter().all(|color| *color == FG),
+            "nieznany język i brak języka to zwykły tekst: {body_colors:?} / {source:?}"
+        );
+    }
 }
 
 #[test]
@@ -336,15 +356,38 @@ fn table_draws_a_simple_grid() {
 }
 
 #[test]
-fn table_cells_stay_inside_the_terminal() {
+fn table_cells_wrap_inside_the_terminal() {
+    // T30 (defekt P1): długa komórka ZAWIJA się na kilka wierszy fizycznych
+    // zamiast ucinać z `…` — cała treść zostaje na ekranie.
     let source = "| Kontrola | Wynik dla calego przebiegu |\n|---|---|\n| kroki | trzydziesci dziewiec z czterdziestu |";
     let lines = render(source, 40);
     for line in &lines {
         assert!(width_of(&line.text()) <= 40, "szerokosc: {:?}", line.text());
+        let text = line.text();
+        if text.starts_with('\u{251C}') {
+            continue; // kreska pod naglowkiem: ├─┼─┤ zamiast │…│
+        }
+        assert!(text.starts_with('\u{2502}'), "lewa krawedz: {:?}", text);
     }
+    let joined: String = joined(&lines)
+        .chars()
+        .filter(|ch| {
+            !matches!(
+                ch,
+                '\u{2502}' | '\u{251C}' | '\u{252C}' | '\u{2524}' | '\u{2500}'
+            )
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
-        joined(&lines).contains('\u{2026}'),
-        "dluga komorka jest ucinana"
+        !joined.contains('\u{2026}'),
+        "zawijanie zamiast ucinania: {joined}"
+    );
+    assert!(
+        joined.contains("trzydziesci dziewiec z czterdziestu"),
+        "cala tresc komorki na ekranie: {joined}"
     );
 }
 
@@ -433,20 +476,22 @@ fn main() {
     }
 }
 
+/// T30: ramka trzyma obie krawędzie także poniżej 40 kolumn (koniec trybu
+/// „wąska ramka bez prawej krawędzi" — defekt z diagnozy).
 #[test]
-fn narrow_code_frames_drop_the_right_edge() {
+fn narrow_code_frames_keep_both_edges() {
     let source = "```rust\nfn main() {}\n```";
     let wide = render(source, 60);
     assert!(wide[0].text().ends_with('\u{2510}'));
     let narrow = render(source, 30);
     let top = narrow[0].text();
-    assert!(!top.contains('\u{2510}'), "bez prawej krawedzi: {top:?}");
-    assert!(!top.contains('\u{250C}'), "bez lewego naroznika: {top:?}");
+    assert!(top.starts_with('\u{250C}'), "lewy naroznik: {top:?}");
+    assert!(top.ends_with('\u{2510}'), "prawa krawedz zostaje: {top:?}");
     assert!(top.contains("rust"), "etykieta zostaje: {top:?}");
     assert_eq!(width_of(&top), 30);
     let code = narrow[1].text();
     assert!(code.starts_with("\u{2502} "));
-    assert!(!code.ends_with('\u{2502}'), "bez prawej krawedzi: {code:?}");
+    assert!(code.ends_with(" \u{2502}"), "prawa krawedz kodu: {code:?}");
     assert!(joined(&narrow).contains("fn main() {}"), "tresc zostaje");
     for line in &narrow {
         assert!(width_of(&line.text()) <= 30, "{:?}", line.text());
@@ -618,4 +663,102 @@ fn table_header_is_bold_and_body_is_plain() {
         .iter()
         .any(|span| span.style.add_modifier.contains(Modifier::BOLD));
     assert!(!body_bold, "tresc tabeli bez bolda");
+}
+
+// ── T30: trudne wejścia z diagnozy ──────────────────────────────────────────
+
+/// CJK i emoji liczą się jako 2 kolumny (unicode-width): zawijanie trzyma
+/// szerokość ekranową, nie liczbę znaków.
+#[test]
+fn cjk_and_emoji_count_as_two_columns() {
+    assert_eq!(width_of("日本"), 4);
+    assert_eq!(width_of("a日本b"), 6);
+    assert_eq!(width_of("\u{1F980}"), 2, "krab to emoji");
+    let lines = render("日本語テストです長い文", 10);
+    assert!(lines.len() > 1, "CJK lamie sie na kilka wierszy");
+    for line in &lines {
+        assert!(
+            width_of(&line.text()) <= 10,
+            "szerokosc ekranowa: {:?}",
+            line.text()
+        );
+    }
+    let emoji = render("słowo \u{1F980} po słowie", 12);
+    for line in &emoji {
+        assert!(
+            width_of(&line.text()) <= 12,
+            "emoji nie rozsadza wiersza: {:?}",
+            line.text()
+        );
+    }
+}
+
+#[test]
+fn nested_lists_keep_three_levels_of_indent() {
+    let source = "- jeden\n  - dwa\n    - trzy";
+    let lines = render(source, 40);
+    assert_eq!(
+        texts(&lines),
+        vec![
+            format!("{} jeden", BULLET),
+            format!("  {} dwa", BULLET),
+            format!("    {} trzy", BULLET),
+        ]
+    );
+}
+
+/// Szeroka tabela przy 40 kolumnach: wiersze fizyczne zamiast ucięcia, prawa
+/// krawędź każdego wiersza na ekranie.
+#[test]
+fn wide_table_wraps_instead_of_clipping_at_forty_columns() {
+    let source = "| Kolumna pierwsza | Kolumna druga | Kolumna trzecia |\n|---|---|---|\n| wartosc jeden | wartosc dwa | wartosc trzy |";
+    let lines = render(source, 40);
+    assert!(lines.len() > 4, "komorki lamia sie: {:?}", texts(&lines));
+    for line in &lines {
+        let text = line.text();
+        assert!(width_of(&text) <= 40, "szerokosc: {text:?}");
+        if text.starts_with('\u{251C}') {
+            continue; // kreska pod naglowkiem: ├─┼─┤ zamiast │…│
+        }
+        assert!(
+            text.starts_with('\u{2502}') && text.ends_with('\u{2502}'),
+            "obie krawedzie: {text:?}"
+        );
+    }
+    let joined = joined(&lines).replace('\n', " ");
+    for word in ["wartosc", "jeden", "dwa", "trzy"] {
+        assert!(joined.contains(word), "tresc zostaje: {joined}");
+    }
+    assert!(!joined.contains('\u{2026}'), "bez ucinania: {joined}");
+}
+
+#[test]
+fn autolink_renders_once_without_a_duplicated_address() {
+    let lines = render("zobacz <https://example.test/x> tutaj", 60);
+    assert_eq!(
+        lines[0].text(),
+        "zobacz https://example.test/x tutaj",
+        "adres raz, bez dopisku"
+    );
+    let span = lines[0]
+        .spans
+        .iter()
+        .find(|span| span.content == "https://example.test/x")
+        .expect("adres linku");
+    assert!(
+        span.style.add_modifier.contains(Modifier::UNDERLINED),
+        "autolink podkreslony"
+    );
+}
+
+#[test]
+fn task_list_markers_stay_literal() {
+    let lines = render("- [ ] otwarte\n- [x] zamkniete", 40);
+    assert_eq!(
+        texts(&lines),
+        vec![
+            format!("{} [ ] otwarte", BULLET),
+            format!("{} [x] zamkniete", BULLET),
+        ]
+    );
 }

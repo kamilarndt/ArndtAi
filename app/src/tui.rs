@@ -7101,8 +7101,8 @@ mod tests {
         }
         let narrow = render(&app, 40, 38);
         assert!(
-            !narrow.contains('\u{2510}') && !narrow.contains('\u{2518}'),
-            "przy 40 kolumnach ramka kodu bez prawej krawedzi"
+            narrow.contains('\u{2510}') && narrow.contains('\u{2518}'),
+            "przy 40 kolumnach ramka kodu trzyma prawa krawedz (T30)"
         );
         let _ = std::fs::remove_dir_all(&ws);
     }

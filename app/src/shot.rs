@@ -130,7 +130,7 @@ pub fn save_markdown_at(path: &str, cols: u16, rows: u16) -> i32 {
     code
 }
 
-/// Ten sam ekran w 40 kolumnach — wąska ramka kodu bez prawej krawędzi.
+/// Ten sam ekran w 40 kolumnach — ramka kodu trzyma obie krawędzie (T30).
 pub fn save_markdown_40_at(path: &str, cols: u16, rows: u16) -> i32 {
     let workspace = PathBuf::from(".agent").join("screenshot-ws");
     let code = render_png(

@@ -217,6 +217,14 @@ backtick, `\n`, NUL) to `DENIED` przed spawnem — powłoki nie ma, więc
 jawnie. `..`, ścieżki absolutne i `.agent` (także w `cwd` i w argv) to
 `DENIED`. Nieznany program (spoza `ls`/`git`) to `DENIED`.
 
+**Symlinki w argv (T25-review):** sama składnia nie wystarcza —
+`ls link` (`link` → `/etc`) ma czyste tokeny, a czyta poza workspace.
+Dlatego każdy token-ścieżka przechodzi pre-spawn resolve względem `dir`
+(cwd po `resolve_dir`): ten sam spacer co `resolve` w `fs.read` —
+symlink wyprowadzający poza workspace albo w `.agent` to `DENIED`, zero
+odczytu. Symlink wewnątrz → wewnątrz jest ALLOW (spójnie z `fs.read`).
+Nieistniejący ogon jest legalny (rewizje gita, pathspec).
+
 **Sandbox (obowiązkowy):**
 - Bez powłoki: `Command` bezpośrednio na `argv[0]`, `current_dir` w workspace.
 - `env` wyczyszczone (tylko `PATH=/usr/bin:/bin`) — zero sekretów w dziecku.

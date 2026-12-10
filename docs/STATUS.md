@@ -196,9 +196,10 @@
 - Kontrakt MCP 0.4 → 0.5 (negocjacja jak T1: ten sam major, minor serwera
   ≤ klienta). Host: `EFFECT_CLASS` + parytet, profil `ops` dostaje shell,
   judge vetuje `argv` z `;|&$` → `niebezpieczne` 0.95.
-- Dowód: 14 testów Rusta (`tools.rs`: allowlista, `..`/`.agent`, brak
-  shella, cap, deterministyczny kill `sleep 30`, brak binarki =
-  `IO_ERROR`) + 8 testów hosta (`test_shell.py`); Rust 351+43,
+- Dowód: 18 testów Rusta (`tools.rs`: allowlista, `..`/`.agent`,
+  symlink-ucieczka w argv = DENIED (wewnątrz→wewnątrz ALLOW jak fs.read),
+  brak shella, cap, deterministyczny kill `sleep 30`, brak binarki =
+  `IO_ERROR`) + 8 testów hosta (`test_shell.py`); Rust 355+43,
   host **586 (skip 1)**; `make verify-full` zielone. Bramka G67.
 
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)

@@ -1074,8 +1074,9 @@ metaznaki w `argv` (`;|&$` → `niebezpieczne` 0.95); profil `ops` dostaje
 
 Testy: `host/tests/test_shell.py` (8: metaznaki 0.95, czyste argv real,
 klasa/parytet, profil ops/writer, przepływ przez bramki, wstrzyknięcie
-nigdy nie dociera do perimetru) + 14 testów Rusta w `app/src/tools.rs`
-(allowlista, `..`/absolutne/`.agent`, brak shella, cap, deterministyczny
+nigdy nie dociera do perimetru) + 18 testów Rusta w `app/src/tools.rs`
+(allowlista, `..`/absolutne/`.agent`, symlink-ucieczka w argv = DENIED
+(wewnątrz→wewnątrz ALLOW jak `fs.read`), brak shella, cap, deterministyczny
 kill `sleep 30`, brak binarki = `IO_ERROR`).
 
 ## Konfiguracja agenta: `config.describe` / `config.propose` (T17, #22)

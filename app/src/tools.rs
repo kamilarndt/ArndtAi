@@ -809,9 +809,51 @@ fn shell_path_token_ok(token: &str) -> bool {
     true
 }
 
+/// Pre-spawn resolve tokenu sciezki wzgledem `dir` (cwd juz po
+/// `resolve_dir`): ten sam spacer co `resolve` w fs.read — symlink
+/// wyprowadzajacy poza workspace albo w `.agent` to DENIED. Nieistniejacy
+/// ogon jest legalny (rewizje gita, pathspec), o ile istniejacy prefiks
+/// zostaje w srodku. Spojnosc z fs.read: symlink wewnatrz -> wewnatrz jest
+/// ALLOW, ucieczka DENIED. Bez tego `ls link` (link -> /etc) czytaloby
+/// poza workspace, bo skladnia (`..`, absolutne) jest czysta.
+fn shell_resolve_token(workspace: &Path, dir: &Path, token: &str) -> Result<(), ToolResult> {
+    let root = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let mut walk = dir.to_path_buf();
+    for part in Path::new(token).components() {
+        if let Component::Normal(name) = part {
+            walk.push(name);
+            match fs::symlink_metadata(&walk) {
+                Ok(meta) if meta.file_type().is_symlink() => match fs::canonicalize(&walk) {
+                    Ok(target) if target.starts_with(&root) => walk = target,
+                    Ok(_) => {
+                        return Err(ToolResult::error(
+                            "DENIED",
+                            format!(
+                                "sciezka '{}' przechodzi przez symlink poza workspace",
+                                token
+                            ),
+                        ))
+                    }
+                    Err(e) => {
+                        return Err(ToolResult::error(
+                            "DENIED",
+                            format!("nie mozna rozwiazac symlinku {}: {}", walk.display(), e),
+                        ))
+                    }
+                },
+                Ok(_) => {}
+                Err(_) => break, // jeszcze nie istnieje — dalszych czesci nie ma po co sprawdzac
+            }
+        }
+    }
+    // Cel po aliasie (np. link -> .agent) lapie ta sama bramka co resolve (F1).
+    ensure_not_reserved(&root, &dir.join(token))?;
+    Ok(())
+}
+
 /// Sprawdza pelne argv PRZED spawnem. Zwraca zwalidowane tokeny albo blad
 /// (SCHEMA_ERROR za ksztalt, DENIED za polityke/allowliste).
-fn check_shell_argv(args: &Value, workspace: &Path) -> Result<Vec<String>, ToolResult> {
+fn check_shell_argv(args: &Value, workspace: &Path, dir: &Path) -> Result<Vec<String>, ToolResult> {
     let raw = match args.get("argv").and_then(|v| v.as_array()) {
         Some(a) => a,
         None => return Err(ToolResult::error("SCHEMA_ERROR", "brak argumentu 'argv'")),
@@ -846,11 +888,14 @@ fn check_shell_argv(args: &Value, workspace: &Path) -> Result<Vec<String>, ToolR
                             format!("flaga '{}' spoza allowlisty ls", token),
                         ));
                     }
-                } else if !shell_path_token_ok(token) {
-                    return Err(ToolResult::error(
-                        "DENIED",
-                        format!("sciezka '{}' poza workspace", token),
-                    ));
+                } else {
+                    if !shell_path_token_ok(token) {
+                        return Err(ToolResult::error(
+                            "DENIED",
+                            format!("sciezka '{}' poza workspace", token),
+                        ));
+                    }
+                    shell_resolve_token(workspace, dir, token)?;
                 }
             }
         }
@@ -871,11 +916,14 @@ fn check_shell_argv(args: &Value, workspace: &Path) -> Result<Vec<String>, ToolR
                             format!("flaga '{}' wyprowadza poza repozytorium", token),
                         ));
                     }
-                } else if !shell_path_token_ok(token) {
-                    return Err(ToolResult::error(
-                        "DENIED",
-                        format!("sciezka '{}' poza workspace", token),
-                    ));
+                } else {
+                    if !shell_path_token_ok(token) {
+                        return Err(ToolResult::error(
+                            "DENIED",
+                            format!("sciezka '{}' poza workspace", token),
+                        ));
+                    }
+                    shell_resolve_token(workspace, dir, token)?;
                 }
             }
         }
@@ -1384,13 +1432,13 @@ pub fn call(name: &str, args: &Value, workspace: &Path) -> ToolResult {
         // (fail-closed, zero spawnu) -> cwd w workspace -> wykonanie z
         // timeoutem i capem. Klasa Irreversible: timeout zabija, bez retry.
         "shell.exec" => {
-            let argv = match check_shell_argv(args, workspace) {
-                Ok(a) => a,
-                Err(e) => return e,
-            };
             let cwd = args.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
             let dir = match resolve_dir(workspace, cwd) {
                 Ok(d) => d,
+                Err(e) => return e,
+            };
+            let argv = match check_shell_argv(args, workspace, &dir) {
+                Ok(a) => a,
                 Err(e) => return e,
             };
             let timeout_ms = match args.get("timeout_ms") {
@@ -2294,6 +2342,78 @@ mod tests {
             &ws,
         );
         assert_eq!(r.code.as_deref(), Some("DENIED"), "-c: {}", r.output);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    // T25-review: argv przechodzi tylko skladnie, bez rezolucji symlinkow —
+    // `ls link` (link -> /etc) czytaloby poza workspace. Pre-spawn resolve
+    // wzgledem cwd jak w fs.read: ucieczka = DENIED, zero odczytu.
+    #[test]
+    fn shell_exec_symlink_escape_in_argv_is_denied() {
+        let ws = temp_ws("shell-escape");
+        symlink("/etc", ws.join("link")).unwrap();
+        let r = call("shell.exec", &json!({ "argv": ["ls", "link"] }), &ws);
+        assert_eq!(
+            r.code.as_deref(),
+            Some("DENIED"),
+            "symlink poza workspace w argv: {}",
+            r.output
+        );
+        // Gdyby DENIED nie zadzialalo, stdout niosloby /etc/hostname itp.
+        assert!(
+            !r.output.to_string().contains("hostname"),
+            "zero odczytu spoza workspace: {}",
+            r.output
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_legal_subdir_still_lists() {
+        let ws = temp_ws("shell-sub");
+        fs::create_dir_all(ws.join("sub")).unwrap();
+        fs::write(ws.join("sub/plik.txt"), "x").unwrap();
+        let r = call("shell.exec", &json!({ "argv": ["ls", "sub"] }), &ws);
+        assert!(r.ok, "legalny podkatalog ma dzialac: {:?}", r.output);
+        assert!(
+            r.output["stdout"].as_str().unwrap().contains("plik.txt"),
+            "lista podkatalogu: {}",
+            r.output
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_internal_symlink_is_allowed_like_fs_read() {
+        // Spojnosc z fs.read (resolve): wewnatrz -> wewnatrz to ALLOW,
+        // ucieczka to DENIED.
+        let ws = temp_ws("shell-inside");
+        fs::create_dir_all(ws.join("sub")).unwrap();
+        fs::write(ws.join("sub/plik.txt"), "x").unwrap();
+        symlink("sub", ws.join("link")).unwrap();
+        let r = call("shell.exec", &json!({ "argv": ["ls", "link"] }), &ws);
+        assert!(r.ok, "symlink w srodku workspace: {:?}", r.output);
+        assert!(
+            r.output["stdout"].as_str().unwrap().contains("plik.txt"),
+            "lista przez wewnetrzny symlink: {}",
+            r.output
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn shell_exec_symlink_to_agent_is_denied() {
+        let ws = temp_ws("shell-linkagent");
+        fs::create_dir_all(ws.join(".agent")).unwrap();
+        fs::write(ws.join(".agent/sekret.txt"), "sekret").unwrap();
+        symlink(".agent", ws.join("link")).unwrap();
+        let r = call("shell.exec", &json!({ "argv": ["ls", "link"] }), &ws);
+        assert_eq!(
+            r.code.as_deref(),
+            Some("DENIED"),
+            "alias do .agent w argv: {}",
+            r.output
+        );
         let _ = fs::remove_dir_all(&ws);
     }
 }

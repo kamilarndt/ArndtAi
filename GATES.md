@@ -1023,3 +1023,41 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   test_provider.py=da8858b05fdd8e8c50a5154b31d03fae57fafce0424b324b5e0736e34e831e11,
   test_sessions.py=3a8c97b82ed74a8b800b414889941825c74e5272b1f508b6698d216764126be9,
   README.md=f33c0a16ebb4a52d15acc24471f7eb6638b7bbcc5f7c50590d55929ee9ded808.
+- [x] G64: judge-gate przed akcja (T22, #27)
+  CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  EXPECT: 320 unit + 43 integration (0 failed); host 286 (16 nowych w
+          `test_judge.py`: read-only zawsze real, zwykly zapis real,
+          traversal/absolut/`.agent`/`~`/shell-token i duzy zapis to
+          `niebezpieczne`, puste efekty to `spam`, real przechodzi z gate
+          `JUDGE` w strumieniu i transkrypcie, spam pomijany bez bledu sesji
+          (`skipped`/`SPAM`, drugi krok dalej `done`), niebezpieczne
+          odrzucone jak `DENIED` (`reason=JUDGE`, exit 4, zero wywolania),
+          ponizej progu eskalacja `NEEDS_HUMAN` (exit 3, brak `proposed`,
+          wpis `tool_needs_human`), prog z `judge.json`/env/CLI, zly prog
+          fail-closed, prog 0.0 nadal odmawia, brak regresji normalnych
+          zadan; `test_transcript.py`: 9 bramek z `JUDGE` po `POLICY_CHECK`);
+          `make verify-full` zielone, zero nowych zaleznosci.
+  CWD: .
+  EVIDENCE: 2026-12-10 — `host/ardntai_py/judge.py`: offline `classify`
+          (`real` 1.00 read-only / 0.90 zwykla akcja; `niebezpieczne` 0.95
+          denylist / 0.85 duzy zapis / 0.90 nieznane narzedzie; `spam` 0.80)
+          przed `proposed` (bramka `JUDGE` po `POLICY_CHECK`, przed
+          `EXECUTING`); pewnosc < `judge.threshold` (domyslnie ostroznie
+          0.80; CLI > env `ARNDTAI_JUDGE_THRESHOLD` > `<ws>/judge.json` >
+          domyslny; zla wartosc = `PlanError`/exit 2) eskaluje do
+          `NEEDS_HUMAN`. `spam` zwraca `observation {ok, skipped}` i idzie
+          dalej (takze w paczce providera), `niebezpieczne` emituje `denied`
+          z `reason=JUDGE`. `summary.host_status` niesie `NEEDS_HUMAN`
+          (kontrakt v3-przyrostowy: nowy `stage`, nie nowy `kind`).
+          `host/README.md` (sekcja Judge + progi), `docs/STATUS.md`,
+          `docs/contracts/events.md` (stage `JUDGE`). Live: `write`+`read`
+          DONE z dwoma gate `JUDGE`; `write ../evil.txt` FAILED DENIED;
+          `--judge-threshold 0.99` NEEDS_HUMAN exit 3, zero pliku.
+          `make verify-full` zielone, zero zmian w `app/src/*`.
+  sha256: judge.py=9b2f47a06e2d3369b32aa3912a6234083e56fbb852e9edd2ad3ddf08d85933e7,
+  loop.py=fe92de2e57c05cf851f961a21d43d2ae0888bc9d7c13be87b922d7a87dec0687,
+  cli.py=0d4b0af616214c556af88b64c5c12f15af32437372c0527e31cac90a2de7e178,
+  events.py=bc07a8b4e3aa45fbe7a65f46a0194f70143e33cc3093ce72810d80ce97381f32,
+  test_judge.py=4fc1138a74bb1024400744c95527b403b0c5a0d72b62b2de9b529e9c7297ab92,
+  test_transcript.py=ef7df91a3e77f4d53006d99d83ad4d84ece6edcd25a0df56702c9184fa820abd,
+  README.md=6369a0b12663b326031d91a5083b153bfec661f398d3283214c9256f444daf81.

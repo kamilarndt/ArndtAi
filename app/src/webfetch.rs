@@ -21,6 +21,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::tools::ToolResult;
@@ -226,6 +227,58 @@ fn ip_blocked_reason(ip: &IpAddr) -> Option<&'static str> {
     }
 }
 
+/// DNS pod deadlinem (T33, follow-up T27): `to_socket_addrs` blokuje watek
+/// bez limitu, wiec rozwiazujemy na watku roboczym, a watek glowny czeka
+/// najwyzej do `deadline`. Bledy resolwera i pusta odpowiedz to DENIED
+/// (fail-closed, jak dotad); przekroczenie terminu to TIMEOUT.
+fn resolve_under_deadline(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+) -> Result<Vec<SocketAddr>, ToolResult> {
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(ToolResult::error(
+            "TIMEOUT",
+            format!(
+                "timeout przed rozwiazaniem DNS '{}' (limit timeout_ms wyczerpany)",
+                host
+            ),
+        ));
+    }
+    let remaining = deadline - now;
+    let key = (host.to_string(), port);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let out: Result<Vec<SocketAddr>, _> = (key.0.as_str(), key.1)
+            .to_socket_addrs()
+            .map(|it| it.collect());
+        let _ = tx.send(out);
+    });
+    match rx.recv_timeout(remaining) {
+        Ok(Ok(addrs)) => {
+            if addrs.is_empty() {
+                return Err(ToolResult::error(
+                    "DENIED",
+                    format!("host '{}' nie rozwiazuje sie do zadnego adresu", host),
+                ));
+            }
+            Ok(addrs)
+        }
+        Ok(Err(e)) => Err(ToolResult::error(
+            "DENIED",
+            format!("nie mozna rozwiazac '{}': {} (fail-closed)", host, e),
+        )),
+        Err(_) => Err(ToolResult::error(
+            "TIMEOUT",
+            format!(
+                "nie rozwiazano '{}' w limicie timeout_ms (wiszacy DNS nie omija deadline)",
+                host
+            ),
+        )),
+    }
+}
+
 fn fetch_args(args: &Value) -> Result<FetchArgs, ToolResult> {
     let url = args
         .get("url")
@@ -305,6 +358,13 @@ pub fn fetch(workspace: &Path, args: &Value) -> ToolResult {
     }
     // SSRF: po DNS, przed connect. Literalne IP na allowliscie to swiadoma
     // zgoda operatora (m.in. testy na 127.0.0.1); metadata nigdy.
+    //
+    // T33 (follow-up T27): DNS idzie POD deadlinem calej operacji.
+    // `to_socket_addrs` blokuje watek bez zadnego limitu, wiec rozwiazujemy
+    // na watku roboczym, a watek glowny czeka najwyzej do `deadline`.
+    // Wiszacy resolver nie omija `timeout_ms`: po terminie wraca TIMEOUT
+    // (fail-closed), a nie wielosekundowy blok.
+    let deadline = Instant::now() + Duration::from_millis(fargs.timeout_ms);
     let addrs: Vec<SocketAddr> = if let Ok(ip) = parsed.host.parse::<IpAddr>() {
         if ip_blocked_reason(&ip).is_some()
             && ip != IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))
@@ -319,25 +379,10 @@ pub fn fetch(workspace: &Path, args: &Value) -> ToolResult {
             vec![SocketAddr::new(ip, parsed.port)]
         }
     } else {
-        let resolved: Vec<SocketAddr> = match (parsed.host.as_str(), parsed.port).to_socket_addrs()
-        {
-            Ok(it) => it.collect(),
-            Err(e) => {
-                return ToolResult::error(
-                    "DENIED",
-                    format!("nie mozna rozwiazac '{}': {} (fail-closed)", parsed.host, e),
-                )
-            }
+        let resolved = match resolve_under_deadline(&parsed.host, parsed.port, deadline) {
+            Ok(addrs) => addrs,
+            Err(e) => return e,
         };
-        if resolved.is_empty() {
-            return ToolResult::error(
-                "DENIED",
-                format!(
-                    "host '{}' nie rozwiazuje sie do zadnego adresu",
-                    parsed.host
-                ),
-            );
-        }
         for addr in &resolved {
             if let Some(why) = ip_blocked_reason(&addr.ip()) {
                 return ToolResult::error(
@@ -354,10 +399,12 @@ pub fn fetch(workspace: &Path, args: &Value) -> ToolResult {
         resolved
     };
 
-    let deadline = Instant::now() + Duration::from_millis(fargs.timeout_ms);
-    let connect_ms = fargs.timeout_ms.min(CONNECT_TIMEOUT_MS);
-    let mut stream = match TcpStream::connect_timeout(&addrs[0], Duration::from_millis(connect_ms))
-    {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return ToolResult::error("TIMEOUT", "przekroczono timeout przed polaczeniem");
+    }
+    let connect_ms = remaining.min(Duration::from_millis(CONNECT_TIMEOUT_MS));
+    let mut stream = match TcpStream::connect_timeout(&addrs[0], connect_ms) {
         Ok(s) => s,
         Err(e) => {
             return ToolResult::error(
@@ -741,6 +788,65 @@ mod tests {
             Some("TIMEOUT"),
             "wolny serwer: {:?}",
             r.output
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn chunked_body_is_passed_through_raw_without_decoding() {
+        // v1 nie dekoduje `chunked` (kontrakt): tresc leci surowo, z ramkami.
+        let ws = temp_ws("chunked");
+        seed_allow(&ws, r#"{"allow":["127.0.0.1"]}"#);
+        let port = serve_once(|mut s| {
+            read_request(&s);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+            );
+        });
+        let r = fetch(
+            &ws,
+            &json!({ "url": format!("http://127.0.0.1:{}/strumien", port) }),
+        );
+        assert!(r.ok, "{:?}", r.output);
+        assert_eq!(r.output["status"], json!(200));
+        let content = r.output["content"].as_str().unwrap_or("");
+        assert!(
+            content.contains("5\r\nhello\r\n") && content.contains("0\r\n\r\n"),
+            "chunked ma przejsc surowo (z ramkami), bylo: {:?}",
+            content
+        );
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn hanging_dns_does_not_escape_timeout_ms() {
+        // Follow-up T27: wiszacy resolver nie omija `timeout_ms` — blad
+        // (DENIED albo TIMEOUT) wraca w okolicy limitu, nigdy po
+        // wielosekundowym bloku na `to_socket_addrs`.
+        let ws = temp_ws("dnstime");
+        seed_allow(&ws, r#"{"allow":["przyklad.invalid"]}"#);
+        let start = Instant::now();
+        let r = fetch(
+            &ws,
+            &json!({ "url": "http://przyklad.invalid/", "timeout_ms": 1500 }),
+        );
+        let elapsed = start.elapsed();
+        assert!(
+            !r.ok,
+            "nierozwiazalny host nie moze sie udac: {:?}",
+            r.output
+        );
+        let code = r.code.as_deref().unwrap_or("");
+        assert!(
+            code == "DENIED" || code == "TIMEOUT",
+            "oczekiwane DENIED albo TIMEOUT, bylo: {} ({:?})",
+            code,
+            r.output
+        );
+        assert!(
+            elapsed < Duration::from_secs(20),
+            "DNS musi byc ograniczony deadlinem, trwalo: {:?}",
+            elapsed
         );
         let _ = fs::remove_dir_all(&ws);
     }

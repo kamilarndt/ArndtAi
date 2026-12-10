@@ -103,13 +103,51 @@ Lista sesji:
 Sesja:
 
 - `Enter` — wyślij zadanie do pętli (`agent::run`).
-- `PgUp` / `PgDn` — przewijanie historii; `PgDn` do końca wraca do „na żywo”.
+- `PgUp` / `PgDn` — przewijanie historii; `PgDn` do końca wraca do „na żywo".
 - `Up` / `Down` — historia wpisanych zadań.
 - `Esc` — powrót do listy sesji.
 - `Ctrl+L` — czyści scrollback (transkrypt zostaje na dysku).
 - `Ctrl+U` — czyści wpisane zadanie.
 - `Ctrl+C` / `Ctrl+D` — wyjście.
 - Kółko myszy przewija scrollback.
+
+### Wklejanie i composer wielolinijkowy (T33)
+
+- Terminal dostaje `EnableBracketedPaste`: wklejka przychodzi jako jedno
+  zdarzenie `Event::Paste` (także wielolinijkowa), zamiast serii klawiszy.
+  Bez tego terminal zamieniałby każdą nową linię wklejki w osobny `Enter`.
+- Cała wklejka trafia do bufora composera jako tekst: `\n` w paste to NIE
+  `Enter` (zero submitów, zero interpretacji komend). Bufor trzyma wiele
+  linii; composer rośnie do połowy ekranu, siatka łamie akapity jawnie.
+- Wysyłka spłaszcza nowe linie do spacji (`submit_text`): stdin hosta
+  (`send_task` pisze jedną linię) i rejestr komend są liniowe. Zadania
+  jednolinijkowe bez zmian. `/quit` we wklejce nie ubija — dopiero jawny
+  `Enter` wykonuje komendę z pierwszej linii (jak wpisane ręcznie).
+- Bufor to zwendoriowany widget `xai-ratatui-textarea` (path-dep
+  `third_party/ratatui-textarea`, jak markdown w T30): tekst, kursor i undo
+  należą do widgetu. Klawiszologia bez zmian (Enter submit, Ctrl+C/Ctrl+D,
+  historia, `/` komendy); rysowanie idzie starym `draw_prompt`, więc kontrakt
+  wizualny nie zmienia się ani o piksel (5 zrzutów 0 px diff vs main).
+  Różnice tylko tam, gdzie bufor jest nowy: `Home`/`End` to początek/koniec
+  linii logicznej (przy jednej linii jak dawniej), `Backspace`/`Delete`
+  kasują po grafemach (emoji/ZWJ jako całość), `Ctrl+U` czyści wszystko.
+- Szerokości ekranowe w inpucie (`unicode-width`, jak scrollback w T30):
+  CJK/emoji liczą się jako 2 kolumny w siatce composera, pozycji kursora
+  i polu listy (wcześniej kursor rozjeżdżał się przy szerokich znakach).
+  Dla ASCII matematyka jest identyczna jak dawniej.
+- Przy otwartym modalu (`ask`, szukanie, `/model`, `/settings`, `/skills`)
+  wklejka jest ignorowana — modal zjada klawisze, tak samo jak przy pisaniu.
+
+### Odświeżanie hosta w tle (T33)
+
+Koniec tury hosta (`summary`) nie woła już `host/run.py --list-sessions`
+i `--since-checkin` synchronicznie na wątku UI (razem ~250 ms blokady
+pętli zdarzeń). Zamiast tego `finish_host_turn` tylko podnosi flagę, a `poll`
+startuje wątek roboczy i odbiera wynik kanałem (`request_refresh` /
+`poll_refresh`); błąd hosta zostawia starą listę, jak dawniej. Jawne akcje
+użytkownika (wejście w modal, `n`, `/checkin`) dalej odświeżają synchronicznie.
+Naprawione przy okazji: `Enter` z tekstem na dashboardzie otwiera sesję
+Z tym zadaniem (przedtem wpisany tekst ginął po cichu — docs mówiły inaczej).
 
 ## Jak to jest podłączone
 

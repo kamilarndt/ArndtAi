@@ -36,12 +36,14 @@ Bezpieczeństwo:
 from __future__ import annotations
 
 import json
+import os
 import secrets
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from . import loop as loop_mod
 from . import config as config_mod
+from . import provider as provider_mod
 from . import store as store_mod
 
 REVIEW_FILE = Path(".agent") / "review.jsonl"
@@ -89,6 +91,30 @@ def _bad_path(value: str) -> str | None:
 
 def _path(workspace: Path) -> Path:
     return Path(workspace) / REVIEW_FILE
+
+
+def _review_secret() -> str | None:
+    """Klucz providera z env do redakcji transkryptu (jak `run_task`).
+
+    Ścieżka review nie widzi providera, więc bierze klucz wprost ze
+    zmiennej — `SessionLog.event` redaguje nim każdy wpis (T12).
+    """
+    key = os.environ.get(provider_mod.ENV_KEY, "").strip()
+    return key or None
+
+
+def _redacted_args(args, secret: str | None) -> dict:
+    """Args do transkryptu: ten sam filtr nazw kluczy co w turze.
+
+    Klucz providera łapie `SessionLog.event`, ale canary w `change`
+    propozycji (np. klucz API pod `api_key`) wymaga redakcji po nazwie
+    klucza — jak `_redacted_args` w `StepRunner`. Pełne wartości zostają
+    tylko w kolejce i wierszu `proposed`, żeby człowiek mógł je zastosować.
+    """
+    try:
+        return config_mod.redact_config(dict(args or {}), [secret] if secret else [])
+    except Exception:  # noqa: BLE001 — redakcja nie może wywrócić decyzji
+        return dict(args or {})
 
 
 def load_entries(workspace: Path) -> list[dict]:
@@ -202,6 +228,16 @@ def propose(
         problem = _bad_path(raw_path)
         if problem is not None:
             raise ReviewError("propozycja: zly `path`: {}".format(problem))
+    # Parytet z T21: `target` (config.propose) walidowany jak `path` —
+    # leksykalnie tu, a `resolve()` przeciwko symlinkom przy zapisie
+    # (`config._contained_target` w `config.propose`).
+    raw_target = args.get("target")
+    if raw_target is not None:
+        if not isinstance(raw_target, str):
+            raise ReviewError("propozycja: `target` musi byc tekstem")
+        problem = _bad_path(raw_target)
+        if problem is not None:
+            raise ReviewError("propozycja: zly `target`: {}".format(problem))
     if expect is not None and not isinstance(expect, dict):
         raise ReviewError("propozycja: `expect` musi byc obiektem albo null")
     entry = {
@@ -266,7 +302,7 @@ def reject_with_note(
         review_id=entry["id"],
         decision="rejected",
         tool=entry["tool"],
-        args=entry["args"],
+        args=_redacted_args(entry.get("args"), log.secret),
         reason=entry["reason"],
     )
     return entry
@@ -360,13 +396,14 @@ def accept_and_run(
     task_id = str(entry.get("task_id") or session_id)
     store.create_session(session_id, "review {}".format(entry["id"]))
     store.create_task(task_id, session_id, "review {}".format(entry["id"]), "running")
-    log = loop_mod.SessionLog(workspace, session_id)
+    secret = _review_secret()
+    log = loop_mod.SessionLog(workspace, session_id, secret=secret)
     log.event(
         "review_decision",
         review_id=entry["id"],
         decision="accepted",
         tool=entry["tool"],
-        args=entry["args"],
+        args=_redacted_args(entry.get("args"), secret),
         reason=entry["reason"],
     )
     # T17: wpis `config.propose` nie ma efektu maszynowego — accept WERYFIKUJE,
@@ -408,7 +445,8 @@ def accept_and_run(
     step_id = store.max_step_id(session_id) + 1
     tools = client.list_tools()
     runner = loop_mod.StepRunner(
-        client, store, session_id, task_id, log, emit, profile, tools
+        client, store, session_id, task_id, log, emit, profile, tools,
+        secret=secret,
     )
     attempt = runner.attempt(step_id, entry["tool"], dict(entry["args"]))
 

@@ -458,7 +458,10 @@ def _run_review(args, workspace: Path) -> int:
                 raise review_mod.ReviewError(
                     "kolejka review: nieznane id {!r}".format(args.review_reject)
                 )
-            log = loop_mod.SessionLog(workspace, str(entry.get("session_id") or "s-review"))
+            log = loop_mod.SessionLog(
+                workspace, str(entry.get("session_id") or "s-review"),
+                secret=review_mod._review_secret(),
+            )
             entry = review_mod.reject_with_note(
                 workspace, args.review_reject, args.review_reason, log
             )

@@ -21,9 +21,11 @@
   Sekrety (klucz providera, hasła SMTP z `notify.json`) redagowane do
   `[REDACTED]` u źródła; args propozycji w
   strumieniu/transkrypcie też zredagowane.
-- Dowód: 16 testów (`host/tests/test_config.py`), host **399**;
+- Dowód: 20 testów (`host/tests/test_config.py`), host **403**;
   `make verify-full` zielone, zero nowych zależności, `app/`
-  nietknięte.
+  nietknięte. FIX: sekret na ścieżce review redagowany jak w turze
+  (transkrypt bez sekretu, kolejka z pełną wartością dla człowieka);
+  `target` walidowany przy `propose` i kanonizowany w judge.
 
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
 

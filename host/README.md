@@ -847,13 +847,19 @@ Semantyka:
   ścieżce.
 - Sekrety (klucz providera, hasła SMTP z `notify.json`) są redagowane do
   `[REDACTED]` już u źródła opisu — po nazwie klucza i dosłownie. Args
-  propozycji (`change`) trafiają do strumienia/transkryptu zredagowane;
+  propozycji (`change`) trafiają do strumienia/transkryptu zredagowane —
+  także na ścieżce review (`review_decision` w `accept`/`reject` idzie
+  przez ten sam filtr plus `secret` w `SessionLog`, jak w `run_task`);
   pełne wartości zostają tylko w kolejce i wierszu `proposed`, żeby człowiek
-  mógł je zastosować (jak inne argumenty narzędzi w journalu).
+  mógł je zastosować (jak inne argumenty narzędzi w journalu). To świadomy
+  kompromis: kolejka to materiał dla człowieka, transkrypt to eksport —
+  sekret ma nie wypływać z eksportu.
 
-Testy: `host/tests/test_config.py` (16: kompletność opisu, pending bez
-zapisu do plików, redakcja sekretu w stanie i transkrypcie, DENIED spoza
-profilu i spoza workspace, accept bez/z ręcznym zastosowaniem).
+Testy: `host/tests/test_config.py` (20: kompletność opisu, pending bez
+zapis do plików, redakcja sekretu w stanie i transkrypcie — także na ścieżce
+review, DENIED spoza profilu i spoza workspace, walidacja `target` przy
+`propose`, kanonizacja symlinka w `target`, accept bez/z ręcznym
+zastosowaniem).
 
 ## Poza zakresem T2 (świadomie)
 

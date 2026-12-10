@@ -1285,14 +1285,17 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G59: konfiguracja agenta — `config.describe` / `config.propose` read-mostly (T17, #22)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
-  EXPECT: Rust bez zmian (331 unit + 43 integration, 0 failed); host 399
-          (skip 1 z zbudowana binarka perimetru; +16 wzgledem 383 sprzed T17,
+  EXPECT: Rust bez zmian (331 unit + 43 integration, 0 failed); host 403
+          (skip 1 z zbudowana binarka perimetru; +20 wzgledem 383 sprzed T17,
           wszystkie w `test_config.py`: klasy efektow i allowlisty, kompletny
           opis, brak zapisu do plikow, profil aktywny, redakcja sekretu w
-          stanie i transkrypcie, DENIED spoza profilu, pending bez dotykania
+          stanie i transkrypcie (takze na sciezce review: canary w `change`
+          nie ma w transkrypcie, jest `[REDACTED]`, a kolejka trzyma pelna
+          wartosc dla czlowieka), DENIED spoza profilu, pending bez dotykania
           plikow, traversal/absolut/`.agent` odrzucone, pusty `change`
           odrzucony przed `proposed`, research moze proponowac, accept bez
-          recznego zastosowania `failed_verify`, z recznym `done`);
+          recznego zastosowania `failed_verify`, z recznym `done`,
+          walidacja `target` przy `propose`, kanonizacja symlinka w `target`);
           `make verify-full` zielone (fmt --check i clippy -D warnings czyste),
           zero nowych zaleznosci (host: stdlib), bez sieci w testach.
   CWD: .
@@ -1331,5 +1334,23 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   research.json=6264d3d39af538bbff952ff82a8cd15b9a0823b8bf47f02bbc67916558d81a4c,
   README.md=45fe8659a190e163defd571dd9946a5a85877275a437b78b667e695d8ffe2e2d,
   STATUS.md=bd42bd04bf18491aa2e2e5f8e1f1f15e3702b6ae98c519637de8239717358874.
+  FIX 2026-12-10 (sekret na sciezce review): `accept_and_run` tworzyl
+  `SessionLog` bez `secret` i logowal `args=entry["args"]` wprost —
+  sekret z `config.propose {change}` ladowal jawnym tekstem w
+  `.agent/transcripts/`. Naprawa (defense in depth, jak w T12):
+  `_review_secret()` (klucz z `ARNDTAI_API_KEY`) trafia do `SessionLog`
+  w `accept_and_run` i do `SessionLog` w `--review-reject` (cli.py);
+  `review_decision` w `accept` i `reject` idzie przez `_redacted_args`
+  (ten sam filtr nazw kluczy co `_redacted_args` w turze);
+  `StepRunner` w `accept_and_run` dostaje `secret`. Kolejka trzyma
+  pelna wartosc (czlowiek stosuje recznie — udokumentowane w README).
+  Przy okazji: `_canonical_danger` rozszerzone na klucz `target`
+  (symlink-escape w `target` to `niebezpieczne`), a `review.propose`
+  waliduje `target` jak `path` (parytet z T21).
+  sha256 (fix): review.py=e005139d6c898c73bd7f9962bf18507be46db70c33505d5a650cf53ef9955a20,
+  judge.py=4730ce9b08f641b0cd258ca14a89174ab8924dac1d4697dcdc10d7003b09181c,
+  cli.py=f6672b05af673c4077f93afedcc7cf272fc11b8cef4eb0d2b3cd0de6f154dda0,
+  test_config.py=63efb8910e07dad1e8e4b18e09c2cb5d4e06c15f55f3526f4b697bf08e32b53b,
+  README.md=ef0537681618202321cbd8aa4755f57f237e096db0a1acf4898c52a784f62af6.
   NOTE: hashe liczone przed dopisaniem G59 do `GATES.md` (sam wpis zmienia
   hash bramki, jak w G63).

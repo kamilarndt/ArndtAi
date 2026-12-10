@@ -305,5 +305,80 @@ class AcceptManualTest(WorkspaceCase):
         self.assertEqual(entries[0]["status"], review_mod.DONE)
 
 
+class ReviewSecretTest(WorkspaceCase):
+    """Sekret w `config.propose {change}` nie wycieka do transkryptu.
+
+    Kolejka (`review.jsonl`) trzyma pełną wartość — człowiek stosuje ją
+    ręcznie z rekordu (udokumentowany kompromis w README/G59).
+    """
+
+    def _transcript_raw(self, session_id: str) -> str:
+        path = self.ws / ".agent" / "transcripts" / (session_id + ".jsonl")
+        return path.read_text(encoding="utf-8")
+
+    def test_accept_redacts_canary_in_transcript_but_keeps_queue(self) -> None:
+        canary = "sk-test-CANARY-9f8e7d6c5b4a"
+        env_canary = "sk-live-ENV-CANARY-123456"
+        old = os.environ.get("ARNDTAI_API_KEY")
+        os.environ["ARNDTAI_API_KEY"] = env_canary
+        try:
+            entry = config_mod.propose(
+                self.ws, "s-1", "s-1", "notify.json",
+                {"api_key": canary, "note": env_canary, "backend": "smtp"},
+                "rotacja klucza",
+            )
+            store = store_mod.Store.for_workspace(self.ws)
+            result = review_mod.accept_and_run(
+                self.ws, entry["id"], client=FakeClient(self.ws), store=store
+            )
+        finally:
+            if old is None:
+                os.environ.pop("ARNDTAI_API_KEY", None)
+            else:
+                os.environ["ARNDTAI_API_KEY"] = old
+        self.assertEqual(result["status"], review_mod.FAILED_VERIFY, result)
+        blob = self._transcript_raw("s-1")
+        for secret in (canary, env_canary):
+            self.assertNotIn(secret, blob, "sekret w transkrypcie sesji")
+        self.assertIn(config_mod.REDACTED, blob)
+        queue_raw = (self.ws / ".agent" / "review.jsonl").read_text(encoding="utf-8")
+        self.assertIn(canary, queue_raw, "kolejka trzyma pelna wartosc dla czlowieka")
+
+    def test_reject_redacts_canary_in_transcript(self) -> None:
+        canary = "sk-test-CANARY-REJECT-777"
+        entry = config_mod.propose(
+            self.ws, "s-9", "s-9", "notify.json",
+            {"smtp_pass": canary}, "rotacja",
+        )
+        log = loop_mod.SessionLog(self.ws, "s-9")
+        review_mod.reject_with_note(self.ws, entry["id"], "nie teraz", log)
+        blob = self._transcript_raw("s-9")
+        self.assertNotIn(canary, blob)
+        self.assertIn(config_mod.REDACTED, blob)
+
+
+class ReviewTargetValidationTest(WorkspaceCase):
+    def test_propose_rejects_bad_target_like_bad_path(self) -> None:
+        for target in ("../ucieczka.json", "/etc/passwd", ".agent/review.jsonl"):
+            with self.assertRaises(review_mod.ReviewError, msg=target):
+                review_mod.propose(
+                    self.ws, "s-1", "s-1", "config.propose",
+                    {"target": target, "change": {"threshold": 0.85}},
+                )
+        self.assertEqual(review_mod.load_entries(self.ws), [])
+
+    def test_judge_canonicalizes_symlink_escape_in_target(self) -> None:
+        outside = self.ws.parent / "t17-canary-outside.txt"
+        outside.write_text("sekret", encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        (self.ws / "link.json").symlink_to(outside)
+        verdict = judge_mod.classify(
+            "config.propose",
+            {"target": "link.json", "change": {"threshold": 0.85}},
+            self.ws,
+        )
+        self.assertEqual(verdict.label, "niebezpieczne")
+
+
 if __name__ == "__main__":
     raise SystemExit(unittest.main())

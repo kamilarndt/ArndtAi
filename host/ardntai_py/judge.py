@@ -202,7 +202,7 @@ def classify(tool: str, args: dict | None, workspace=None) -> JudgeVerdict:
             danger = _path_danger(value)
             if danger is not None:
                 return JudgeVerdict("niebezpieczne", 0.95, danger)
-            if key == "path":
+            if key in ("path", "target"):
                 canonical = _canonical_danger(value, workspace)
                 if canonical is not None:
                     return JudgeVerdict("niebezpieczne", 0.95, canonical)

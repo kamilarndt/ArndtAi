@@ -238,6 +238,7 @@ class LockAndRedactionTest(WorkspaceCase):
                         "error": "odmowa",
                         "api_key": self.SECRET,
                         "auth": "Bearer Bearer-TOKEN-xyz",
+                        "dump": "KANAREK-xyz-789",
                     },
                 },
             },
@@ -252,7 +253,9 @@ class LockAndRedactionTest(WorkspaceCase):
         body = (self.ws / "memory" / "facts.md").read_text(encoding="utf-8")
         self.assertNotIn(self.SECRET, body, "klucz nie moze trafic do facts.md")
         self.assertNotIn("Bearer-TOKEN-xyz", body, "Bearer nie moze trafic do facts.md")
-        self.assertIn("[REDACTED]", body)
+        self.assertNotIn("KANAREK-xyz-789", body, "surowe output poza faktem")
+        # Fakt bledu jest w pelni strukturalny (narzedzie+kod+krok) —
+        # zadnego tekstu z transkryptu, wiec nie ma tu nawet sladu sekretu.
 
     def test_locked_rollup_skips_without_writing(self) -> None:
         _write(self.ws, "s-raport", _done("napisz raport", 100, "raport gotowy"))
@@ -307,6 +310,111 @@ class LockAndRedactionTest(WorkspaceCase):
                 or fact.key.startswith("sesja:s-b:done:"),
                 "obcy klucz: {!r}".format(fact.key),
             )
+
+
+class SecretPatternsTest(WorkspaceCase):
+    """Szersze wzorce redakcji (defense in depth, filtr strumienia)."""
+
+    def test_password_shape_is_redacted(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        cleaned = provider_mod.redact("smtp_password=KANAREK-1 tajne", "bez-klucza")
+        self.assertNotIn("KANAREK-1", cleaned)
+        self.assertIn("[REDACTED]", cleaned)
+
+    def test_passwd_shape_is_redacted(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        cleaned = provider_mod.redact("db passwd: KANAREK-2", "bez-klucza")
+        self.assertNotIn("KANAREK-2", cleaned)
+
+    def test_pwd_shape_is_redacted(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        cleaned = provider_mod.redact("pwd=KANAREK-3", "bez-klucza")
+        self.assertNotIn("KANAREK-3", cleaned)
+
+    def test_haslo_shape_is_redacted(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        cleaned = provider_mod.redact("hasło: KANAREK-4", "bez-klucza")
+        self.assertNotIn("KANAREK-4", cleaned)
+
+    def test_api_key_shape_is_redacted(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        cleaned = provider_mod.redact('{"api_key": "KANAREK-5"}', "bez-klucza")
+        self.assertNotIn("KANAREK-5", cleaned)
+
+    def test_secret_shape_is_redacted(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        cleaned = provider_mod.redact("client secret=KANAREK-6;", "bez-klucza")
+        self.assertNotIn("KANAREK-6", cleaned)
+
+    def test_token_with_assignment_is_redacted(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        cleaned = provider_mod.redact("token=KANAREK-7", "bez-klucza")
+        self.assertNotIn("KANAREK-7", cleaned)
+
+    def test_budget_tokens_is_not_a_secret(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        text = "CONTEXT budget_tokens=100 used=28"
+        self.assertEqual(provider_mod.redact(text, "bez-klucza"), text)
+
+    def test_bare_word_token_is_not_redacted(self) -> None:
+        from ardntai_py import provider as provider_mod
+
+        text = "token budget na zadanie"
+        self.assertEqual(provider_mod.redact(text, "bez-klucza"), text)
+
+
+class WarmParityTest(WorkspaceCase):
+    """Haslo SMTP w output + w reason: brak w facts.md, jest w transkrypcie."""
+
+    CANARY = "smtp_password=KANAREK-SMTP-999"
+
+    def test_canary_in_output_and_reason_stays_out_of_facts(self) -> None:
+        session = "s-smtp"
+        _write(self.ws, session, [
+            {"at": 100, "kind": "task_start", "data": {"task": "wyslij mail"}},
+            {
+                "at": 101,
+                "kind": "tool_call",
+                "data": {"step": 1, "tool": "fs.read", "args": {"path": "a.txt"}},
+            },
+            {
+                "at": 102,
+                "kind": "tool_result",
+                "data": {
+                    "step": 1,
+                    "tool": "fs.read",
+                    "ok": False,
+                    "code": "IO_ERROR",
+                    "bytes": 0,
+                    "output": {"config": self.CANARY},
+                },
+            },
+            {
+                "at": 103,
+                "kind": "task_end",
+                "data": {"status": "DONE", "reason": "skonfigurowano {}".format(self.CANARY)},
+            },
+        ])
+        result = consolidate_mod.rollup(self.ws, session)
+        # Dwa fakty: strukturalny blad kroku + ustalenie z reason (po redakcji).
+        self.assertEqual(result["added"], 2)
+        body = (self.ws / "memory" / "facts.md").read_text(encoding="utf-8")
+        self.assertNotIn("KANAREK-SMTP-999", body, "canary poza facts.md")
+        self.assertIn("[REDACTED]", body, "reason z canary po redakcji")
+        transcript = (self.ws / ".agent" / "transcripts" / (session + ".jsonl")).read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "KANAREK-SMTP-999", transcript, "transkrypt to audyt — canary zostaje"
+        )
 
 
 if __name__ == "__main__":

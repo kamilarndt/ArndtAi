@@ -1285,34 +1285,44 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G70: auto-konsolidacja pamieci — rollup transkryptow i cap archiwum (T28, #33)
   CHECK: cd host && python3 -m unittest discover -s tests -p 'test_consolidate.py' && cd .. && make verify-full
-  EXPECT: 17 testow OK (rollup DONE/DENIED/FAILED/provider_error, redakcja
-           sekretu przed facts.md, supersede, lock SKIP, wspolbiezne rollupy
-           bez mieszanych linii, dry-run bez zapisow z licznikiem kandydatow
-           i nietknietym state.db/indexem, cap z archiwum, odczyt
+  EXPECT: 27 testow OK (rollup DONE/DENIED/FAILED/provider_error, surowe
+           `output` strukturalnie poza faktem, redakcja sekretu i 8 ksztaltow
+           `password/passwd/pwd/haslo/api-key/secret/token[:=]`, anty-false-
+           positive `budget_tokens`, cieply test canary SMTP: brak w facts.md
+           + obecnosc w transkrypcie, supersede, lock SKIP, wspolbiezne
+           rollupy bez mieszanych linii, dry-run bez zapisow z licznikiem
+           kandydatow i nietknietym state.db/indexem, cap z archiwum, odczyt
            zarchiwizowanej sesji, idempotencja, brak sesji = pusto exit 0,
-           SQLite nietkniete); host 400 (skip 1 z zbudowana binarka perimetru);
+           SQLite nietkniete); host 410 (skip 1 z zbudowana binarka perimetru);
            `make verify-full` zielone, Rust bez zmian, zero nowych zaleznosci
   CWD: .
   EVIDENCE: 2026-12-10 — `host/ardntai_py/consolidate.py`: `rollup` czyta
   transkrypt przez `sessions.read_session_events` i wyciaga deterministycznych
-  kandydatow (`task_end` DONE + `reason` 0.9, `tool_denied` 0.8,
-  `tool_result ok=false` 0.7, `provider_error` 0.7); kazdy tekst przechodzi
-  PRZED zapisem przez `provider.redact` (ten sam filtr co strumien/transkrypt;
-  klucz API i `Bearer …` → `[REDACTED]`), hash klucza po redakcji, zapis przez
-  `memory.add_fact` (supersede, zrodlo `session:<id>`). `consolidate_all(keep=50)`
-  robi rollup wszystkich, potem przenosi nadwyzke do `.agent/archive/<id>.jsonl`
-  + wiersz w `index.jsonl`; `state.db` nietkniete. Zapis pod `fcntl.flock`
-  (`.agent/consolidate.lock`); zajety lock to `SKIP`, exit 0, zero zapisow;
-  dry-run nie bierze locka (czysty odczyt), ale `added` liczy kandydatow.
-  `sessions.py`: `resolve_transcript` (transkrypty, potem archiwum) w
-  `session_exists`/`max_step`/`load_history`, wiec `--session` czyta archiwum.
-  `cli.py`: `--consolidate [--keep N] [--dry-run]` (pusto exit 0, konflikty
-  trybow to exit 2). Pewnosci to heurystyka v1 (szum dopuszczalny).
-  `host/README.md` i `docs/STATUS.md` opisuja reguly, redakcje, lock,
-  idempotencje i cap.
-  sha256: consolidate.py=574881f80e61e20415bcdb9ae28fac859a84a48aa7fc78ba99d6b170e7e08fed,
+  kandydatow (`task_end` DONE + `reason` ≤500 znakow 0.9, `tool_denied` 0.8,
+  strukturalny `tool_result ok=false` → `narzedzie (kod) [krokN]` 0.7,
+  `provider_error` 0.7); surowe `output` NIGDY nie wchodzi do faktu (zostaje
+  w transkrypcie jako audyt). Kazdy tekst przechodzi PRZED zapisem przez
+  `provider.redact` (ten sam filtr co strumien/transkrypt: klucz API,
+  `Bearer …` + przypisania `passwords?/passwd/pwd/haslo/api-keys?/secrets?/
+  token[:=]wartosc` → `[REDACTED]`); gole `token`/`tokens` (np.
+  `budget_tokens`) nietkniete. Hash klucza po redakcji, zapis przez
+  `memory.add_fact` (supersede, zrodlo `session:<id>`). Kompromis jawny
+  (README): redakcja pattern-based best-effort, ta sama strefa zaufania co
+  transkrypty; obietnica = znane ksztalty nie trafiaja do faktow.
+  `consolidate_all(keep=50)` robi rollup wszystkich, potem przenosi nadwyzke
+  do `.agent/archive/<id>.jsonl` + wiersz w `index.jsonl`; `state.db`
+  nietkniete. Zapis pod `fcntl.flock` (`.agent/consolidate.lock`); zajety
+  lock to `SKIP`, exit 0, zero zapisow; dry-run nie bierze locka (czysty
+  odczyt), ale `added` liczy kandydatow. `sessions.py`: `resolve_transcript`
+  (transkrypty, potem archiwum) w `session_exists`/`max_step`/`load_history`,
+  wiec `--session` czyta archiwum. `cli.py`: `--consolidate [--keep N]
+  [--dry-run]` (pusto exit 0, konflikty trybow to exit 2). Pewnosci to
+  heurystyka v1 (szum dopuszczalny). `host/README.md` i `docs/STATUS.md`
+  opisuja reguly, redakcje, kompromis, lock, idempotencje i cap.
+  sha256: consolidate.py=5155db7a092f2b2aa065a5e1784ec9982960a1f576b38cc6d5a866714cc9c786,
+  provider.py=53a4418a44a2f72402367bcd3aa907b10b921521097214cbd89bad50d4f2a3b0,
   sessions.py=fc6011fddaba4a68381459499984d66ea0b041189af4f60fbaafc0f440419ada,
   cli.py=34c045b1d36c6e3f7d66981dade885951efba330c7e20caf163128079b4c3db8,
-  test_consolidate.py=5906bcb1c28a645b3f85ecad36d84adb4b446a6fcefe4291db2daf639135507e,
-  README.md=bcde4d5806177ea002dfa1ac33e6d43d563ba4fb7df8d20daea79777c02a0bc9,
-  STATUS.md=69efe49bf4123a8e4c710121ff9bc1a398d126d5b064e19dedfcc63ddb3d51b2.
+  test_consolidate.py=f42bc5971f1c97aedda84eca2d4443a0ae67d9889763590968f175bb5772544f,
+  README.md=0d430ec83994998943232c5898f11f1bb1d4fd19ffbc09326f11864348b6d8ab,
+  STATUS.md=1b53cf2bc27bd3a174cc647dea08671bdad0c5e82fa56df20a9d357e04bc93cf.

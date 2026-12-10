@@ -66,6 +66,9 @@ LOCK_FILE = Path(".agent") / "consolidate.lock"
 #: Maks. dlugosc tekstu faktu (deterministyczne ciecie, bez zgadywania).
 MAX_FACT_TEXT = 280
 
+#: Maks. dlugosc reason w fakcie: esencja z pol strukturalnych, nie kopia.
+REASON_MAX = 500
+
 
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
@@ -85,9 +88,9 @@ def _short(text: str, limit: int = MAX_FACT_TEXT) -> str:
     return " ".join(str(text).split())[:limit].strip()
 
 
-def _clean(text: str, secret: str | None = None) -> str:
+def _clean(text: str, secret: str | None = None, limit: int = REASON_MAX) -> str:
     """Skrot + ten sam filtr redakcji co strumien/transkrypt (T12)."""
-    return _short(provider_mod.redact(text, secret), MAX_FACT_TEXT)
+    return _short(provider_mod.redact(text, secret), limit)
 
 
 def archive_dir(workspace: Path) -> Path:
@@ -152,20 +155,19 @@ def extract_facts(
         elif kind == "tool_result":
             if data.get("ok"):
                 continue
+            # Strukturalnie: NIGDY z surowego `output` (tam moga byc sekrety
+            # o nieznanym ksztalcie). Output zostaje w transkrypcie (audyt);
+            # fakt to esencja: narzedzie + kod + krok.
             tool = str(data.get("tool") or "").strip() or "nieznane"
             code = str(data.get("code") or "").strip() or "FAILED"
-            raw_output = (
-                json.dumps(data.get("output"), ensure_ascii=False)
-                if data.get("output") is not None
-                else code
-            )
-            snippet = _clean(raw_output, secret)[:200].strip()
+            step = data.get("step")
+            step_tag = "krok{}".format(step) if isinstance(step, int) else "krok?"
             facts.append(
                 memory_mod.Fact(
                     key="sesja:{}:failed:{}:{}:{}".format(
-                        session_id, tool, code, _digest(tool + "\x00" + code + "\x00" + snippet)
+                        session_id, tool, code, step_tag
                     ),
-                    text="Blad {} ({}): {}".format(tool, code, snippet),
+                    text="Blad {} ({}) [{}]".format(tool, code, step_tag),
                     source_session="session:{}".format(session_id),
                     date=date,
                     confidence=0.7,

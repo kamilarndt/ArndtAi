@@ -543,19 +543,14 @@ mod tests {
 
     #[test]
     fn review_run_passes_workspace_and_flags_to_the_host() {
-        // `echo` jako host: synchroniczne wywołanie ma zwrócić stdout.
+        // `echo` jako host: synchroniczne wywołanie ma zwrócić dokładny argv.
         let workspace = temp_workspace("review");
         let out = review_run(&workspace, Some("echo"), &["--review-list"])
             .expect("echo zawsze odpowiada");
-        assert!(
-            out.contains("--review-list"),
-            "flaga review musi dojsc do hosta: {}",
-            out
-        );
-        assert!(
-            out.contains(workspace.to_string_lossy().as_ref()),
-            "workspace musi dojsc po -w: {}",
-            out
+        assert_eq!(
+            out,
+            format!("-w {} --review-list", workspace.to_string_lossy()),
+            "host musi dostac -w <ws> i flage w tej kolejnosci"
         );
         let _ = std::fs::remove_dir_all(&workspace);
     }

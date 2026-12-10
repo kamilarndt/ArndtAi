@@ -11,7 +11,7 @@ import json
 import unittest
 from pathlib import Path
 
-from util import WorkspaceCase
+from util import WorkspaceCase, host_env, require_binary, run_host
 
 from ardntai_py import loop as loop_mod
 from ardntai_py import proactive as proactive_mod
@@ -97,8 +97,22 @@ class QueueTest(WorkspaceCase):
         self.assertEqual(entries[0]["expect"], {"path": "a.txt", "contains": "alfa"})
 
     def test_empty_queue_loads_as_empty_list(self) -> None:
-        self.assertEqual(review_mod.load_entries(self.ws), [])
-        self.assertEqual(review_mod.render_lines([]), [])
+        first = review_mod.propose(
+            self.ws, "s-1", "s-1", "fs.write",
+            {"path": "a.txt", "content": "alfa"},
+        )
+        second = review_mod.propose(
+            self.ws, "s-1", "s-1", "notify.send",
+            {"message": "hej"}, source="tick:napraw",
+        )
+        entries = review_mod.load_entries(self.ws)
+        self.assertEqual([e["id"] for e in entries], [first["id"], second["id"]])
+        lines = review_mod.render_lines(entries)
+        self.assertEqual(len(lines), 2)
+        self.assertIn(first["id"], lines[0])
+        self.assertIn("fs.write", lines[0])
+        self.assertIn("pending", lines[0])
+        self.assertIn("tick:napraw", lines[1])
 
     def test_propose_rejects_empty_tool_and_bad_args(self) -> None:
         with self.assertRaises(review_mod.ReviewError):
@@ -108,6 +122,35 @@ class QueueTest(WorkspaceCase):
         self.assertEqual(review_mod.load_entries(self.ws), [])
 
     def test_unknown_id_is_an_error_on_both_paths(self) -> None:
+        with self.assertRaises(review_mod.ReviewError):
+            review_mod.decide(self.ws, "r-nie-ma", True, "")
+        store = store_mod.Store.for_workspace(self.ws)
+        with self.assertRaises(review_mod.ReviewError):
+            review_mod.accept_and_run(self.ws, "r-nie-ma", client=FakeClient(self.ws), store=store)
+
+    def test_quarantine_skips_single_bad_line(self) -> None:
+        """1 zły wiersz wśród 2 dobrych: reszta działa, zły ląduje w review.bad."""
+        good = {"id": "r-dobra1", "tool": "fs.read", "args": {}, "status": "pending"}
+        good2 = {"id": "r-dobra2", "tool": "fs.read", "args": {}, "status": "pending"}
+        path = self.ws / ".agent" / "review.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(good, ensure_ascii=False) + "\n"
+            + "{nie json\n"
+            + json.dumps(good2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        entries = review_mod.load_entries(self.ws)
+        self.assertEqual([e["id"] for e in entries], ["r-dobra1", "r-dobra2"])
+        bad = (self.ws / ".agent" / "review.bad").read_text(encoding="utf-8")
+        self.assertIn("{nie json", bad)
+        # Kolejka nadal zapisywalna: propozycja nie odtwarza kwarantanny.
+        review_mod.propose(self.ws, "s-1", "s-1", "fs.read", {"path": "a.txt"})
+        again = review_mod.load_entries(self.ws)
+        self.assertEqual(len(again), 3)
+        self.assertEqual(
+            (self.ws / ".agent" / "review.bad").read_text(encoding="utf-8"), bad
+        )
         with self.assertRaises(review_mod.ReviewError):
             review_mod.decide(self.ws, "r-nie-ma", True, "")
         store = store_mod.Store.for_workspace(self.ws)
@@ -171,7 +214,7 @@ class AcceptTest(WorkspaceCase):
         self.assertEqual(len(client.calls), 2, client.calls)
         self.assertEqual(review_mod.load_entries(self.ws)[0]["status"], review_mod.FAILED_VERIFY)
 
-    def test_second_decision_is_rejected(self) -> None:
+    def test_second_decision_leaves_queue_and_state_untouched(self) -> None:
         entry = self.propose_write()
         store = store_mod.Store.for_workspace(self.ws)
         client = FakeClient(self.ws)
@@ -180,18 +223,32 @@ class AcceptTest(WorkspaceCase):
             review_mod.decide(self.ws, entry["id"], False, "za pozno")
         with self.assertRaises(review_mod.ReviewError):
             review_mod.accept_and_run(self.ws, entry["id"], client=client, store=store)
+        # Podwójna decyzja niczego nie zmienia: status i stan jak po pierwszym accept.
+        self.assertEqual(review_mod.load_entries(self.ws)[0]["status"], review_mod.DONE)
+        self.assertEqual(len(self.steps("s-1")), 1)
+        self.assertEqual(
+            len([call for call in client.calls if call[0] == "fs.write"]), 1
+        )
 
-    def test_tool_outside_allowlist_fails_without_effect(self) -> None:
-        entry = review_mod.propose(
-            self.ws, "s-1", "s-1", "evil.tool", {"cmd": "x"}, source="manual"
-        )
-        store = store_mod.Store.for_workspace(self.ws)
-        result = review_mod.accept_and_run(
-            self.ws, entry["id"], client=FakeClient(self.ws), store=store
-        )
-        self.assertEqual(result["status"], review_mod.FAILED)
-        self.assertIn("allowlista", result["reason"])
-        self.assertEqual(review_mod.load_entries(self.ws)[0]["status"], review_mod.FAILED)
+    def test_unknown_tool_rejected_at_propose_time(self) -> None:
+        """Fail-closed przy zapisie: nieznane narzędzie to błąd i zero wpisu."""
+        with self.assertRaises(review_mod.ReviewError):
+            review_mod.propose(
+                self.ws, "s-1", "s-1", "evil.tool", {"cmd": "x"}, source="manual"
+            )
+        self.assertEqual(review_mod.load_entries(self.ws), [])
+        self.assertFalse((self.ws / ".agent" / "review.jsonl").exists())
+
+    def test_traversal_paths_rejected_at_propose_time(self) -> None:
+        for bad in ("../ucieczka.txt", "/absolutna.txt", ".agent/porwanie.jsonl",
+                    "pod/../ucieczka.txt"):
+            with self.assertRaises(review_mod.ReviewError, msg=bad):
+                review_mod.propose(
+                    self.ws, "s-1", "s-1", "fs.write",
+                    {"path": bad, "content": "x"},
+                )
+        self.assertEqual(review_mod.load_entries(self.ws), [])
+        self.assertFalse((self.ws / ".agent" / "review.jsonl").exists())
 
     def test_schema_error_fails_without_effect(self) -> None:
         entry = review_mod.propose(
@@ -288,5 +345,53 @@ class TickReviewTest(WorkspaceCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
+class ReviewCliTest(WorkspaceCase):
+    def propose_cli(self, payload: dict):
+        return run_host(
+            ["-w", str(self.ws), "--review-propose", json.dumps(payload)],
+            env=host_env(),
+        )
+
+    def test_propose_rejects_unknown_tool_with_exit_2(self) -> None:
+        result = self.propose_cli({"tool": "evil.tool", "args": {"cmd": "x"}})
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertFalse(
+            (self.ws / ".agent" / "review.jsonl").exists(),
+            "odrzucona propozycja nie zostawia wpisu",
+        )
+
+    def test_propose_rejects_traversal_with_exit_2(self) -> None:
+        result = self.propose_cli(
+            {"tool": "fs.write", "args": {"path": "../ucieczka.txt", "content": "x"}}
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertFalse((self.ws / ".agent" / "review.jsonl").exists())
+
+
+class ReviewAcceptE2E(WorkspaceCase):
+    def test_accept_end_to_end_on_real_perimeter(self) -> None:
+        """Smoke bramki: prawdziwa binarka, propose → accept → done + plik."""
+        require_binary(self)
+        env = host_env()
+        proposed = run_host(
+            [
+                "-w", str(self.ws), "--review-propose", json.dumps(
+                    {
+                        "tool": "fs.write",
+                        "args": {"path": "e2e.txt", "content": "hej"},
+                        "expect": {"path": "e2e.txt", "contains": "hej"},
+                    }
+                ),
+            ],
+            env=env,
+        )
+        self.assertEqual(proposed.returncode, 0, proposed.stdout + proposed.stderr)
+        entry_id = proposed.stdout.strip().split()[0]
+        accepted = run_host(
+            ["-w", str(self.ws), "--review-accept", entry_id], env=env
+        )
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        self.assertIn("done", accepted.stdout)
+        self.assertEqual(
+            (self.ws / "e2e.txt").read_text(encoding="utf-8"), "hej"
+        )

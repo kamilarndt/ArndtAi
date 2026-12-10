@@ -1026,9 +1026,10 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
 
 - [x] G63: ask → apply → verify → save po `accept` (T21, #26)
   CHECK: cd app && cargo test && cd ../host && python3 -m unittest discover -s tests && cd .. && make verify-full
+  (w tym e2e `--review-accept` na realnej zbudowanej binarce — `require_binary`, skip bez binarki)
   EXPECT: 323 unit + 43 integration (0 failed; +3 wzgledem stanu sprzed T21:
-          rejestr 14 komend, 2 `review_run`, 1 TUI spoza hosta); host 284
-          (+14 w `test_review.py`, skip 1 z zbudowana binarka perimetru);
+          rejestr 14 komend, 2 `review_run`, 1 TUI spoza hosta); host 289
+          (+19 w `test_review.py`, skip 1 z zbudowana binarka perimetru);
           `make verify-full` zielone (fmt --check i clippy -D warnings czyste),
           zero nowych zaleznosci (host: stdlib), bez sieci w testach.
   CWD: .
@@ -1036,6 +1037,11 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   `.agent/review.jsonl`: `propose` → `pending`, `decide` → `accepted` /
   `rejected`, `accept_and_run` → `done` / `failed_verify` / `failed` +
   wpisy `review_decision` / `review_result` w transkrypcie sesji).
+  `propose` waliduje przy zapisie (fail-closed): narzędzie w `ALLOWED_TOOLS`
+  (`loop.EFFECT_CLASS`, parytet z `tools::NAMES`), `path` bez `..` /
+  bezwzględnego / `.agent` (parytet z `tools::resolve`); błąd to exit 2
+  i zero wpisu, a pełny schemat `inputSchema` sprawdza dopiero `accept`.
+  Zepsute wiersze idą do `.agent/review.bad` (quarantine, bez duplikatów).
   `accept` wykonuje TYLKO zamrożone `{tool, args}` jednym krokiem
   `StepRunner.attempt` (profil, allowlista, schemat, `proposed` przed
   efektem), potem `verify` świeżym `fs.read` surowym `client.call`
@@ -1054,15 +1060,15 @@ Scope: naprawa S1/S2 z `audyty/arndtai-2026-11-13.md` (F1-F8, F16, F20-F22, F12)
   ma się oprzeć na `review.py` + flagach CLI z tego ticketa i dobudować
   jedynie brakujące (np. stany pośrednie, priorytety, notyfikacje), a nie
   dublować kolejki ani `GATES.md` (G63 tu, nie w #21).
-  sha256: review.py=f5378e6b79ff6ebd3c6fd67de2640b56f62f935d3af8ad3c8f64026d1dbbbe27,
+  sha256: review.py=8c305fc87c05e6453d4a8eb2369b660db758ccb0895731d603d0a22edbe9d9ef,
   proactive.py=1b66cf785b24046fd5f829742565cc131a401a01058f369dbeedda3787abbfa5,
   cli.py=2cfd6ea2651f0f27cd4b1091d742639a7f1029f42c117a28e6d37720b017c238,
-  test_review.py=e11e0e26b62390a3fc2c48b3e67ca1c00b07429a01588486af0efe5e7b7b26f3,
+  test_review.py=6cf3b7c69d93812fc7305cf0aba76cf21c9206f3a6cad5e3c0e6a24cd4461470,
   commands.rs=0b40d38fb9e782e61a1e8c38bb1095828ab920cdcb40a48c1158f5fa95786c46,
-  host_client.rs=f8a672635b6817b377bd3bcef5eab3bb901396e3ba95c4d2c130b404225b8b5b,
+  host_client.rs=41b37b8266b1691df970fb33b8773497db0168260a00380c6898dc2ab34bc6b3,
   tui.rs=8e9962aa2f37fe0d51b5f1e21f835873f455976a60708d8f129f67600f00fefd,
-  host_README.md=2e39d3b9155759efaba92e8e0fe21c0c716c12838eb9ee044602f66cc79b8eee,
+  host_README.md=6912bc0cdfadadfea7c7218fcbf820642daa4f111a544d57ea8892924a3fd918,
   docs_TUI.md=dee75489ea4fc1a83c573b1f2623b6dfda8fecef2e1545b78e8cbf547c7464e1,
-  docs_STATUS.md=4d59811d9809a6bb23a9b63e0188438b22091f1de88521b28f609194eba49b9f.
+  docs_STATUS.md=b420f3bc51008304c1ec2c3db2e1268da74839d42ca179d67e786f95d0e3b04d.
   NOTE: hashe liczone przed dopisaniem G63 do `GATES.md` (sam wpis zmienia
   hash bramki, jak w G56).

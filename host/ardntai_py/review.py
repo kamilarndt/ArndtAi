@@ -8,31 +8,43 @@ sesji + status w kolejce).
 
 To jest **minimalna** kolejka, przejęta z zakresu #21/T16 (jawny overlap do
 rozliczenia przy merge — patrz G63): kroki proponowane przez tick
-(`proactive`, polityka z `"review": true`) albo trigger event lądują w
+(`proactive`, polityka z `"review": true`) lądują w
 `.agent/review.jsonl` ze statusem `pending`; komendy je akceptują albo
 odrzucają. Odrzucenie = brak efektu + wpis w transkrypcie.
+
+Walidacja jest dwupoziomowa:
+
+- `propose` (fail-closed przy zapisie): narzędzie musi być w allowliście
+  (`loop.EFFECT_CLASS`, parytet 1:1 z `app/src/tools.rs::NAMES`), a `path`
+  w args nie może być bezwzględny ani zawierać `..` / `.agent` (parytet
+  z `tools::resolve`). Nieznane narzędzie albo traversal to `ReviewError`
+  (CLI: exit 2) i zero wpisu w kolejce.
+- pełna walidacja schematu (`inputSchema` z `tools/list`) jest dopiero przy
+  `accept`, w `StepRunner.attempt` — te same bramki co normalna tura.
 
 Bezpieczeństwo:
 
 - `accept` wykonuje TYLKO to, co jest w propozycji (jedno wywołanie
-  `StepRunner.attempt`, te same bramki: profil, allowlista, schemat,
-  `proposed` przed efektem). Model nie dopisuje kroków po drodze, bo w ogóle
+  `StepRunner.attempt`). Model nie dopisuje kroków po drodze, bo w ogóle
   nie bierze udziału — propozycja to zamrożony `{tool, args}`.
 - Weryfikacja niezaliczona to status `failed_verify` i zero ponowień
   automatycznych (fail-closed, jak reszta hosta).
+- Zepsute wiersze kolejki nie blokują całości: `load_entries` odkłada je do
+  `.agent/review.bad` (quarantine) i czyta resztę.
 """
 
 from __future__ import annotations
 
 import json
 import secrets
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from . import loop as loop_mod
 from . import store as store_mod
 
 REVIEW_FILE = Path(".agent") / "review.jsonl"
+QUARANTINE_FILE = Path(".agent") / "review.bad"
 
 #: Statusy wpisu. `accepted` to stan przejściowy (decyzja bez wyniku) —
 #: po wykonaniu wpis kończy jako `done`, `failed_verify` albo `failed`.
@@ -50,12 +62,40 @@ class ReviewError(Exception):
     """Błąd kolejki (nieznane id, zły stan, zepsuty plik); zero efektu."""
 
 
+#: Allowlista narzędzi przy zapisie — te same klucze co `loop.EFFECT_CLASS`
+#: (parytet 1:1 z `app/src/tools.rs::NAMES`, pilnowany testem w
+#: `test_gates.py`). Pełna walidacja schematu jest przy `accept`.
+ALLOWED_TOOLS = frozenset(loop_mod.EFFECT_CLASS)
+
+
+def _bad_path(value: str) -> str | None:
+    """Traversal albo ucieczka z workspace (parytet z `tools::resolve`).
+
+    `None` = ścieżka do przyjęcia; w przeciwnym razie powód odrzucenia.
+    """
+    if not value.strip():
+        return "pusta sciezka"
+    parsed = PurePosixPath(value)
+    if parsed.is_absolute():
+        return "sciezka bezwzgledna jest zabroniona"
+    if ".." in parsed.parts:
+        return "sciezka zawiera '..'"
+    if ".agent" in parsed.parts:
+        return "katalog .agent jest zarezerwowany"
+    return None
+
+
 def _path(workspace: Path) -> Path:
     return Path(workspace) / REVIEW_FILE
 
 
 def load_entries(workspace: Path) -> list[dict]:
-    """Wszystkie wpisy w kolejności dopisania. Brak pliku = pusta kolejka."""
+    """Wszystkie wpisy w kolejności dopisania. Brak pliku = pusta kolejka.
+
+    Pojedyncze zepsute wiersze (zły JSON albo zły kształt) nie blokują
+    całości: trafiają do `.agent/review.bad` (quarantine, dopisywane) i są
+    pomijane. Nieczytelny plik to nadal `ReviewError` (fail-closed).
+    """
     path = _path(workspace)
     try:
         text = path.read_text(encoding="utf-8")
@@ -64,22 +104,42 @@ def load_entries(workspace: Path) -> list[dict]:
     except OSError as exc:
         raise ReviewError("kolejka review: nie mozna odczytac: {}".format(exc)) from exc
     entries: list[dict] = []
+    quarantined: list[str] = []
     for number, line in enumerate(text.splitlines(), start=1):
-        line = line.strip()
-        if not line:
+        if not line.strip():
             continue
         try:
             entry = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ReviewError(
-                "kolejka review: zly JSON w linii {}: {}".format(number, exc)
-            ) from exc
+        except json.JSONDecodeError:
+            quarantined.append(line)
+            continue
         if not isinstance(entry, dict) or not entry.get("id"):
-            raise ReviewError(
-                "kolejka review: zly ksztalt wpisu w linii {}".format(number)
-            )
+            quarantined.append(line)
+            continue
         entries.append(entry)
+    if quarantined:
+        _quarantine(workspace, quarantined)
     return entries
+
+
+def _quarantine(workspace: Path, lines: list[str]) -> None:
+    """Dopisz nowe zepsute wiersze; istniejące już w pliku pomijamy."""
+    path = Path(workspace) / QUARANTINE_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            seen = set(path.read_text(encoding="utf-8").splitlines())
+        except FileNotFoundError:
+            seen = set()
+        with open(path, "a", encoding="utf-8") as handle:
+            for line in lines:
+                if line not in seen:
+                    handle.write(line + "\n")
+                    seen.add(line)
+    except OSError as exc:
+        raise ReviewError(
+            "kolejka review: nie mozna odizolowac zepsutych wierszy: {}".format(exc)
+        ) from exc
 
 
 def _save(workspace: Path, entries: list[dict]) -> None:
@@ -118,11 +178,28 @@ def propose(
     expect: dict | None = None,
     source: str = "manual",
 ) -> dict:
-    """Dopisz propozycję jako `pending`. Walidacja kształtu, zero efektu."""
+    """Dopisz propozycję jako `pending`. Walidacja kształtu, zero efektu.
+
+    Fail-closed przy zapisie: narzędzie spoza allowlisty albo `path`
+    z traversalem/ucieczką to `ReviewError` i brak wpisu w kolejce.
+    """
     if not isinstance(tool, str) or not tool.strip():
         raise ReviewError("propozycja: puste `tool`")
+    if tool.strip() not in ALLOWED_TOOLS:
+        raise ReviewError(
+            "propozycja: narzedzie {!r} poza allowlista ({})".format(
+                tool.strip(), ", ".join(sorted(ALLOWED_TOOLS))
+            )
+        )
     if not isinstance(args, dict):
         raise ReviewError("propozycja: `args` musi byc obiektem")
+    raw_path = args.get("path")
+    if raw_path is not None:
+        if not isinstance(raw_path, str):
+            raise ReviewError("propozycja: `path` musi byc tekstem")
+        problem = _bad_path(raw_path)
+        if problem is not None:
+            raise ReviewError("propozycja: zly `path`: {}".format(problem))
     if expect is not None and not isinstance(expect, dict):
         raise ReviewError("propozycja: `expect` musi byc obiektem albo null")
     entry = {

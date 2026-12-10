@@ -535,8 +535,7 @@ spawnie, a dry-run nic nie zapisuje (pokazuje `HIT ... review: do kolejki`).
 ## Kolejka review: ask → apply → verify → save (T21, #26)
 
 Po decyzji człowieka pipeline sam wykonuje i weryfikuje (film 52JX83rGPLc
-[00:05:48]): kroki proponowane przez tick (`"review": true`) albo trigger
-lądują w `<ws>/.agent/review.jsonl` ze statusem `pending`.
+[00:05:48]): kroki proponowane przez tick (`"review": true`) lądują w `<ws>/.agent/review.jsonl` ze statusem `pending`.
 
 ```sh
 python3 host/run.py -w /tmp/ws --review-list
@@ -549,6 +548,9 @@ python3 host/run.py -w /tmp/ws --review-reject r-ab12cd34 --review-reason "nie t
   (jeden krok `StepRunner.attempt`: profil, allowlista, schemat, `proposed`
   przed efektem), potem weryfikuje ponownym odczytem i zapisuje wynik
   w transkrypcie sesji + status w kolejce: `done` albo `failed_verify`.
+  Walidacja jest dwupoziomowa: `propose` odrzuca narzędzie spoza allowlisty
+  i `path` z traversalem (exit 2, brak wpisu), a pełny schemat `inputSchema`
+  sprawdza dopiero `accept`.
 - `failed_verify` (i `failed` z bramek) nie ponawia się automatycznie.
 - `--review-reject` nie ma efektu — tylko status `rejected` i wpis
   `review_decision` w transkrypcie.

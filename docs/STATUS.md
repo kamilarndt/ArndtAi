@@ -16,7 +16,7 @@ sesji hosta.
 ## 2026-12-10 — T21: ask → apply → verify → save po approve (#26)
 
 - **Minimalna kolejka review** (`host/ardntai_py/review.py`): kroki
-  proponowane przez tick (`"review": true`) albo trigger lądują w
+  proponowane przez tick (`"review": true`) lądują w
   `.agent/review.jsonl` ze statusem `pending`. CLI: `--review-list`,
   `--review-propose JSON`, `--review-accept <id>`, `--review-reject <id>`
   (`--review-reason` dla obu); TUI w trybie `--host`: `/review`,
@@ -31,13 +31,21 @@ sesji hosta.
   `failed_verify` albo `failed` w kolejce).
 - **Bezpieczeństwo**: accept nie woła modelu i nie dopisuje kroków;
   `failed_verify` nie ponawia się automatycznie; reject to brak efektu.
-- Dowód: 14 nowych testów hosta bez sieci i modelu (`test_review.py`:
-  pending→accept→done z plikiem, reject bez efektu, verify-fail, brak
-  dopisanych kroków, pusta kolejka, złe id, podwójna decyzja, allowlista
-  i schemat, tick kolejkuje zamiast spawnować bez duplikatów, dry-run nic
-  nie pisze) + 3 nowe testy Rust (rejestr 14 komend, 2 `review_run`,
-  1 TUI spoza hosta); host **284 testy (skip 1)**, Rust **323 unit +
-  43 integration**; `make verify-full` zielone, zero nowych zależności.
+- **Walidacja dwupoziomowa**: `propose` odrzuca narzędzie spoza allowlisty
+  (`loop.EFFECT_CLASS`, parytet 1:1 z `tools::NAMES`) i `path` z traversalem
+  (`..`, bezwzględny, `.agent` — parytet z `tools::resolve`): exit 2, zero
+  wpisu. Pełny schemat `inputSchema` sprawdza dopiero `accept`.
+- **Odporność**: zepsute wiersze kolejki lądują w `.agent/review.bad`
+  (quarantine, bez duplikatów), reszta działa.
+- Dowód: 19 testów w `test_review.py` bez sieci i modelu (pending→accept→done
+  z plikiem, reject bez efektu, verify-fail, brak dopisanych kroków, pusta
+  kolejka, złe id, podwójna decyzja bez zmian stanu, allowlista i traversal
+  w `propose` + exit 2 w CLI, quarantine 1 złej linii wśród 2 dobrych, tick
+  kolejkuje zamiast spawnować bez duplikatów, dry-run nic nie pisze, e2e
+  `--review-accept` na realnej binarce ze skipem) + 3 nowe testy Rust
+  (rejestr 14 komend, 2 `review_run`, 1 TUI spoza hosta); host **289 testów
+  (skip 1)**, Rust **323 unit + 43 integration**; `make verify-full` zielone,
+  zero nowych zależności.
   Bramka G63; overlap z #21/T16: ten ticket przejmuje minimalną kolejkę
   (pending/accept/reject + komendy) — pełna kolejka z #21 ma się oprzeć
   na tym pliku i CLI, nie dublować ich.
@@ -293,7 +301,7 @@ sesji hosta.
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G63. Host: 284 testy.
+   G39, G41–G56, G63. Host: 289 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

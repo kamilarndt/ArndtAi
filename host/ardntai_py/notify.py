@@ -8,9 +8,22 @@ Ten modul czyta outbox i dostarcza wpisy wybranym backendem:
 - `desktop` — `notify-send` (Linux), best-effort: brak binarki = SKIP
   z wpisem, nie blad,
 - `mail` — `smtplib` ze stdlib; konfig w `<ws>/.agent/notify.json`
-  (`smtp_host`/`smtp_port`/`user`/`pass_file` albo `password`/`from`/
-  `to`/`to_allowlist`); odbiorca spoza allowlisty = odmowa PRZED wysylka;
-  brak konfigu = SKIP.
+  (`smtp_host`/`smtp_port`/`smtp_tls: required|localhost-only`/`user`/
+  `pass_file` albo `password`/`from`/`to`/`to_allowlist`); odbiorca spoza
+  allowlisty = odmowa PRZED wysylka; brak konfigu = SKIP. TLS jest
+  fail-closed: domyslnie `required` — `STARTTLS` z weryfikacja certyfikatu
+  przed `login()`, inaczej `denied` (haslo nigdy plaintextem);
+  `localhost-only` odpuszcza TLS tylko dla hostow lokalnych.
+  `pass_file` jest zawierany w `.agent/` (resolve + containment, jak
+  `triggers.resolve_watch`): absolutne poza `.agent`, `..`-escape i symlinki
+  uciekajace to `denied` PRZED odczytem.
+
+Dren trzyma `fcntl.flock` na outboxie przez caly przebieg: drugi rownolegly
+dren widzi lock i konczy jako `locked` (zero wysylek, exit 0); lock zyje na
+fd, wiec crash zwalnia go sam (brak martwych lockow). Backend `desktop`
+stawia `--` przed trescia (`notify-send` nigdy nie sparsuje jej jako flagi).
+Transkrypt drenu (`notify-drain`) jest sesja systemowa: `--list-sessions`
+go pomija (nie jest rozmowa do wznowienia).
 
 Dostarczone (i odmowione — decyzja finalna) laduje w
 `.agent/outbox/delivered.jsonl` jako `{id, backend, decision, ...}`, gdzie
@@ -28,11 +41,13 @@ dalej. Zero sieci w testach: `drain()` przyjmuje `smtp_cls` (stub zamiast
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import re
 import shutil
 import smtplib
+import ssl
 import subprocess
 from email.message import EmailMessage
 from pathlib import Path
@@ -40,11 +55,14 @@ from typing import Callable
 
 from . import loop as loop_mod
 from . import provider as provider_mod
+from . import sessions as sessions_mod
 
 OUTBOX_NAME = "notifications.log"
 DELIVERED_NAME = "delivered.jsonl"
 CONFIG_NAME = "notify.json"
-DRAIN_SESSION = "notify-drain"
+#: Transkrypt drenu jest sesja systemowa (niewidoczna na `--list-sessions`;
+#: jedno zrodlo prawdy w `sessions.SYSTEM_SESSIONS`).
+DRAIN_SESSION = sessions_mod.DRAIN_SESSION_ID
 REDACTED = "[REDACTED]"
 
 BACKENDS = ("log", "desktop", "mail")
@@ -57,9 +75,20 @@ LINE_RE = re.compile(
 
 MAX_PASS_FILE_BYTES = 4096
 
+#: Hosty, dla ktorych `smtp_tls: localhost-only` pozwala na plaintext.
+LOCAL_SMTP_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+TLS_MODES = ("required", "localhost-only")
+
 
 class NotifyConfigError(Exception):
     """Zly konfig `.agent/notify.json` (mundurowy blad, bez hasla w tresci)."""
+
+    def __init__(self, message: str, *, denied: bool = False) -> None:
+        super().__init__(message)
+        #: Containment `pass_file` to naruszenie granicy, nie chwilowy blad:
+        #: dren odmawia (decyzja finalna), zamiast w kolko probowac.
+        self.denied = denied
 
 
 def parse_line(raw: str) -> dict | None:
@@ -163,7 +192,18 @@ def load_config(workspace: Path) -> tuple[dict | None, str | None, str | None]:
     password: str | None = None
     pass_file = data.get("pass_file")
     if pass_file:
+        # Kontener jak `triggers.resolve_watch`: resolve() idzie przez
+        # symlinki, wiec sprawdzamy sciezke wynikowa — absolutne poza
+        # `.agent`, `..`-escape i symlinki uciekajace odpadaja tu, PRZED
+        # jakikolwiek odczytem tresci (zero odczytu spoza `.agent`).
+        agent_dir = path.parent.resolve()
         secret_path = (path.parent / str(pass_file)).resolve()
+        try:
+            secret_path.relative_to(agent_dir)
+        except ValueError:
+            raise NotifyConfigError(
+                "pass_file poza .agent (containment)", denied=True
+            )
         try:
             if secret_path.stat().st_size > MAX_PASS_FILE_BYTES:
                 raise NotifyConfigError(
@@ -174,9 +214,19 @@ def load_config(workspace: Path) -> tuple[dict | None, str | None, str | None]:
             raise NotifyConfigError("nie mozna odczytac pass_file")
     if password is None and data.get("password"):
         password = str(data["password"])
+    try:
+        smtp_port = int(data.get("smtp_port") or 25)
+    except (TypeError, ValueError):
+        raise NotifyConfigError("smtp_port musi byc liczba")
+    tls_mode = str(data.get("smtp_tls") or "required")
+    if tls_mode not in TLS_MODES:
+        raise NotifyConfigError(
+            "smtp_tls musi byc {} (jest {!r})".format("/".join(TLS_MODES), tls_mode)
+        )
     cfg = {
         "smtp_host": str(data.get("smtp_host") or ""),
-        "smtp_port": int(data.get("smtp_port") or 25),
+        "smtp_port": smtp_port,
+        "smtp_tls": tls_mode,
         "user": str(data.get("user") or ""),
         "from": str(data.get("from") or ""),
         "to": str(data.get("to") or ""),
@@ -212,6 +262,9 @@ def _deliver_desktop(
             [
                 str(binary),
                 "ArndtAI",
+                # `--` konczy parsowanie flag: tresc z `.agent/outbox`
+                # (dowolny tekst) nigdy nie staje sie flaga notify-send.
+                "--",
                 "({}) {}".format(entry["channel"], entry["message"]),
             ],
             capture_output=True,
@@ -232,12 +285,23 @@ def _deliver_mail(
     *,
     smtp_cls=None,
 ) -> tuple[str, str]:
-    """Wysylka przez `smtplib`; allowlista sprawdzana PRZED jakakolwiek siecia."""
+    """Wysylka przez `smtplib`; allowlista i TLS sprawdzane PRZED wysylka.
+
+    TLS jest fail-closed: `smtp_tls: required` (domyslne) zawsze wymaga
+    `STARTTLS` z weryfikacja certyfikatu (`ssl.create_default_context`)
+    PRZED `login()` — bez niego haslo nie wychodzi plaintextem, a decyzja
+    to `denied`. `localhost-only` odpuszcza TLS tylko dla hostow lokalnych
+    (dev/test); zdalny bez STARTTLS tez dostaje `denied`.
+    """
     if cfg is None:
         return "skip", "brak konfigu notify.json"
     allowlist = cfg.get("to_allowlist") or []
     if cfg["to"] not in allowlist:
         return "denied", "odbiorca spoza allowlisty"
+    host = str(cfg["smtp_host"]).strip().lower()
+    need_tls = cfg.get("smtp_tls", "required") == "required" or (
+        host not in LOCAL_SMTP_HOSTS
+    )
     cls = smtp_cls or smtplib.SMTP
     message = EmailMessage()
     message["From"] = cfg["from"] or cfg["user"] or "ardntai@localhost"
@@ -249,6 +313,13 @@ def _deliver_mail(
     except Exception as exc:  # noqa: BLE001 — best-effort: SKIP, nie blad drenu
         return "skip", "smtp connect: {}".format(exc)
     try:
+        if need_tls:
+            try:
+                client.starttls(context=ssl.create_default_context())
+            except Exception:  # noqa: BLE001 — bez TLS ani mysl o loginie
+                return "denied", "brak STARTTLS (tls={})".format(
+                    cfg.get("smtp_tls", "required")
+                )
         if cfg.get("user") and password:
             client.login(cfg["user"], password)
         client.sendmail(message["From"], [cfg["to"]], message.as_string())
@@ -260,6 +331,29 @@ def _deliver_mail(
         except Exception:  # noqa: BLE001, S110 — zamkniecie nie moze maskowac wyniku
             pass
     return "delivered", "mail"
+
+
+def _acquire_lock(workspace: Path):
+    """Wylaczny lock drenu na pliku outboxu (`fcntl.flock`).
+
+    Dwa rownolegle dreny dublowalyby wysylke (append bez synchronizacji):
+    drugi dostaje `None` i konczy jako SKIP. Lockowany jest sam
+    `notifications.log` (istnieje — dren go wlasnie przeczytal), wiec lock
+    nie tworzy zadnego stanu; `flock` jest doradczy i nie przeszkadza
+    perimetrowi w dopisywaniu. Lock zyje na otwartym fd, wiec crash procesu
+    zwalnia go sam (kernel) — brak martwych lockow do sprzatania.
+    Zwraca uchwyt (trzymac przez caly dren) albo `None`.
+    """
+    try:
+        handle = open(_outbox_path(workspace), "r", encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
 
 
 def drain(
@@ -275,7 +369,8 @@ def drain(
 
     Idempotentny: wpisy `(id, backend)` z `delivered.jsonl` sa pomijane
     (`SKIP already`). Zly wiersz outboxu liczy sie jako `bad` i nie blokuje
-    reszty. Brak outboxu = puste podsumowanie, exit 0.
+    reszty. Brak outboxu = puste podsumowanie, exit 0. Drugi rownolegly dren
+    widzi lock i konczy jako `locked` (zero wysylek).
     """
     workspace = Path(workspace)
     emit = out or (lambda line: print(line, flush=True))
@@ -293,6 +388,7 @@ def drain(
         "skipped": 0,
         "denied": 0,
         "bad": 0,
+        "locked": False,
     }
     try:
         lines = _outbox_path(workspace).read_text(encoding="utf-8").splitlines()
@@ -300,14 +396,39 @@ def drain(
         emit("drain: brak outboxu (nic do dostarczenia)")
         return summary
 
+    lock = _acquire_lock(workspace)
+    if lock is None:
+        summary["locked"] = True
+        emit("SKIP drain: locked (.agent/outbox, zero wysylek)")
+        return summary
+    try:
+        return _drain_locked(workspace, wanted, lines, emit, summary, smtp_cls,
+                             notify_send, emit_transcript)
+    finally:
+        lock.close()
+
+
+def _drain_locked(
+    workspace: Path,
+    wanted: list[str],
+    lines: list[str],
+    emit: Callable[[str], None],
+    summary: dict,
+    smtp_cls,
+    notify_send: str | None | object,
+    emit_transcript: bool,
+) -> dict:
+    """Wlasciwa petla drenu: wolac TYLKO z trzymanym lockiem na outbox."""
     done = load_delivered(workspace)
     try:
         cfg, password, _note = load_config(workspace)
     except NotifyConfigError as exc:
         cfg, password = None, None
         cfg_error = str(exc)
+        cfg_denied = exc.denied
     else:
         cfg_error = None
+        cfg_denied = False
 
     log = None
     if emit_transcript:
@@ -334,7 +455,10 @@ def drain(
                 decision, reason = _deliver_desktop(entry, notify_send=notify_send)
             else:
                 if cfg is None and cfg_error is not None:
-                    decision, reason = "skip", cfg_error
+                    # Naruszenie kontenera to decyzja finalna (denied),
+                    # zwykly blad konfigu — SKIP do ponowienia po naprawie.
+                    decision = "denied" if cfg_denied else "skip"
+                    decision, reason = decision, cfg_error
                 else:
                     decision, reason = _deliver_mail(
                         entry, cfg, password, smtp_cls=smtp_cls

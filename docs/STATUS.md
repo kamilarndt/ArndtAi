@@ -8,15 +8,20 @@
   (`id = sha256(wiersza)`, para z backendem — rerun idempotentny, `SKIP`
   nie jest oznaczany, więc ponawiany).
 - `log` (domyślny): czytelny wydruk; `desktop`: `notify-send` best-effort
-  (brak binarki = `SKIP`, nie błąd); `mail`: `smtplib`, konfig
-  `<ws>/.agent/notify.json` (`smtp_host/port`, `user`, `pass_file`?/`password`,
-  `from`, `to` + `to_allowlist`) — spoza allowlisty = `DENIED` przed wysyłką,
-  brak konfigu = `SKIP`; hasło redagowane na stdout/logach/transkrypcie.
+  (brak binarki = `SKIP`, nie błąd; treść po `--`); `mail`: `smtplib`, konfig
+  `<ws>/.agent/notify.json` (`smtp_host/port`, `smtp_tls: required|localhost-only`,
+  `user`, `pass_file`?/`password`, `from`, `to` + `to_allowlist`) — spoza allowlisty
+  = `DENIED` przed wysyłką, brak konfigu = `SKIP`; TLS fail-closed (`STARTTLS`
+  z weryfikacją certyfikatu przed `login()`, inaczej `DENIED`; `localhost-only`
+  tylko dla hostów lokalnych); `pass_file` zawierany w `.agent/` (resolve +
+  containment: absolutne/`..`/symlink-ucieczki = `DENIED` przed odczytem);
+  hasło redagowane na stdout/logach/transkrypcie.
 - Każdy wpis to `notify_delivered` (`backend`, `id`, `decision`:
-  delivered/skip/denied) w transkrypcie sesji `notify-drain`; zły wiersz
-  outboxu = `bad`, nie blokuje reszty; brak outboxu = exit 0.
-- Dowód: 17 testów (`test_notify.py`, fake SMTP-stub, zero sieci); host
-  **400 testów**; `make verify-full` zielone, zero nowych zależności,
+  delivered/skip/denied) w transkrypcie sesji `notify-drain` (systemowej,
+  pomijanej przez `--list-sessions`); zły wiersz outboxu = `bad`, nie blokuje
+  reszty; brak outboxu = exit 0; równoległy dren = `locked` (`flock`, zero wysyłek).
+- Dowód: 30 testów (`test_notify.py`, fake SMTP-stuby, zero sieci); host
+  **413 testów**; `make verify-full` zielone, zero nowych zależności,
   zero zmian w `app/`. Bramka G68.
 
 ## 2026-12-10 — T20: event-trigger — agent startowany zdarzeniem (host)
@@ -430,7 +435,7 @@ jawne w zadaniu, `--criterion`/`--max-attempts`, bramka G65).
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56, G62–G66, G68. Host: 400 testów.
+   G39, G41–G56, G62–G66, G68. Host: 413 testów.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst

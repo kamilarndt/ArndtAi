@@ -130,7 +130,9 @@ Sesja:
   wizualny nie zmienia się ani o piksel (5 zrzutów 0 px diff vs main).
   Różnice tylko tam, gdzie bufor jest nowy: `Home`/`End` to początek/koniec
   linii logicznej (przy jednej linii jak dawniej), `Backspace`/`Delete`
-  kasują po grafemach (emoji/ZWJ jako całość), `Ctrl+U` czyści wszystko.
+  kasują po grafemach (emoji/ZWJ jako całość), `Ctrl+U` czyści wszystko,
+  a `Ctrl+Z` cofa / `Ctrl+Y` (albo `Ctrl+Shift+Z`) ponawia na stosie undo
+  widgetu — we wszystkich trzech polach (powitalne, lista, sesja).
 - Szerokości ekranowe w inpucie (`unicode-width`, jak scrollback w T30):
   CJK/emoji liczą się jako 2 kolumny w siatce composera, pozycji kursora
   i polu listy (wcześniej kursor rozjeżdżał się przy szerokich znakach).

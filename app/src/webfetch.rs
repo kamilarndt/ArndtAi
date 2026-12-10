@@ -844,8 +844,8 @@ mod tests {
             r.output
         );
         assert!(
-            elapsed < Duration::from_secs(20),
-            "DNS musi byc ograniczony deadlinem, trwalo: {:?}",
+            elapsed < Duration::from_secs(5),
+            "DNS musi byc ograniczony deadlinem 1500 ms (watek + recv_timeout), trwalo: {:?}",
             elapsed
         );
         let _ = fs::remove_dir_all(&ws);

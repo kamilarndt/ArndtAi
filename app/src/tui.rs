@@ -3214,6 +3214,16 @@ impl App {
             KeyCode::Char('w') if ctrl => self.open_list(),
             KeyCode::Char('n') if ctrl => self.open_new_session(),
             KeyCode::Char('q') if ctrl => self.quit = true,
+            // T33: cofanie widgetu (stos `xai-ratatui-textarea`).
+            KeyCode::Char('z') if ctrl => {
+                let _ = self.input.undo();
+            }
+            KeyCode::Char('y') if ctrl => {
+                let _ = self.input.redo();
+            }
+            KeyCode::Char('Z') if ctrl => {
+                let _ = self.input.redo();
+            }
             KeyCode::Enter => {
                 let task = self.submit_text();
                 // `/help`, `/resume`, `/quit` działają też z ekranu powitalnego.
@@ -3325,6 +3335,16 @@ impl App {
                 self.clamp_selection();
             }
             KeyCode::Esc => self.quit = true,
+            // T33: cofanie widgetu (stos `xai-ratatui-textarea`).
+            KeyCode::Char('z') if ctrl => {
+                let _ = self.input.undo();
+            }
+            KeyCode::Char('y') if ctrl => {
+                let _ = self.input.redo();
+            }
+            KeyCode::Char('Z') if ctrl => {
+                let _ = self.input.redo();
+            }
             KeyCode::Backspace => {
                 self.input.delete_backward(1);
             }
@@ -3461,6 +3481,16 @@ impl App {
             KeyCode::Char('u') if ctrl => {
                 self.input_clear();
                 self.hist_pos = None;
+            }
+            // T33: cofanie widgetu (stos `xai-ratatui-textarea`).
+            KeyCode::Char('z') if ctrl => {
+                let _ = self.input.undo();
+            }
+            KeyCode::Char('y') if ctrl => {
+                let _ = self.input.redo();
+            }
+            KeyCode::Char('Z') if ctrl => {
+                let _ = self.input.redo();
             }
             // `Enter` przy podpowiedziach uzupełnia komendę (drugi `Enter` ją
             // uruchamia), bez podpowiedzi wysyła zadanie do pętli. Dokładnie
@@ -9350,6 +9380,52 @@ mod tests {
         assert!(
             app.input_str().is_empty(),
             "modal zjada wklejke jak klawisze"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33-review: `Ctrl+Z` cofa / `Ctrl+Y` ponawia na stosie widgetu
+    /// (xai-ratatui-textarea) — bindy w composerze sesji.
+    #[test]
+    fn ctrl_z_undoes_and_ctrl_y_redoes_in_composer() {
+        let _guard = test_guard();
+        let ws = temp_ws("undo-widget");
+        let mut app = App::new(Options::new(ws.clone()));
+        app.view = View::Session;
+        app.input_set("abc");
+        app.input.delete_backward(1);
+        assert_eq!(app.input_str(), "ab");
+        app.on_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert_eq!(app.input_str(), "abc", "Ctrl+Z cofa skasowanie");
+        app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert_eq!(app.input_str(), "ab", "Ctrl+Y ponawia skasowanie");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// T33-review: Enter z tekstem na dashboardzie startuje sesję Z tym
+    /// zadaniem (przed T33 tekst ginął po cichu — docs mówiły inaczej).
+    #[test]
+    fn dashboard_enter_with_text_starts_session_with_that_task() {
+        let _guard = test_guard();
+        let ws = list_ws("list-enter-task");
+        let mut opts = Options::new(ws.clone());
+        opts.start = Start::Sessions;
+        opts.provider = Some("mock".to_string());
+        let mut app = App::new(opts);
+        assert_eq!(app.view, View::Sessions);
+        type_text(&mut app, "write raport.txt :: alfa");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.view, View::Session, "Enter z tekstem otwiera sesje");
+        assert!(wait_done(&mut app), "tura mocka konczy sie w limicie");
+        assert_eq!(
+            app.last_task.as_deref(),
+            Some("write raport.txt :: alfa"),
+            "zadanie z dashboardu pojechalo do petli"
+        );
+        assert!(
+            app.history
+                .contains(&"write raport.txt :: alfa".to_string()),
+            "zadanie laduje w historii"
         );
         let _ = std::fs::remove_dir_all(&ws);
     }

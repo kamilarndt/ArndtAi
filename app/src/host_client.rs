@@ -307,6 +307,53 @@ fn clip(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+/// Komenda kolejki review (T21): `host/run.py -w <ws> --review-*`.
+///
+/// Synchroniczna jak `list_sessions`: TUI woła to z `/review`, `/accept`,
+/// `/reject` w trybie hosta. `args` to flaga review z parametrami
+/// (np. `["--review-accept", "r-ab12", "--review-reason", "ok"]`).
+/// Zwraca stdout albo czytelny błąd — efekt (accept) dzieje się w hoście.
+pub fn review_run(
+    workspace: &Path,
+    host_cmd: Option<&str>,
+    args: &[&str],
+) -> Result<String, String> {
+    let mut argv = resolve_argv(host_cmd)?;
+    let workspace = absolute(workspace);
+    argv.extend(["-w".to_string(), workspace.to_string_lossy().to_string()]);
+    argv.extend(args.iter().map(|part| part.to_string()));
+    let output = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            format!(
+                "nie mozna wykonac komendy review hosta ({}) — sprawdz python3 albo ustaw {}: {}",
+                argv[0], HOST_ENV, error
+            )
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if stdout.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(format!(
+            "host {} zakonczyl sie kodem {:?}{}",
+            args.first().unwrap_or(&"?"),
+            output.status.code(),
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", detail)
+            }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 fn default_command() -> Vec<String> {
     vec![
         "python3".to_string(),
@@ -486,6 +533,42 @@ mod tests {
             "komunikat ma mowic co sie stalo: {}",
             error
         );
+        assert!(
+            error.contains(HOST_ENV),
+            "komunikat wskazuje zmienna: {}",
+            error
+        );
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn review_run_passes_workspace_and_flags_to_the_host() {
+        // `echo` jako host: synchroniczne wywołanie ma zwrócić stdout.
+        let workspace = temp_workspace("review");
+        let out = review_run(&workspace, Some("echo"), &["--review-list"])
+            .expect("echo zawsze odpowiada");
+        assert!(
+            out.contains("--review-list"),
+            "flaga review musi dojsc do hosta: {}",
+            out
+        );
+        assert!(
+            out.contains(workspace.to_string_lossy().as_ref()),
+            "workspace musi dojsc po -w: {}",
+            out
+        );
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[test]
+    fn review_run_reports_a_failing_host_instead_of_panicking() {
+        let workspace = temp_workspace("review-fail");
+        let error = review_run(
+            &workspace,
+            Some("/nonexistent/ardntai-host-t21"),
+            &["--review-list"],
+        )
+        .expect_err("brak programu musi byc bledem");
         assert!(
             error.contains(HOST_ENV),
             "komunikat wskazuje zmienna: {}",

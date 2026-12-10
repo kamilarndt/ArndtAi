@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import profiles as profiles_mod
+from . import review as review_mod
 from . import sessions as sessions_mod
 
 AGENT = Path(".agent")
@@ -76,6 +77,9 @@ class Policy:
     path: Path
     shadow_days: int = 0
     max_per_day: int = 0
+    #: `True` = trafienie nie spawnowuje workera, tylko kolejkuje propozycje
+    #: do `.agent/review.jsonl` (T21, #26 — minimalna kolejka z #21/T16).
+    review: bool = False
 
 
 @dataclass
@@ -181,6 +185,12 @@ def _parse_policy(path: Path) -> Policy:
     shadow_days = _int_field(data, "shadow_days", 0, minimum=0, path=path)
     max_per_day = _int_field(data, "max_per_day", 0, minimum=0, path=path)
 
+    review = data.get("review", False)
+    if not isinstance(review, bool):
+        raise PolicyError(
+            "{}: `review` musi byc true/false".format(path.name)
+        )
+
     note = data.get("note")
     if not isinstance(note, str):
         note = ""
@@ -197,6 +207,7 @@ def _parse_policy(path: Path) -> Policy:
         path=path,
         shadow_days=shadow_days,
         max_per_day=max_per_day,
+        review=review,
     )
 
 
@@ -553,6 +564,81 @@ def release_lock(workspace: Path) -> None:
         pass
 
 
+def _queue_review(
+    workspace: Path,
+    policy: Policy,
+    moment: int,
+    state: dict,
+    rules: dict,
+    runs: list[int],
+    emit: Callable[[str], None],
+    result: TickResult,
+) -> TickResult:
+    """Trafienie polityki `review`: akcja do kolejki zamiast workera (T21).
+
+    `action` kompiluje się tą samą gramatyką co plan deterministyczny; każdy
+    krok to osobna propozycja ze źródłem `tick:<reguła>`. Identyczne wpisy
+    `pending` nie dublują kolejki. Cooldown i budżet uwagi liczą się jak przy
+    spawnie — reguła nie kolejkuje w kółko tego samego.
+    """
+    from . import loop as loop_mod
+
+    try:
+        plan = loop_mod.compile_plan(policy.action)
+    except loop_mod.PlanError as exc:
+        message = "{}: akcja nie kompiluje sie do planu: {}".format(policy.name, exc)
+        result.errors.append(message)
+        emit("FAILED " + message)
+        append_log(workspace, moment, policy.name, "review: blad planu")
+        return result
+    try:
+        existing = review_mod.load_entries(workspace)
+    except review_mod.ReviewError as exc:
+        message = "{}: {}".format(policy.name, exc)
+        result.errors.append(message)
+        emit("FAILED " + message)
+        return result
+    queued = 0
+    source = "tick:{}".format(policy.name)
+    session_id = "review-{}-{}".format(policy.name, moment)
+    for index, action in enumerate(plan, start=1):
+        if review_mod.pending_duplicates(existing, action.tool, action.args, source):
+            continue
+        try:
+            entry = review_mod.propose(
+                workspace, session_id, session_id, action.tool, action.args,
+                source=source,
+            )
+        except review_mod.ReviewError as exc:
+            message = "{}: {}".format(policy.name, exc)
+            result.errors.append(message)
+            emit("FAILED " + message)
+            return result
+        existing.append(entry)
+        queued += 1
+    runs.append(moment)
+    runs = [value for value in runs if 0 <= moment - value < DAY_SECONDS]
+    rules[policy.name] = {
+        "last_run": moment,
+        "session": session_id,
+        "when": policy.when,
+    }
+    state["runs"] = runs
+    try:
+        _save_state(workspace, state)
+    except OSError as exc:
+        message = "{}: nie zapisano cooldownu: {}".format(policy.name, exc)
+        result.errors.append(message)
+        emit("FAILED " + message)
+    append_log(workspace, moment, policy.name, "review: kolejka +{}".format(queued))
+    emit(
+        "REVIEW-QUEUE {} propozycji={} sesja={}".format(
+            policy.name, queued, session_id
+        )
+    )
+    return result
+
+
 def _run_policies(
     workspace: Path,
     policies: list[Policy],
@@ -630,13 +716,19 @@ def _run_policies(
     if not run:
         for policy in result.hits:
             emit(
-                "HIT {} when={} action={!r}".format(
-                    policy.name, policy.when, policy.action
+                "HIT {} when={} action={!r}{}".format(
+                    policy.name, policy.when, policy.action,
+                    " review: do kolejki" if policy.review else "",
                 )
             )
         return result
 
     for policy in result.hits:
+        if policy.review:
+            _queue_review(
+                workspace, policy, moment, state, rules, runs, emit, result
+            )
+            continue
         # pid w sesji: dwa rownolegle ticki nie moga trafic w ten sam plik.
         session_id = "worker-{}-{}-{}".format(policy.name, moment, os.getpid())
         try:

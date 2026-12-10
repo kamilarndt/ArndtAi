@@ -2088,6 +2088,10 @@ impl App {
                     self.run_theme(&text);
                 } else if matches!(command.handler, Handler::Skill) {
                     self.run_skill(&text);
+                } else if matches!(command.handler, Handler::Accept) {
+                    self.run_review_decide(&text, true);
+                } else if matches!(command.handler, Handler::Reject) {
+                    self.run_review_decide(&text, false);
                 } else if matches!(command.handler, Handler::Copy) {
                     // `/copy` bez argumentu, `/copy all` — cała rozmowa.
                     let arg = text
@@ -2131,6 +2135,7 @@ impl App {
             }
             Handler::Model => self.open_picker(),
             Handler::Settings => self.open_settings(),
+            Handler::Review => self.run_review_list(),
             // `/theme` obsługuje `dispatch` (potrzebuje argumentu).
             Handler::Theme => {}
             Handler::Clear => {
@@ -2139,8 +2144,9 @@ impl App {
             }
             Handler::Resume => self.open_resume(),
             Handler::Skills => self.open_skills(),
-            // `/skill` obsługuje `dispatch` (potrzebuje argumentu).
-            Handler::Skill => {}
+            // `/skill`, `/accept` i `/reject` obsługuje `dispatch`
+            // (potrzebują argumentu z tekstu).
+            Handler::Skill | Handler::Accept | Handler::Reject => {}
             // `/copy` i `/export` obsługuje `dispatch` (argumenty).
             Handler::Copy | Handler::Export => {}
             Handler::Quit => self.quit = true,
@@ -2153,6 +2159,106 @@ impl App {
         self.skills_sel = Some(0);
         self.hints_hidden = true;
         self.toast = None;
+    }
+
+    /// `/review`: kolejka propozycji hosta (T21, #26). Tylko tryb `--host`:
+    /// bez hosta nie ma kolejki do pokazania.
+    fn run_review_list(&mut self) {
+        if !self.host {
+            self.push(Entry::new(
+                Kind::Info,
+                "",
+                "kolejka review dziala w trybie --host \u{2014} uruchom tui --host -w <ws>"
+                    .to_string(),
+            ));
+            self.scroll = 0;
+            return;
+        }
+        match crate::host_client::review_run(
+            &self.workspace,
+            self.host_cmd.as_deref(),
+            &["--review-list"],
+        ) {
+            Ok(out) => {
+                let text = if out.is_empty() {
+                    "kolejka review pusta".to_string()
+                } else {
+                    out
+                };
+                self.push(Entry::new(Kind::Info, "", text));
+                self.scroll = 0;
+            }
+            Err(error) => {
+                self.push(Entry::new(Kind::Error, "", error));
+                self.scroll = 0;
+            }
+        }
+    }
+
+    /// `/accept <id> [powód]` / `/reject <id> [powód]`: decyzja o propozycji.
+    /// Accept wykonuje zamrożone `{tool, args}` w hoście (apply → verify →
+    /// save); reject nie ma efektu. Oba dopisują decyzję do transkryptu sesji.
+    fn run_review_decide(&mut self, text: &str, accept: bool) {
+        let usage = if accept {
+            "uzycie: /accept <id> [powod]"
+        } else {
+            "uzycie: /reject <id> [powod]"
+        };
+        let rest = text
+            .split_once(char::is_whitespace)
+            .map(|(_, tail)| tail.trim())
+            .unwrap_or("");
+        let mut parts = rest.split_whitespace();
+        let Some(id) = parts.next() else {
+            self.push(Entry::new(Kind::Info, "", usage.to_string()));
+            self.scroll = 0;
+            return;
+        };
+        if !self.host {
+            self.push(Entry::new(
+                Kind::Info,
+                "",
+                "kolejka review dziala w trybie --host \u{2014} uruchom tui --host -w <ws>"
+                    .to_string(),
+            ));
+            self.scroll = 0;
+            return;
+        }
+        let reason: String = rest
+            .split_once(char::is_whitespace)
+            .map(|(_, tail)| tail.trim().to_string())
+            .unwrap_or_default();
+        let flag = if accept {
+            "--review-accept"
+        } else {
+            "--review-reject"
+        };
+        let owned: Vec<String> = if reason.is_empty() {
+            vec![flag.to_string(), id.to_string()]
+        } else {
+            vec![
+                flag.to_string(),
+                id.to_string(),
+                "--review-reason".to_string(),
+                reason,
+            ]
+        };
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        match crate::host_client::review_run(&self.workspace, self.host_cmd.as_deref(), &refs) {
+            Ok(out) => {
+                self.push(Entry::new(Kind::Info, "", out));
+                self.scroll = 0;
+                self.toast = Some(if accept {
+                    format!("zaakceptowano {}", id)
+                } else {
+                    format!("odrzucono {}", id)
+                });
+            }
+            Err(error) => {
+                self.push(Entry::new(Kind::Error, "", error));
+                self.scroll = 0;
+            }
+        }
     }
 
     /// `/skill <nazwa>`: treść skilla do kontekstu następnej tury. Nieznana
@@ -8029,7 +8135,7 @@ mod tests {
         for command in commands::all() {
             assert!(help.contains(command.name), "brak {} w /help", command.name);
         }
-        assert_eq!(help.lines().count(), 12, "naglowek + 11 komend: {help}");
+        assert_eq!(help.lines().count(), 15, "naglowek + 14 komend: {help}");
 
         let text = render(&app, 120, 38);
         assert!(
@@ -8059,7 +8165,7 @@ mod tests {
         let mut app = App::new(opts);
 
         press(&mut app, KeyCode::Char('/'));
-        assert_eq!(app.hints().len(), 11, "sam `/` pokazuje wszystkie komendy");
+        assert_eq!(app.hints().len(), 14, "sam `/` pokazuje wszystkie komendy");
         let text = render(&app, 120, 38);
         assert!(text.contains("/settings"), "lista podpowiedzi: {text}");
 
@@ -8080,6 +8186,66 @@ mod tests {
         assert!(
             !text.contains("Ustawienia (w kolejnej rundzie)"),
             "brak listy: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// `/review`, `/accept`, `/reject` poza trybem hosta tłumaczą się same.
+    #[test]
+    fn review_commands_outside_host_mode_explain_themselves() {
+        let _guard = test_guard();
+        let ws = temp_ws("review-nohost");
+        let mut opts = Options::new(ws.clone());
+        opts.start = Start::Session;
+        let mut app = App::new(opts);
+        assert!(!app.host, "test startuje bez trybu hosta");
+
+        type_text(&mut app, "/review");
+        press(&mut app, KeyCode::Enter);
+        let last = app
+            .entries
+            .last()
+            .map(|e| e.subject.clone())
+            .unwrap_or_default();
+        assert!(
+            last.contains("--host"),
+            "/review wskazuje tryb hosta: {last}"
+        );
+
+        type_text(&mut app, "/accept");
+        press(&mut app, KeyCode::Enter);
+        let last = app
+            .entries
+            .last()
+            .map(|e| e.subject.clone())
+            .unwrap_or_default();
+        assert!(
+            last.contains("/accept <id>"),
+            "puste /accept pokazuje użycie: {last}"
+        );
+
+        type_text(&mut app, "/accept r-nie-ma");
+        press(&mut app, KeyCode::Enter);
+        let last = app
+            .entries
+            .last()
+            .map(|e| e.subject.clone())
+            .unwrap_or_default();
+        assert!(
+            last.contains("--host"),
+            "/accept wskazuje tryb hosta: {last}"
+        );
+
+        type_text(&mut app, "/reject r-nie-ma powod");
+        press(&mut app, KeyCode::Enter);
+        let last = app
+            .entries
+            .last()
+            .map(|e| e.subject.clone())
+            .unwrap_or_default();
+        assert!(
+            last.contains("--host"),
+            "/reject wskazuje tryb hosta: {last}"
         );
         let _ = std::fs::remove_dir_all(&ws);
     }

@@ -458,6 +458,16 @@ Testy live wymagają zbudowanej binarki (inaczej `SkipTest`). Zakres:
   `tool_result_unknown` dla append z błędem transportu; błąd providera
   i 401 dają `error` + `summary` bez klucza na żadnym strumieniu
   (`test_events.py`, deadline na każdym odczycie).
+- **kolejka review (T21)**: propozycja ląduje w `.agent/review.jsonl` jako
+  `pending`; `--review-list` pokazuje kolejkę, `--review-propose JSON`
+  dopisuje wpis bez efektu; `--review-accept <id>` wykonuje zamrożone
+  `{tool, args}` jednym krokiem `StepRunner` (te same bramki co tura),
+  potem weryfikuje ponownym odczytem (`expect.contains`/`expect.equals`)
+  i zapisuje `done` albo `failed_verify` w kolejce i transkrypcie;
+  `--review-reject <id>` nie ma efektu, tylko wpis `review_decision`;
+  nieznane id, podwójna decyzja i verify bez `contains`/`equals` to błędy;
+  tick z `"review": true` kolejkuje zamiast spawnować (bez duplikatów,
+  dry-run nic nie pisze) — `test_review.py`, 14 testów bez sieci i modelu.
 
 ## Proaktywność: `--tick` / `--tick --run` (T13a, #17)
 
@@ -486,6 +496,7 @@ Reguła (JSON, bez nowych zależności):
 | `action` | treść zadania workera (wymagane, niepuste) |
 | `note` | opis dla człowieka (logowany razem z trafieniem) |
 | `profile` | opcjonalna nazwa profilu; walidowana **przed** spawnem |
+| `review` | `true` = trafienie nie spawnowuje workera, tylko kolejkuje propozycje do `.agent/review.jsonl` (T21, #26) |
 
 Walidacja jest **fail-closed**: zły JSON, nieznane `when`, puste `action`,
 `cooldown_hours < 1`, zły `quiet_hours` (`od == do` też jest błędem) albo
@@ -514,6 +525,38 @@ się `tick: locked` (exit 0, zero spawnów). Po spawnie jest krótki
 natychmiast (exit 0, zero spawnów). W tym env CLI przyjmuje tylko
 `--session worker-*` (i wymaga go); zwykłe `--session` z literówką nadal
 daje exit 2.
+
+Reguła z `"review": true` nie spawnowuje workera: `action` kompiluje się tą
+samą gramatyką co plan deterministyczny, a każdy krok trafia jako osobna
+propozycja `pending` do kolejki review (`review.py`). Identyczne wpisy
+`pending` nie dublują kolejki. Cooldown i budżet uwagi liczą się jak przy
+spawnie, a dry-run nic nie zapisuje (pokazuje `HIT ... review: do kolejki`).
+
+## Kolejka review: ask → apply → verify → save (T21, #26)
+
+Po decyzji człowieka pipeline sam wykonuje i weryfikuje (film 52JX83rGPLc
+[00:05:48]): kroki proponowane przez tick (`"review": true`) albo trigger
+lądują w `<ws>/.agent/review.jsonl` ze statusem `pending`.
+
+```sh
+python3 host/run.py -w /tmp/ws --review-list
+python3 host/run.py -w /tmp/ws --review-propose '{"tool":"fs.write","args":{"path":"a.txt","content":"alfa"},"expect":{"path":"a.txt","contains":"alfa"}}'
+python3 host/run.py -w /tmp/ws --review-accept r-ab12cd34 [--review-reason ...]
+python3 host/run.py -w /tmp/ws --review-reject r-ab12cd34 --review-reason "nie teraz"
+```
+
+- `--review-accept` wykonuje **tylko** zamrożone `{tool, args}` z propozycji
+  (jeden krok `StepRunner.attempt`: profil, allowlista, schemat, `proposed`
+  przed efektem), potem weryfikuje ponownym odczytem i zapisuje wynik
+  w transkrypcie sesji + status w kolejce: `done` albo `failed_verify`.
+- `failed_verify` (i `failed` z bramek) nie ponawia się automatycznie.
+- `--review-reject` nie ma efektu — tylko status `rejected` i wpis
+  `review_decision` w transkrypcie.
+- Bez `expect` weryfikacja to sam wynik kroku (`ok`); z `expect` wymagany
+  jest `path` plus `contains` albo `equals` (porównanie ze świeżym `fs.read`
+  przez surowy `client.call`, bez wiersza `steps` — verify nie dopisuje kroków).
+- Nieznane id i decyzja po decyzji to błąd (exit 2); accept potrzebuje
+  perimetru, reszta działa bez binarki.
 
 ## Pomiar
 
@@ -559,6 +602,7 @@ host/
     persona.py        # karta: pola, character_book, budżet, containment
     provider.py       # OpenAI-compatible: klucz, tools, tool_calls, redact
     proactive.py      # tick: reguły default-deny, cooldown, cisza, worker
+    review.py         # kolejka review: propose/decide/accept-reject (T21, #26)
     cli.py            # argumenty, kody wyjścia, raport
   examples/policies/  # przykłady reguł (nieaktywne; katalog workspace to policies/)
   tests/              # unittest (stdlib)

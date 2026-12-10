@@ -1,4 +1,4 @@
-# Stan projektu — 2026-12-01 (poprzednio 2026-11-28)
+# Stan projektu — 2026-12-10 (poprzednio 2026-12-01)
 
 ## Jednym zdaniem
 
@@ -12,6 +12,35 @@ T3b (`--stateless`, koniec `#core`), T10 (provider + realna pętla) i T8b
 (TUI jako klient hosta) oraz T11 (`fs.list` — agent widzi katalog) i T14
 (sekwencyjne `tool_calls` w jednej decyzji); w #10 zostaje podłączenie listy
 sesji hosta.
+
+## 2026-12-10 — T21: ask → apply → verify → save po approve (#26)
+
+- **Minimalna kolejka review** (`host/ardntai_py/review.py`): kroki
+  proponowane przez tick (`"review": true`) albo trigger lądują w
+  `.agent/review.jsonl` ze statusem `pending`. CLI: `--review-list`,
+  `--review-propose JSON`, `--review-accept <id>`, `--review-reject <id>`
+  (`--review-reason` dla obu); TUI w trybie `--host`: `/review`,
+  `/accept <id> [powód]`, `/reject <id> [powód]` (`app/src/commands.rs`,
+  `host_client::review_run`, 14 komend w rejestrze).
+- **Pipeline po accept**: jeden krok `StepRunner.attempt` z zamrożonym
+  `{tool, args}` (te same bramki co normalna tura — profil, allowlista,
+  schemat, `proposed` przed efektem), potem `verify` (ponowny `fs.read`
+  surowym `client.call`, bez wiersza `steps`; zgodność z `expect.contains` /
+  `expect.equals`, bez `expect` sam wynik `ok`), potem `save` (wpisy
+  `review_decision`/`review_result` w transkrypcie + status `done`,
+  `failed_verify` albo `failed` w kolejce).
+- **Bezpieczeństwo**: accept nie woła modelu i nie dopisuje kroków;
+  `failed_verify` nie ponawia się automatycznie; reject to brak efektu.
+- Dowód: 14 nowych testów hosta bez sieci i modelu (`test_review.py`:
+  pending→accept→done z plikiem, reject bez efektu, verify-fail, brak
+  dopisanych kroków, pusta kolejka, złe id, podwójna decyzja, allowlista
+  i schemat, tick kolejkuje zamiast spawnować bez duplikatów, dry-run nic
+  nie pisze) + 3 nowe testy Rust (rejestr 14 komend, 2 `review_run`,
+  1 TUI spoza hosta); host **284 testy (skip 1)**, Rust **323 unit +
+  43 integration**; `make verify-full` zielone, zero nowych zależności.
+  Bramka G63; overlap z #21/T16: ten ticket przejmuje minimalną kolejkę
+  (pending/accept/reject + komendy) — pełna kolejka z #21 ma się oprzeć
+  na tym pliku i CLI, nie dublować ich.
 
 ## 2026-12-01 — T14: sekwencyjne `tool_calls` w jednej decyzji (host)
 
@@ -234,13 +263,13 @@ sesji hosta.
 
 | obszar | dowód |
 |---|---|
-| pętla + bramki | `cargo test` → **320 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
+| pętla + bramki | `cargo test` → **323 unit + 43 integration**, exit 0; `cargo run -- demo` → 47/47 |
 | trwały stan, wznowienie | nowa tura liczy kroki dalej (`max+1`), replay tylko w turze |
 | idempotencja, sandbox | `mcp::tests`, `tools::tests`, `store::tests`, `sandbox::tests` (Landlock, G34) |
 | narzędzia | 7: `fs.read`, `fs.list`, `fs.write`, `fs.append`, `notify.send`, `skill.load`, `memory.ingest` |
 | TUI — ekrany | powitanie, rozmowa, lista sesji, modal sesji, `/model`, `/settings`, `/skills`, wyszukiwanie |
 | TUI — dane | okno kontekstu z `limit.context` modelu; ceny z `cost.text.*`; licznik `skille N` |
-| TUI — komendy | `/help`, `/model`, `/settings`, `/skills`, `/skill`, `/copy`, `/export`, `/clear`, `/quit`, `/resume` |
+| TUI — komendy | `/help`, `/model`, `/settings`, `/skills`, `/skill`, `/copy`, `/export`, `/clear`, `/quit`, `/resume`, `/review`, `/accept`, `/reject` |
 | ustawienia | `.agent/config`: motyw, tryb zgód (`always-approve`/`ask`), pamięć, znaczniki, mysz, limit odpowiedzi; env > plik > domyślna |
 | skille | `skills/<nazwa>/SKILL.md`, trzy katalogi, lista w prompcie (max 20), treść przez `/skill` lub `skill.load` (8 KB) |
 | markdown | nagłówki, listy, kod z podświetlaniem (rust/json/bash/toml), tabela, cytat; surowe w wynikach narzędzi |
@@ -264,7 +293,7 @@ sesji hosta.
    z `steps.result_json`, efektu nie powtarza; trzy testy w `app/tests/cli.rs`.
 3. Python host (ADR-006 Accepted): T0–T7, T9, T3b, T10, T8b i T8c zamknięte;
    lista sesji i `/resume` czytają teraz transkrypty hosta. Parytet: G34,
-   G39, G41–G56. Host: 270 testów.
+   G39, G41–G56, G63. Host: 284 testy.
 4. **Repo git jest** (`github.com/kamilarndt/ArndtAi`, publiczne, od 19 listopada);
    `make verify` + hook pre-commit pilnują dowodów przed commitem.
 5. Streaming tokenów: provider wysyła `stream: true`, TUI pokazuje tekst
